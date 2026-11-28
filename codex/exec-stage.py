@@ -283,6 +283,15 @@ def observe_exit(pid):
     return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
 
 
+def signal_attempt(pid, signum, receipt, observed_ms):
+    outcome = send_group(pid, signum)
+    if receipt["supervisor_event"] is not None:
+        receipt["supervisor_event"]["actions"].append(
+            {"signal": int(signum), "observed_ms": observed_ms, "outcome": outcome})
+    if outcome == "error" and receipt["local_error"] is None:
+        receipt["local_error"] = "supervision_failed"
+
+
 def record_exit(process, observed, receipt):
     if observed.si_code == os.CLD_EXITED:
         receipt["exit_code"] = observed.si_status
@@ -291,11 +300,12 @@ def record_exit(process, observed, receipt):
     process.wait()
 
 
-def recover_process(process, receipt):
+def recover_process(process, receipt, started_ns):
     try:
         observed = observe_exit(process.pid)
         if observed is None or group_alive(process.pid):
-            send_group(process.pid, signal.SIGKILL)
+            elapsed_ms = (time.monotonic_ns() - started_ns) // 1_000_000
+            signal_attempt(process.pid, signal.SIGKILL, receipt, elapsed_ms)
         limit = time.monotonic() + DRAIN
         while observed is None and time.monotonic() < limit:
             time.sleep(0.025)
@@ -332,8 +342,8 @@ def transfer(channel, entry, pending, outputs, receipt):
     return pending
 
 
-def supervise(process, prompt, stdout, stderr, timeout, received, receipt):
-    start = time.monotonic_ns()
+def supervise(process, prompt, stdout, stderr, timeout, received, receipt, *, started_ns=None):
+    start = time.monotonic_ns() if started_ns is None else started_ns
     deadline = start + timeout * NS
     phase_end = None
     stopping = False
@@ -345,12 +355,7 @@ def supervise(process, prompt, stdout, stderr, timeout, received, receipt):
         return (now - start) // 1_000_000
 
     def stop(signum, now):
-        outcome = send_group(process.pid, signum)
-        if receipt["supervisor_event"] is not None:
-            receipt["supervisor_event"]["actions"].append(
-                {"signal": int(signum), "observed_ms": elapsed(now), "outcome": outcome})
-        if outcome == "error" and receipt["local_error"] is None:
-            receipt["local_error"] = "supervision_failed"
+        signal_attempt(process.pid, signum, receipt, elapsed(now))
 
     def register(stream, events, name=None):
         os.set_blocking(stream.fileno(), False)
@@ -454,14 +459,16 @@ def attempt(args, profile, artifact, env, stack):
                                            stderr=subprocess.PIPE, start_new_session=True, bufsize=0)
             except OSError as error:
                 raise SpawnFailed from error
+            started_ns = time.monotonic_ns()
             receipt.update(started=True, capture="partial")
             for stream in (process.stdin, process.stdout, process.stderr):
                 launch.callback(stream.close)
             try:
-                supervise(process, prompt, stdout, stderr, args.timeout_seconds, received, receipt)
+                supervise(process, prompt, stdout, stderr, args.timeout_seconds, received, receipt,
+                          started_ns=started_ns)
             except (OSError, ValueError, IndexError):
                 receipt.update(local_error="supervision_failed", capture="partial")
-                recover_process(process, receipt)
+                recover_process(process, receipt, started_ns)
             for stream in (stdout, stderr):
                 sync(stream)
         if receipt["local_error"] is None and receipt["capture"] == "complete":

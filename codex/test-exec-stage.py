@@ -477,11 +477,36 @@ time.sleep(10)
             executor.os, "killpg"
         ) as kill, patch.object(executor, "process_stat") as stat_probe:
             self.assertEqual("error", executor.send_group(process.pid, signal.SIGKILL))
-            executor.recover_process(process, receipt)
+            executor.recover_process(process, receipt, started_ns=0)
             kill.assert_not_called()
             stat_probe.assert_not_called()
             process.wait.assert_not_called()
         self.assertEqual(dict(exit_code=None, signal=None), receipt)
+
+    def test_recuperacao_registra_sinal_no_evento_sem_inventar_gatilho(self):
+        observed = Mock(si_code=os.CLD_KILLED, si_status=signal.SIGKILL)
+        for trigger in ("timeout", "cancellation", None):
+            with self.subTest(trigger=trigger):
+                event = None if trigger is None else dict(
+                    trigger=trigger, observed_ms=900, received_signal=None,
+                    actions=[{"signal": signal.SIGTERM, "observed_ms": 900, "outcome": "sent"}])
+                receipt = dict(supervisor_event=event, local_error="supervision_failed",
+                               capture="partial", exit_code=None, signal=None)
+                process = Mock(pid=42)
+                with patch.object(executor, "observe_exit", side_effect=[None, observed]), patch.object(
+                    executor, "send_group", return_value="sent"
+                ) as send, patch.object(executor.time, "monotonic_ns", return_value=4 * executor.NS):
+                    executor.recover_process(process, receipt, started_ns=3 * executor.NS)
+                    send.assert_called_once_with(42, signal.SIGKILL)
+                self.assertEqual((None, signal.SIGKILL, "partial", "supervision_failed"),
+                                 (receipt["exit_code"], receipt["signal"], receipt["capture"],
+                                  receipt["local_error"]))
+                if event is None:
+                    self.assertIsNone(receipt["supervisor_event"])
+                else:
+                    self.assertEqual(2, len(event["actions"]))
+                    self.assertEqual({"signal": signal.SIGKILL, "observed_ms": 1000, "outcome": "sent"},
+                                     event["actions"][1])
 
     def test_raiz_de_artefatos_restrita(self):
         self.lab.artifacts.chmod(0o755)
