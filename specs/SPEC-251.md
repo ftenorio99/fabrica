@@ -2,7 +2,7 @@
 
 **Issue:** [#251](https://github.com/ftenorio99/fabrica/issues/251) · **PRD:** F1, F2, F9, F10 · **Fonte do escopo:** — · **Classe:** implementacao-complexa · **Tamanho:** G
 
-**Status:** rascunho · **Atualizada em:** 2026-11-28
+**Status:** aprovada · **Atualizada em:** 2026-11-28
 
 ## Contexto
 
@@ -114,7 +114,15 @@ Saída do wrapper: `0` indica processo iniciado e recibo/captura finalizados, in
 - Git 2.53.0 — `git worktree list --porcelain` e contrato do [ADR 0014](../docs/adr/0014-uma-worktree-por-issue.md). gh 2.105.0 — `scripts/check-gh.sh`, `gh issue create --help` e `gh issue view --help` para publicação desta SPEC.
 - [SPEC-245](SPEC-245.md), [ADR 0022](../docs/adr/0022-distribuicao-e-selecao-codex.md), [ADR 0008](../docs/adr/0008-texto-externo-fora-do-prompt.md) e [Execution Result V1](../docs/propostas/fabrica-codex-evolution/docs/09-resultado-tecnico.md).
 
-**ADR:** [0023](../docs/adr/0023-observacao-do-executor-codex.md), proposto nesta branch.
+**ADR:** [0023](../docs/adr/0023-observacao-do-executor-codex.md), aceito no portão da SPEC.
+
+### Definições do portão de aprovação
+
+- A decisão aprova Linux local opt-in, somente leitura, aprovação nativa `never`, configuração Codex dedicada, prazo explícito obrigatório, 5 s para encerramento gracioso e até 2 s de coleta final. O recibo v1 é independente de Execution Result V1. Custódia e limpeza são manuais. A versão candidata é 0.67.0 enquanto a main estiver em 0.66.0.
+- Distinguir configuração solicitada (argv), configuração efetiva da CLI e contenção observada de filesystem, rede e ferramentas. Fakes e argv provam apenas o pedido e o comportamento do adaptador. A entrada pública deve recusar execução enquanto o perfil efetivo e a contenção real não puderem ser comprovados. Enquanto isso, somente fixtures internas exercitam o lançamento. Nenhuma opção pública ou variável herdada libera o gate.
+- Fixar e conferir a origem do binário, do resolvedor e da Skill sob instalação confiável, mantendo a identidade de leitura/uso e fechando a janela entre validação e lançamento. Delimitar quem controla instalação, worktree e artefatos. Revalidar a inscrição Git e testar troca do diretório, symlink e common dir incorreto. 0700/0600 protegem contra outros UIDs. Uma prova de que o agente não altera os artefatos ou o pacote exige uma fronteira adicional. Sem ela, vale a restrição a fixtures.
+- Manter associação comprovada ao grupo durante TERM, KILL e coleta. Registrar falhas de supervisão e processos desacoplados como limitações da observação. Captura completa, JSONL válido e sucesso da etapa são estados distintos. Captura parcial e arquivos já gravados permanecem locais, sem recibo que ateste conclusão indevida, sobrescrita ou publicação automática.
+- Preservar códigos do wrapper e fatos nativos, sem inferir causa a partir do código observado ou interpretar o JSONL. Timeout, cancelamento e falha de cota não geram retries. A invocação efetiva da Skill e a contenção da CLI real ficam para aceite próprio.
 
 ## Testes
 
@@ -136,3 +144,4 @@ nenhum
 ## Histórico
 
 - 2026-11-28. Criação após aprovação da proposta arquitetural e triagem da issue #251.
+- 2026-11-28. Aprovação humana de `e4caca59` com as definições registradas acima. CA1 a CA7 permanecem com as verificações originais.

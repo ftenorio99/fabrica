@@ -1,6 +1,6 @@
 # ADR 0023: observação do executor Codex separada do resultado técnico
 
-**Status:** proposto · **Data:** 2026-11-28 · **Origem:** issue #251
+**Status:** aceito · **Data:** 2026-11-28 · **Origem:** issue #251
 
 ## Contexto
 
