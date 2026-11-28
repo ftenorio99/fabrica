@@ -53,7 +53,15 @@ CK="" CH="" LH="" WH="" REPLY="" WRAP_CACHE="" STAT_GNU=1
 # Versões
 
 source_version() {
-  sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$plugin_json" 2>/dev/null | head -n 1
+  if [[ -e $plugin_json || -L $plugin_json ]]; then
+    sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$plugin_json" 2>/dev/null | head -n 1
+  else
+    local marker="$script_dir/../codex/githooks-version" bytes
+    [[ -f $marker && ! -L $marker ]] || return 1
+    # O Bash ignora NUL numa substituição de comando. Rejeite-o antes da leitura.
+    if IFS= read -r -d '' bytes <"$marker"; then return 1; fi
+    read_version_file "$marker"
+  fi
 }
 
 semver_valid() { [[ $1 =~ $SEMVER_RE ]]; }
@@ -1015,7 +1023,7 @@ main() {
 
   S=$(source_version)
   if ! semver_valid "$S"; then
-    echo "setup-githooks: versão da origem inválida em $plugin_json: '$S'." >&2
+    echo "setup-githooks: versão da origem ausente ou inválida." >&2
     finish "falha origem-invalida" 1
   fi
   if [[ -n $allow && $allow != "$S" ]]; then
