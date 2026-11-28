@@ -669,6 +669,7 @@ class CodexTest(unittest.TestCase):
             {"description": " "}, {"description": []}, {"description": "texto\u0000"},
             {"$schema": "LOCAL-CREDENTIAL"}, {"$schema": {}}, {"hooks": {}},
             {"version": "01.2.3"}, {"version": "0.1"}, {"version": "0.1.2-dev"},
+            {"version": "1000000000.0.0"}, {"version": "0.1000000000.0"}, {"version": "0.0.1000000000"},
             {"version": 1}, {"version": True}, {"version": None}, {"version": "LOCAL-CREDENTIAL"},
         ))
         raw_duplicate = json.dumps(valid)[:-1] + ', "version": "0.63.0"}'
@@ -783,12 +784,21 @@ class CodexTest(unittest.TestCase):
         marker.unlink()
 
         manifest = package / ".claude-plugin/plugin.json"
+        marker.write_text("999999999.999999999.999999999\n")
+        check((0, "ausente\n"))
+        marker.unlink()
         manifest.parent.mkdir()
         manifest.write_text('{\n  "version": "0.66.0"\n}\n')
         check((0, "ausente\n"))  # A origem Claude tem precedência mesmo sem marcador.
         marker.write_bytes(version)
         manifest.write_text('{\n  "version": "LOCAL-CREDENTIAL"\n}\n')
         check(invalid)  # Um manifesto Claude inválido não ativa fallback.
+
+    def test_portable_manifest_accepts_maximum_hooks_version(self):
+        manifest = json.loads((CODEX / "plugin.json").read_text())
+        manifest["version"] = "999999999.999999999.999999999"
+        validate = runpy.run_path(str(CODEX / "build-plugin.py"))["plugin_manifest"]
+        self.assertEqual(validate(json.dumps(manifest))["version"], manifest["version"])
 
     def test_rejects_missing_skill_and_malformed_policy(self):
         new = self.source / "skills/nova"

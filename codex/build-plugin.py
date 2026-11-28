@@ -31,6 +31,9 @@ FRONTMATTER_FIELD = re.compile(
 )
 YAML_QUOTED = re.compile(r"""(?:'(?:''|[^'])*'|"(?:\\.|[^"\\])*")(?:[ \t]+#.*)?""")
 PORTABLE_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+# O manifesto fornece a versão ao setup dos hooks (SPEC-246).
+VERSION_COMPONENT = r"(?:0|[1-9][0-9]{0,8})"
+HOOKS_VERSION = re.compile(rf"{VERSION_COMPONENT}(?:\.{VERSION_COMPONENT}){{2}}")
 BASE_MARKER = re.compile(r"<diretório base(?: desta skill| da skill| da etapa)?>")
 STAGE_TAIL = "../<etapa>/"
 ROOTS = {"agents", "scripts", "skills", "templates"}
@@ -529,7 +532,7 @@ def plugin_manifest(data):
     ):
         raise BuildError("descrição inválida no manifesto Codex")
     version = plugin["version"]
-    if not isinstance(version, str) or not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version):
+    if not isinstance(version, str) or not HOOKS_VERSION.fullmatch(version):
         raise BuildError("versão inválida no manifesto Codex")
     return plugin
 

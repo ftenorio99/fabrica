@@ -66,7 +66,7 @@ Edite o conteúdo em `skills/`, `agents/`, `scripts/`, `templates/` ou na docume
 
 Os metadados de invocação usam um frontmatter plano. Use uma chave simples em cada linha, com aspas simples, duplas ou sem aspas. Para `disable-model-invocation`, use `true` ou `false` sem aspas no valor. Chaves repetidas, valores ambíguos e estruturas como mapas aninhados, aliases e escalares multilinha interrompem a geração.
 
-O perfil portátil da Fabrica exige um objeto `plugin.json` com `$schema` da versão 1.0.0, `name` igual a `fabrica`, descrição textual não vazia e `version` numérica no formato `MAIOR.MENOR.CORREÇÃO`, sem prefixos ou zeros iniciais. A versão do manifesto gera o marcador dos hooks Git.
+O perfil portátil da Fabrica exige um objeto `plugin.json` com `$schema` da versão 1.0.0, `name` igual a `fabrica`, descrição textual não vazia e `version` numérica no formato `MAIOR.MENOR.CORREÇÃO`, sem prefixos ou zeros iniciais. Cada componente tem até nove dígitos, o mesmo limite usado pelo setup dos hooks Git. A versão do manifesto gera o marcador dos hooks.
 
 O catálogo contém o texto editorial das etapas. A execução no Codex ainda requer adaptar os prompts e ferramentas para argumentos e diretórios das Skills, perguntas interativas, chamada ao revisor e passos de setup ou diagnóstico voltados ao Claude, como statusline e migração do sandbox nativo. O arquivo do revisor é distribuído como referência. O executor, a leitura JSONL, agentes instaláveis, hooks Codex e a integração ao workflow têm aceites próprios.
 
