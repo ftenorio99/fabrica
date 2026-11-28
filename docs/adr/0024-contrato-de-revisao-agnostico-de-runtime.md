@@ -488,6 +488,13 @@ Nesse exemplo:
 | ID do achado pelo hash do local | Muda quando a linha se move, e o achado perderia a identidade entre rodadas. |
 | Escala de severidade nova | Exigiria mudar o `revisor` e a skill nesta issue. As três severidades atuais bastam, e a categoria leva a informação nova. |
 
+## Limitações conhecidas
+Ficam para a implementação (#134 e B3). Este ADR não as resolve:
+- **Alterações transitórias:** a conferência da árvore antes e depois da rodada (seção 1) não prova que não houve alteração durante a execução, desfeita antes do fim. Só uma garantia técnica de isolamento a exclui.
+- **Entradas ignoradas e dependências externas desconhecidas:** um arquivo ignorado fora de `entradas_ignoradas`, ou uma dependência externa que o projeto não declara (serviço, rede, cache do sistema), não entra na I8. A implementação deve tratá-las de forma conservadora, invalidando quando não conseguir enumerá-las.
+- **Garantia técnica de isolamento:** fica para a B3. Até lá, o `revisor` opera com garantia `regra`.
+- **Runtimes sem Execution Result v1:** a validade (seção 9) supõe o `status` do Execution Result. A integração com um runtime que não o produz deve ser tratada explicitamente na implementação, sem considerar `succeeded` por omissão.
+
 ## Consequências
 - **Issues que usam o esquema:**
   - a #134 implementa as rodadas incrementais sobre ele: IDs `A<n>`, `head` e intervalo, estados e expansões;

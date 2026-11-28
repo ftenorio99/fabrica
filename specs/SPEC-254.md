@@ -1,7 +1,7 @@
 # SPEC-254: docs: define o contrato de revisão agnóstico de runtime
 
 **Issue:** #254 · **PRD:** nenhuma funcionalidade direta (toca F6 e F10) · **Fonte do escopo:** — · **Classe:** implementacao-complexa · **Tamanho:** M
-**Status:** rascunho · **Atualizada em:** 2026-11-28
+**Status:** aprovada · **Atualizada em:** 2026-11-28
 
 ## Contexto
 A revisão da fábrica é um fluxo em texto de skill (`skills/revisar/SKILL.md` com o subagente `agents/revisor.md`). Ela responde em Markdown livre, e só os CAs têm ID estável. O [ADR multi-runtime proposto](../docs/propostas/fabrica-codex-evolution/docs/02-adr-multi-runtime.md) prevê um ADR de revisão. A #134, a #133, a #211, a #139 e a B3 precisam de um formato comum antes de mexer nas skills. A issue é a proposta P04 da auditoria do backlog de 2026-11-28, com baseline em `origin/main` `9831c5b` (0.66.0).
@@ -122,3 +122,4 @@ nenhum
   - **R06:** escrita temporária, conferência da árvore e garantia técnica.
 
   Também foram registradas as três decisões aprovadas (armazenamento, arquivos sensíveis e promoção a `aceito`), refeitos os exemplos e acrescentada a tabela de cenários adversariais. CAs alterados: CA1 a CA7 e CA9, todos preservados e ampliados. Nenhum foi incluído ou removido.
+- 2026-11-28: aprovada pelo usuário no SHA `210819b192f7d39495ae65ea086a008c8805f6a0`, sem mudança de conteúdo. O ADR 0024 continua `proposto`.
