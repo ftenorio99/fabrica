@@ -81,7 +81,7 @@ Rode `bash <diretório base>/../../scripts/check-gh.sh` e siga a linha que ele i
 - Se falhar, anote o erro e siga para o passo 4: os hooks do git não dependem do repositório.
 
 ## 4. Hooks do git
-- Confira com `bash <diretório base>/../../scripts/setup-githooks.sh --check` e mostre ao usuário a linha que ele imprimir. O que cada saída garante está na [SPEC-246](../../specs/SPEC-246.md); a versão deste plugin é o campo `version` de `<diretório base>/../../.claude-plugin/plugin.json`.
+- Confira com `bash <diretório base>/../../scripts/setup-githooks.sh --check` e mostre ao usuário a linha que ele imprimir. O que cada saída garante está na [SPEC-246](../../specs/SPEC-246.md). Para confirmar a versão da origem, consulte o campo `version` do manifesto da distribuição instalada.
   - `ok`, `atualizado <versão>`, `mais-novo <versão>` ou `ocupado integra`: já estão instalados e íntegros. Não pergunte nada.
   - `reparado <versão>`: diga que a pasta estava danificada ou com uma atualização interrompida e foi recuperada nessa versão. Não pergunte nada.
   - `mais-novo <versão> incerta`, `falha danificada`, `falha versao-desconhecida`, `falha interrompida` ou `falha rollback-interrompido`: diga que nada foi trocado por uma versão menor e explique as duas saídas. A normal é rodar o setup de uma distribuição da fábrica na versão indicada ou mais nova. A outra é voltar para a versão deste plugin, com o rollback abaixo. Em `falha rollback-interrompido`, diga que um rollback ou uma substituição anterior foi interrompido e que ele só continua com uma nova confirmação, pelo mesmo rollback abaixo.

@@ -1,0 +1,266 @@
+{
+  "dependencies": {
+    "scripts/setup-ci.sh": [
+      "templates/workflows/ci.yml"
+    ],
+    "scripts/setup-dispatcher.sh": [
+      "templates/workflows/agente.yml"
+    ],
+    "scripts/setup-githooks.sh": [
+      "githooks/applypatch-msg",
+      "githooks/commit-msg",
+      "githooks/fabrica-hook",
+      "githooks/fsmonitor-watchman",
+      "githooks/p4-changelist",
+      "githooks/p4-post-changelist",
+      "githooks/p4-pre-submit",
+      "githooks/p4-prepare-changelist",
+      "githooks/post-applypatch",
+      "githooks/post-checkout",
+      "githooks/post-commit",
+      "githooks/post-index-change",
+      "githooks/post-merge",
+      "githooks/post-receive",
+      "githooks/post-rewrite",
+      "githooks/post-update",
+      "githooks/pre-applypatch",
+      "githooks/pre-auto-gc",
+      "githooks/pre-commit",
+      "githooks/pre-merge-commit",
+      "githooks/pre-push",
+      "githooks/pre-rebase",
+      "githooks/pre-receive",
+      "githooks/prepare-commit-msg",
+      "githooks/reference-transaction",
+      "githooks/sendemail-validate",
+      "githooks/update"
+    ],
+    "scripts/setup-labels.sh": [
+      "skills/status/estados.md"
+    ],
+    "scripts/setup-statusline.sh": [
+      "scripts/statusline.sh"
+    ],
+    "scripts/stage-model.sh": [
+      "scripts/harness.sh",
+      "scripts/sbx-context.sh",
+      "scripts/setup-isolation.sh",
+      "skills/avancar/modelos.md"
+    ],
+    "skills/avancar/SKILL.md": [
+      "scripts/harness.sh",
+      "scripts/issue-worktree.sh",
+      "scripts/stage-model.sh",
+      "skills/implementar/SKILL.md",
+      "skills/revisar/SKILL.md",
+      "skills/spec/SKILL.md",
+      "skills/triagem/SKILL.md"
+    ],
+    "skills/avancar/modelos.md": [
+      "scripts/stage-model.sh"
+    ],
+    "skills/backlog/SKILL.md": [
+      "scripts/check-gh.sh"
+    ],
+    "skills/etapas/regras.md": [
+      "scripts/stage-usage.py"
+    ],
+    "skills/implementar/SKILL.md": [
+      "scripts/check-gh.sh",
+      "scripts/issue-worktree.sh",
+      "scripts/setup-isolation.sh",
+      "scripts/stage-usage.py"
+    ],
+    "skills/lancamento/SKILL.md": [
+      "scripts/acao-status.py",
+      "scripts/check-gh.sh"
+    ],
+    "skills/metricas/SKILL.md": [
+      "skills/metricas/costs.py",
+      "skills/metricas/durations.py",
+      "skills/metricas/quality.py"
+    ],
+    "skills/prd/SKILL.md": [
+      "scripts/check-gh.sh",
+      "scripts/setup-labels.sh"
+    ],
+    "skills/retro/SKILL.md": [
+      "agents/revisor.md",
+      "skills/spec/SKILL.md",
+      "skills/status/estados.md",
+      "templates/AGENTS.md"
+    ],
+    "skills/revisar/SKILL.md": [
+      "scripts/base-drift.sh",
+      "scripts/check-gh.sh",
+      "scripts/ci-wait.sh",
+      "scripts/harness.sh",
+      "scripts/issue-worktree.sh",
+      "scripts/publish-screenshots.sh",
+      "scripts/setup-isolation.sh",
+      "scripts/stage-model.sh"
+    ],
+    "skills/setup/SKILL.md": [
+      "scripts/check-gh.sh",
+      "scripts/migrate-native-sandbox.sh",
+      "scripts/sbx-context.sh",
+      "scripts/setup-ci.sh",
+      "scripts/setup-dispatcher.sh",
+      "scripts/setup-githooks.sh",
+      "scripts/setup-isolation.sh",
+      "scripts/setup-labels.sh",
+      "scripts/setup-statusline.sh"
+    ],
+    "skills/setup/gh.md": [
+      "scripts/check-gh.sh"
+    ],
+    "skills/spec/SKILL.md": [
+      "scripts/check-gh.sh",
+      "scripts/issue-worktree.sh",
+      "skills/spec/template.md"
+    ],
+    "skills/status/SKILL.md": [
+      "scripts/acao-status.py",
+      "scripts/base-drift.sh",
+      "scripts/issue-worktree.sh"
+    ],
+    "skills/status/acao-externa.md": [
+      "scripts/acao-status.py"
+    ],
+    "skills/status/estados.md": [
+      "scripts/acao-status.py",
+      "scripts/issue-state.py",
+      "scripts/issue-worktree.sh",
+      "scripts/setup-labels.sh",
+      "skills/avancar/modelos.md"
+    ],
+    "skills/triagem/SKILL.md": [
+      "scripts/check-gh.sh",
+      "scripts/harness.sh"
+    ]
+  },
+  "files": [
+    "agents/revisor.md",
+    "codex/resolve-stage.py",
+    "docs/adr/0001-context7-instalado-por-usuario.md",
+    "docs/adr/0002-protecao-da-main-por-hooks-do-git.md",
+    "docs/adr/0003-sinal-de-etapa-em-andamento.md",
+    "docs/adr/0004-atalho-da-triagem-com-spec-curta.md",
+    "docs/adr/0005-isolamento-do-agente-em-sandbox.md",
+    "docs/adr/0006-producao-fora-do-alcance-do-agente.md",
+    "docs/adr/0007-verificacao-de-integracao-pelo-ci.md",
+    "docs/adr/0008-texto-externo-fora-do-prompt.md",
+    "docs/adr/0009-aprovacao-visual-sem-ferramenta-de-design.md",
+    "docs/adr/0010-isolamento-pelo-sbx-com-opcao-sem-sandbox.md",
+    "docs/adr/0011-verificacao-de-integracao-na-etapa.md",
+    "docs/adr/0012-acao-externa-com-checklist.md",
+    "docs/adr/0013-modelo-por-etapa-e-por-issue.md",
+    "docs/adr/0014-uma-worktree-por-issue.md",
+    "docs/adr/0015-dispatcher-no-github-actions.md",
+    "docs/adr/0016-isolamento-do-job-do-dispatcher.md",
+    "docs/adr/0017-leitor-de-estado-em-codigo-para-o-dispatcher.md",
+    "docs/adr/0018-lista-de-dominios-por-projeto.md",
+    "docs/adr/0019-ci-do-pr-pelo-modelo-da-fabrica.md",
+    "docs/adr/0020-screenshots-das-telas-numa-branch-orfa.md",
+    "docs/adr/0021-push-na-main-barrado-pelo-proxy-do-job.md",
+    "docs/comandos.md",
+    "docs/fluxo.md",
+    "docs/guias/acao-externa.md",
+    "docs/guias/antigravity.md",
+    "docs/guias/ci-do-pr.md",
+    "docs/guias/dispatcher.md",
+    "docs/guias/fechar-marco.md",
+    "docs/guias/isolamento-do-agente.md",
+    "docs/guias/issue-escalonada.md",
+    "docs/guias/lancamento.md",
+    "docs/guias/projeto-do-zero.md",
+    "docs/guias/revisar-pr.md",
+    "docs/guias/telas-e-screenshots.md",
+    "docs/prd.md",
+    "docs/primeiros-passos.md",
+    "docs/principios.md",
+    "docs/solucao-de-problemas.md",
+    "githooks/applypatch-msg",
+    "githooks/commit-msg",
+    "githooks/fabrica-hook",
+    "githooks/fsmonitor-watchman",
+    "githooks/p4-changelist",
+    "githooks/p4-post-changelist",
+    "githooks/p4-pre-submit",
+    "githooks/p4-prepare-changelist",
+    "githooks/post-applypatch",
+    "githooks/post-checkout",
+    "githooks/post-commit",
+    "githooks/post-index-change",
+    "githooks/post-merge",
+    "githooks/post-receive",
+    "githooks/post-rewrite",
+    "githooks/post-update",
+    "githooks/pre-applypatch",
+    "githooks/pre-auto-gc",
+    "githooks/pre-commit",
+    "githooks/pre-merge-commit",
+    "githooks/pre-push",
+    "githooks/pre-rebase",
+    "githooks/pre-receive",
+    "githooks/prepare-commit-msg",
+    "githooks/reference-transaction",
+    "githooks/sendemail-validate",
+    "githooks/update",
+    "opencode/README.md",
+    "scripts/acao-status.py",
+    "scripts/base-drift.sh",
+    "scripts/check-gh.sh",
+    "scripts/ci-wait.sh",
+    "scripts/harness.sh",
+    "scripts/issue-state.py",
+    "scripts/issue-worktree.sh",
+    "scripts/migrate-native-sandbox.sh",
+    "scripts/publish-screenshots.sh",
+    "scripts/sbx-context.sh",
+    "scripts/setup-ci.sh",
+    "scripts/setup-dispatcher.sh",
+    "scripts/setup-githooks.sh",
+    "scripts/setup-isolation.sh",
+    "scripts/setup-labels.sh",
+    "scripts/setup-statusline.sh",
+    "scripts/stage-model.sh",
+    "scripts/stage-usage.py",
+    "scripts/statusline.sh",
+    "skills/avancar/SKILL.md",
+    "skills/avancar/modelos.md",
+    "skills/backlog/SKILL.md",
+    "skills/etapas/regras.md",
+    "skills/implementar/SKILL.md",
+    "skills/lancamento/SKILL.md",
+    "skills/lancamento/runbook.md",
+    "skills/licao/SKILL.md",
+    "skills/licao/formato.md",
+    "skills/metricas/SKILL.md",
+    "skills/metricas/costs.py",
+    "skills/metricas/durations.py",
+    "skills/metricas/quality.py",
+    "skills/prd/SKILL.md",
+    "skills/prd/template.md",
+    "skills/retro/SKILL.md",
+    "skills/revisar/SKILL.md",
+    "skills/setup/SKILL.md",
+    "skills/setup/gh.md",
+    "skills/spec/SKILL.md",
+    "skills/spec/adr-template.md",
+    "skills/spec/template.md",
+    "skills/status/SKILL.md",
+    "skills/status/acao-externa.md",
+    "skills/status/estados.md",
+    "skills/triagem/SKILL.md",
+    "specs/SPEC-105.md",
+    "specs/SPEC-106.md",
+    "specs/SPEC-107.md",
+    "specs/SPEC-246.md",
+    "templates/AGENTS.md",
+    "templates/CLAUDE.md",
+    "templates/design.md",
+    "templates/workflows/agente.yml",
+    "templates/workflows/ci.yml"
+  ]
+}

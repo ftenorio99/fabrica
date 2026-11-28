@@ -29,6 +29,7 @@ Tudo acontece no GitHub do próprio projeto: as tarefas são issues, o estado de
 | [Fechar um marco](guias/fechar-marco.md) | O marco atual está acabando e é hora de puxar o próximo. |
 | [Isolamento do agente](guias/isolamento-do-agente.md) | Escolher entre a VM do `sbx` e o modo sem sandbox, preparar a VM, ampliar os domínios e listar os padrões de produção. |
 | [Migrar para o AGENTS.md](guias/migrar-para-agents-md.md) | O projeto tem as regras só no `CLAUDE.md`, ou tem os dois arquivos sem o import. |
+| [Codex](guias/codex.md) | Gerar e instalar o plugin local, descobrir Skills em worktrees e configurar modelos por etapa. |
 | [Antigravity](guias/antigravity.md) | Usar a fábrica pelo Antigravity CLI (`agy`): o que funciona, o que não funciona e as issues que acompanham os consertos. |
 | [Telas e screenshots](guias/telas-e-screenshots.md) | Numa issue com interface: a descrição das telas na spec, o alvo `make screenshots` do projeto, os dispositivos, onde as imagens do PR ficam e como acrescentar a reserva a um `ci.yml` já copiado. |
 | [CI do PR](guias/ci-do-pr.md) | Instalar o modelo de CI da fábrica, que roda `make lint`, `make test` e `make e2e` em cada PR, preparar o `.env.example` para ele e adaptar a cópia do projeto. |
