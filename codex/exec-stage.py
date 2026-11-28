@@ -237,6 +237,9 @@ def interrupts():
             received.append(signum)
 
     with ExitStack() as restore:
+        # SIG_IGN pode colher o filho automaticamente no Linux e liberar seu PID.
+        previous = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+        restore.callback(signal.signal, signal.SIGCHLD, previous)
         for signum in (signal.SIGINT, signal.SIGTERM):
             old = signal.signal(signum, remember)
             restore.callback(signal.signal, signum, old)
@@ -262,8 +265,9 @@ def group_alive(pid):
 
 
 def send_group(pid, signum):
-    # O líder ainda não foi colhido. Isso impede reaproveitamento do identificador.
+    # Verifique a relação pai/filho sem colher o líder, mesmo no caminho de erro.
     try:
+        observe_exit(pid)
         _, group, session = process_stat(pid)
         if group != pid or session != pid:
             return "error"
@@ -273,6 +277,34 @@ def send_group(pid, signum):
     except OSError:
         return "error"
     return "sent"
+
+
+def observe_exit(pid):
+    return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+
+
+def record_exit(process, observed, receipt):
+    if observed.si_code == os.CLD_EXITED:
+        receipt["exit_code"] = observed.si_status
+    else:
+        receipt["signal"] = observed.si_status
+    process.wait()
+
+
+def recover_process(process, receipt):
+    try:
+        observed = observe_exit(process.pid)
+        if observed is None or group_alive(process.pid):
+            send_group(process.pid, signal.SIGKILL)
+        limit = time.monotonic() + DRAIN
+        while observed is None and time.monotonic() < limit:
+            time.sleep(0.025)
+            observed = observe_exit(process.pid)
+    except OSError:
+        # ECHILD não prova um exit. Não tente agir sobre um PID sem identidade.
+        return
+    if observed is not None:
+        record_exit(process, observed, receipt)
 
 
 def transfer(channel, entry, pending, outputs, receipt):
@@ -301,7 +333,6 @@ def transfer(channel, entry, pending, outputs, receipt):
 
 
 def supervise(process, prompt, stdout, stderr, timeout, received, receipt):
-    settings = os.WEXITED | os.WNOHANG | os.WNOWAIT
     start = time.monotonic_ns()
     deadline = start + timeout * NS
     phase_end = None
@@ -333,7 +364,7 @@ def supervise(process, prompt, stdout, stderr, timeout, received, receipt):
         while True:
             now = time.monotonic_ns()
             if exited is None:
-                exited = os.waitid(os.P_PID, process.pid, settings)
+                exited = observe_exit(process.pid)
                 if exited is not None:
                     receipt["duration_ms"] = elapsed(now)
 
@@ -367,9 +398,12 @@ def supervise(process, prompt, stdout, stderr, timeout, received, receipt):
                 stopping, phase_end = False, now + DRAIN * NS
             if phase_end is not None and not stopping:
                 drained = not any(key.events == selectors.EVENT_READ for key in channel.get_map().values())
-                if exited is not None and drained:
+                quiescent = exited is not None and not group_alive(process.pid)
+                if drained and quiescent:
                     break
                 if now >= phase_end:
+                    if not quiescent and receipt["local_error"] is None:
+                        receipt["local_error"] = "supervision_failed"
                     break
 
             boundary = phase_end if phase_end is not None else deadline
@@ -378,8 +412,7 @@ def supervise(process, prompt, stdout, stderr, timeout, received, receipt):
                 pending = transfer(channel, entry, pending, outputs, receipt)
 
     if exited is not None:
-        code = process.wait()
-        receipt["exit_code" if code >= 0 else "signal"] = abs(code)
+        record_exit(process, exited, receipt)
     elif receipt["local_error"] is None:
         receipt["local_error"] = "supervision_failed"
     if not drained and receipt["local_error"] is None:
@@ -428,12 +461,7 @@ def attempt(args, profile, artifact, env, stack):
                 supervise(process, prompt, stdout, stderr, args.timeout_seconds, received, receipt)
             except (OSError, ValueError, IndexError):
                 receipt.update(local_error="supervision_failed", capture="partial")
-                send_group(process.pid, signal.SIGKILL)
-                try:
-                    code = process.wait(timeout=DRAIN)
-                    receipt["exit_code" if code >= 0 else "signal"] = abs(code)
-                except subprocess.TimeoutExpired:
-                    pass
+                recover_process(process, receipt)
             for stream in (stdout, stderr):
                 sync(stream)
         if receipt["local_error"] is None and receipt["capture"] == "complete":

@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+import itertools
 import json
 import os
 import shutil
@@ -17,7 +18,7 @@ import time
 import tomllib
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("exec_stage", HERE / "exec-stage.py")
@@ -361,6 +362,25 @@ os.wait()
                 receipt["exit_code"], receipt["supervisor_event"], receipt["capture"]))
             stop.assert_not_called()
 
+    def test_grupo_persistente_apos_kill_nao_finaliza_com_sucesso(self):
+        with subprocess.Popen(["/usr/bin/true"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, start_new_session=True) as process:
+            result = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+            receipt = dict(capture="partial", supervisor_event=None, local_error=None)
+            clock = itertools.count(step=2 * executor.NS)
+            observations = itertools.chain((None,), itertools.repeat(result))
+            with patch.object(executor.time, "monotonic_ns", side_effect=clock), patch.object(
+                executor, "observe_exit", side_effect=observations
+            ), patch.object(executor, "group_alive", return_value=True), patch.object(
+                executor, "send_group", return_value="sent"
+            ) as sent:
+                executor.supervise(process, b"\n", io.BytesIO(), io.BytesIO(), 1, [], receipt)
+            self.assertEqual([signal.SIGTERM, signal.SIGKILL],
+                             [call.args[1] for call in sent.call_args_list])
+            self.assertEqual(("timeout", "complete", "supervision_failed", 0), (
+                receipt["supervisor_event"]["trigger"], receipt["capture"],
+                receipt["local_error"], receipt["exit_code"]))
+
     def test_timeout_e_escalonamento_para_grupo(self):
         self.lab.fake("""signal.signal(signal.SIGTERM, signal.SIG_IGN)
 pid = os.fork()
@@ -432,9 +452,36 @@ time.sleep(10)
 
     def test_grupo_sem_identidade_nunca_recebe_sinal(self):
         with patch.object(executor.os, "killpg") as kill, patch.object(
+                executor, "observe_exit", return_value=None), patch.object(
                 executor, "process_stat", return_value=(b"S", 42, 43)):
             self.assertEqual("error", executor.send_group(42, signal.SIGTERM))
             kill.assert_not_called()
+
+    def test_sigchld_ignorado_herdado_preserva_codigo_observado(self):
+        self.lab.fake("raise SystemExit(77)")
+        previous = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        try:
+            with patch.object(executor, "send_group", return_value="no_target") as sent:
+                code, _, _, _, receipt = self.lab.run()
+            self.assertIs(signal.getsignal(signal.SIGCHLD), signal.SIG_IGN)
+        finally:
+            signal.signal(signal.SIGCHLD, previous)
+        self.assertEqual((0, 77, "complete", None), (
+            code, receipt["exit_code"], receipt["capture"], receipt["local_error"]))
+        sent.assert_not_called()
+
+    def test_echild_nao_permite_sinal_nem_codigo_sintetico(self):
+        receipt = dict(exit_code=None, signal=None)
+        process = Mock(pid=42)
+        with patch.object(executor, "observe_exit", side_effect=ChildProcessError), patch.object(
+            executor.os, "killpg"
+        ) as kill, patch.object(executor, "process_stat") as stat_probe:
+            self.assertEqual("error", executor.send_group(process.pid, signal.SIGKILL))
+            executor.recover_process(process, receipt)
+            kill.assert_not_called()
+            stat_probe.assert_not_called()
+            process.wait.assert_not_called()
+        self.assertEqual(dict(exit_code=None, signal=None), receipt)
 
     def test_raiz_de_artefatos_restrita(self):
         self.lab.artifacts.chmod(0o755)
