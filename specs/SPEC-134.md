@@ -398,3 +398,15 @@ nenhum
     - as rodadas guardadas não podem ter buraco;
     - o Review Result de uma rodada pode ter rodada maior que a do anterior mais um, quando as rodadas intermediárias só têm tentativas não válidas; antes, `historico-alterado` exigia exatamente o anterior mais um, o que impedia um resultado válido depois de uma rodada recusada.
   - **D13, I8 para `ci`:** substitui o item da I8 do D10. A evidência `ci` histórica cai sempre pela I8, porque o `review_input` não traz o ambiente do CI atual e nem o mesmo head nem o mesmo run provam equivalência. As causas I1–I11 continuam acumulativas, e o CI do head atual continua chegando pelo `review_input` ao gate. Nenhum campo novo foi criado.
+- 2026-11-29: o quarto ciclo de correção, autorizado pelo usuário, traz o seguinte:
+  - **D12, complemento sobre o gate:**
+    - a rodada do envelope julgado tem de ser a do `review_input`; se não for, os bloqueios são `rodada` e `resultado-invalido`, sem depender do veredito;
+    - a continuidade é conferida a partir da rodada do envelope, sobre o histórico mais o próprio envelope;
+    - rodadas só com tentativas não válidas ou recusadas preenchem o intervalo.
+  - **D14:** a continuidade fica sob responsabilidade da coordenação (ADR 0027).
+    - Quando a persistência de uma tentativa é recusada ou falha, ela preserva a rodada, o candidato e a ocorrência.
+    - Ela não renumera rodadas, não omite transições e não inicia nova correção com lacuna não reconciliada.
+    - Sem poder estabelecer a continuidade, ela bloqueia o avanço e pede intervenção humana.
+
+    A implementação operacional é da #262. O núcleo não detecta uma tentativa que nunca lhe foi informada.
+  - **Requisito registrado para a #262 e a #263:** hoje o `validate` e o gate não conferem a classificação do `classify`. Antes de ativar a revisão incremental, a integração deve impedir a reutilização de uma evidência incompatível com a classificação determinística.

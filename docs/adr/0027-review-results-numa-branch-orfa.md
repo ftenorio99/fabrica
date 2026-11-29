@@ -70,6 +70,14 @@ Restrições que pesam:
 
   Uma tentativa que não pôde ser registrada bloqueia assim o avanço para a rodada seguinte até ser registrada.
 
+  No gate, a rodada do envelope julgado tem de ser a do `review_input`: se não for, os bloqueios são `rodada` e `resultado-invalido`. A continuidade é conferida a partir da rodada do envelope, sobre o histórico mais o próprio envelope. Rodadas com tentativas não válidas ou recusadas preenchem o intervalo.
+- **Continuidade sob responsabilidade da coordenação (D14):**
+  - **Obrigação:** quando a persistência de uma tentativa é recusada ou falha, a coordenação preserva a identidade da rodada, a do candidato e a ocorrência da tentativa.
+  - **Proibições:** a coordenação não renumera rodadas, não omite transições de candidato e não inicia uma nova correção enquanto houver uma lacuna de histórico não reconciliada.
+  - **Impasse:** sem poder estabelecer a continuidade, a coordenação bloqueia o avanço e pede intervenção humana.
+
+  O núcleo só detecta a lacuna entre rodadas que lhe foram informadas. Uma tentativa cuja existência nunca chegou a ele não é detectável. A implementação operacional desta obrigação pertence à #262.
+
 - **O que o envelope não é:**
   - não muda o Review Result v1;
   - o `estado` gravado é informativo: quem lê recalcula a validade com a `entrada` daquela tentativa e o anterior válido daquele momento, e só um envelope recalculado como `valido` serve de anterior ou fornece evidência reutilizável;

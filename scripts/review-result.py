@@ -1654,7 +1654,16 @@ def avaliar_gate(env, entrada, envelopes, repo):
     def falta(campo):
         bloqueios.add(f"entrada-incompleta:{campo}")
 
-    if lacuna_de_rodadas(envelopes, entrada["rodada"]):
+    # identidade da rodada julgada (D12): o envelope tem de ser da rodada que a
+    # coordenação espera; a autorização nunca passa de uma rodada para outra
+    if env["rodada"] != entrada["rodada"]:
+        bloqueios.update(("rodada", "resultado-invalido"))
+    # continuidade a partir da identidade do envelope: o histórico mais o
+    # próprio envelope, quando ele ainda não está lá, sem buraco até a rodada dele
+    alvo_env = sha256_hex(canonico(env))
+    no_historico = any(sha256_hex(canonico(e)) == alvo_env for e in envelopes)
+    serie_julgada = list(envelopes) if no_historico else list(envelopes) + [env]
+    if lacuna_de_rodadas(serie_julgada, env["rodada"]) or lacuna_de_rodadas(envelopes, entrada["rodada"]):
         bloqueios.add("historico-lacuna")
     saida, validos = revalidar_serie(envelopes)
     chave = (env["rodada"], env["tentativa"])

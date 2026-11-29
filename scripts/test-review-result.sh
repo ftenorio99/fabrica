@@ -923,6 +923,60 @@ check CA5 "D10 CI de outro head com ambiente divergente acumula I2 e I8" "sim si
 check CA8 "D10 CI novo do head atual continua valendo no gate" "true" \
   "$(rr gate --repo "$p" --historico "$h8" --resultado "$env8" --entrada "$tmp/ge2.json" | jq -r '.pronto_revisao and ((.bloqueios|map(select(startswith("ci")))|length)==0)')"
 
+echo "== Gate (D12): identidade da rodada julgada e continuidade a partir do envelope"
+G() { rr gate --repo "$p" --historico "$1" --resultado "$2" --entrada "$3" 2>/dev/null | jq -r '.bloqueios|join(",")'; }
+tem_cod() { [[ ",$1," == *",$2,"* ]] && echo sim || echo nao; }
+sub_hist() { # sub_hist <origem> <globs...> -> pasta só com esses envelopes
+  local d; d="$(mktemp -d "$tmp/sub-XXXXXX")"; local g; for g in "${@:2}"; do cp "$1"/$g "$d"/; done; echo "$d"; }
+sed "s/$H2/$Y/g" "$tmp/g2a.json" | jq '.rodada=3' >"$tmp/gi-g3a.json"
+ga="$(nova_custodia)"
+rr store put --custodia "$ga" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+rr store put --custodia "$ga" --entrada "$(ev3 2 "$X" correcao exec-ga)" --bruto "$tmp/seg.json" >/dev/null 2>&1
+check CA8 "gate: R3 que aprova, depois da R2 recusada, é guardada como válida" "valido aprovar" \
+  "$(rr store put --custodia "$ga" --entrada "$tmp/v3-e3.json" --bruto "$tmp/gi-g3a.json" 2>/dev/null | jq -r .estado) $(jq -r .veredito "$tmp/gi-g3a.json")"
+HA="$(exportar "$ga")"; envA3="$(ls "$HA"/r003-*.json)"
+gb="$(nova_custodia)"
+rr store put --custodia "$gb" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+rr store put --custodia "$gb" --entrada "$(ev3 2 "$X" correcao exec-gb)" --bruto "$tmp/g1.json" --parcial >/dev/null 2>&1
+rr store put --custodia "$gb" --entrada "$tmp/v3-e3.json" --bruto "$tmp/gi-g3a.json" >/dev/null 2>&1
+HB="$(exportar "$gb")"; envB3="$(ls "$HB"/r003-*.json)"
+sed "s/$H2/$Y/g" "$tmp/g2a.json" >"$tmp/gi-g2y.json"
+sed "s/$H2/$Y/g" "$tmp/ge2.json" | jq '.motivo_rodada="correcao" | .execucao.id="exec-gc2"' >"$tmp/gi-e2y.json"
+jq '.rodada=3 | .resultado_anterior={"rodada":2,"head":.head}' "$tmp/gi-g2y.json" >"$tmp/gi-g3c.json"
+jq '.rodada=3 | .head_anterior=.head | .motivo_rodada="ci-pendente" | .execucao.id="exec-gc3"' "$tmp/gi-e2y.json" >"$tmp/gi-e3c.json"
+gc="$(nova_custodia)"
+rr store put --custodia "$gc" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+check CA8 "gate: R2 válida no head Y" "valido" "$(rr store put --custodia "$gc" --entrada "$tmp/gi-e2y.json" --bruto "$tmp/gi-g2y.json" 2>/dev/null | jq -r .estado)"
+estC3="$(rr store put --custodia "$gc" --entrada "$tmp/gi-e3c.json" --bruto "$tmp/gi-g3c.json" 2>/dev/null | jq -r .estado)"
+HC="$(exportar "$gc")"; envC3="$(ls "$HC"/r003-*.json)"
+jm "$tmp/v3-e3.json" '.rodada=2' "$tmp/gi-e3r2.json"
+jm "$tmp/gi-e3c.json" '.rodada=4' "$tmp/gi-e3r4.json"
+h1only="$(sub_hist "$h8" 'r001-*.json')"
+# matriz de identidade e continuidade (veredito aprovar nos casos R3 de A e B)
+c1="$(G "$h1only" "$env8" "$tmp/ge2.json")"
+check CA8 "gate 1: histórico R1, envelope R2, entrada R2: continuidade válida e pronto" "nao nao true" \
+  "$(tem_cod "$c1" historico-lacuna) $(tem_cod "$c1" rodada) $(rr gate --repo "$p" --historico "$h1only" --resultado "$env8" --entrada "$tmp/ge2.json" | jq -r .pronto_revisao)"
+c2="$(G "$(sub_hist "$HA" 'r001-*.json')" "$envA3" "$tmp/gi-e3r2.json")"
+check CA8 "gate 2: histórico R1, envelope R3 que aprova, entrada R2: inválido, rodada e lacuna, sem depender do veredito" \
+  "sim sim sim nao" "$(tem_cod "$c2" resultado-invalido) $(tem_cod "$c2" rodada) $(tem_cod "$c2" historico-lacuna) $(tem_cod "$c2" veredito)"
+c3="$(G "$(sub_hist "$HA" 'r001-*.json')" "$envA3" "$tmp/v3-e3.json")"
+check CA8 "gate 3: histórico R1, envelope R3 que aprova, entrada R3: lacuna" "sim nao" "$(tem_cod "$c3" historico-lacuna) $(tem_cod "$c3" veredito)"
+check CA8 "gate 4: histórico R1 e R2 recusada, envelope R3, entrada R3: continuidade válida" "|" \
+  "$(G "$(sub_hist "$HA" 'r001-*.json' 'r002-*.json')" "$envA3" "$tmp/v3-e3.json")|$(G "$HA" "$envA3" "$tmp/v3-e3.json")"
+check CA8 "gate 5: histórico R1 e R2 inválida (parcial), envelope R3, entrada R3: continuidade válida" "|" \
+  "$(G "$(sub_hist "$HB" 'r001-*.json' 'r002-*.json')" "$envB3" "$tmp/v3-e3.json")|$(G "$HB" "$envB3" "$tmp/v3-e3.json")"
+c6="$(G "$(sub_hist "$HC" 'r001-*.json' 'r002-*.json')" "$envC3" "$tmp/gi-e3r4.json")"
+check CA8 "gate 6: histórico R1 e R2 válida, envelope R3, entrada R4: identidade inválida" "sim sim" \
+  "$(tem_cod "$c6" rodada) $(tem_cod "$c6" resultado-invalido)"
+c7="$(G "$(sub_hist "$HC" 'r001-*.json' 'r002-*.json')" "$envC3" "$tmp/gi-e3c.json")"
+check CA8 "gate 7: histórico R1 e R2 válida, envelope R3, entrada R3: continuidade válida (a R3 incoerente com a R2 continua inválida)" \
+  "nao nao sim julgamento-invalido" "$(tem_cod "$c7" historico-lacuna) $(tem_cod "$c7" rodada) $(tem_cod "$c7" resultado-invalido) $estC3"
+check CA2 "validate: resultado da R3 com entrada R2 é recusado pela identidade" "1 sim" \
+  "$(rc rr validate --entrada "$tmp/gi-e3r2.json" "$tmp/gi-g3a.json") $(codigos | tr ',' '\n' | grep -qx head && echo sim)"
+gs="$(nova_custodia)"; rr store put --custodia "$gs" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+check CA10 "store: R3 com histórico só da R1 é recusada" 3 \
+  "$(rc rr store put --custodia "$gs" --entrada "$tmp/v3-e3.json" --bruto "$tmp/gi-g3a.json")"
+
 echo
 echo "$((total - failures))/$total verificações passaram"
 [[ $failures -eq 0 ]]
