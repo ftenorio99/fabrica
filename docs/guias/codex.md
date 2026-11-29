@@ -84,4 +84,12 @@ O executor solicita sandbox somente leitura e aprovação `never`, usa configura
 
 O binário e o resolvedor usados pela fixture são copiados para descritores Linux selados após a conferência dos bytes. O bootstrap incorpora apenas a Skill da etapa, proveniente dos bytes conferidos da distribuição, junto com o número validado. A invocação e as regras efetivamente usadas pelo modelo ficam para B2.5.
 
-Cada tentativa mantém stdout JSONL, stderr e fatos do processo em arquivos distintos, privados e sem sobrescrita. O recibo publicado confirma a coleta e distingue código nativo, sinal, evidência do supervisor e captura incompleta. B2.4 interpretará JSONL e produzirá Execution Result V1. O prazo externo controla a espera local. Descendentes que saem do grupo POSIX exigem contenção adicional. Os artefatos permanecem locais sob custódia do operador.
+Cada tentativa mantém stdout JSONL, stderr e fatos do processo em arquivos distintos, privados e sem sobrescrita. O recibo publicado confirma a coleta e distingue código nativo, sinal, evidência do supervisor e captura incompleta. O prazo externo controla a espera local. Descendentes que saem do grupo POSIX exigem contenção adicional. Os artefatos permanecem locais sob custódia do operador.
+
+## Normalização local de uma tentativa
+
+Aponte `codex/normalize-result.py --run-dir <diretório-da-tentativa> --protocol codex-exec-0.172.0` para um diretório fechado e sob custódia confiável. O normalizador lê os três arquivos da tentativa e emite Execution Result V1 em stdout. Código 0 indica que o resultado foi emitido, inclusive quando ele relata falha. Código 1 indica erro local de entrega e código 2, uso inválido. Nenhum estado normalizado representa avanço no GitHub. [SPEC-256](../../specs/SPEC-256.md) · [ADR 0025](../adr/0025-uso-codex-em-registro-complementar.md)
+
+`usage-v1.json` vincula os contadores ao `run_id` e aos hashes integrais dos brutos. O mesmo registro pode ser reutilizado byte a byte. Um destino divergente é preservado e a operação falha. O registro e stdout são entregas distintas. Um registro existente não confirma sucesso técnico. Sem recibo válido ou hash integral, o sidecar fica ausente. A leitura usa `procfs` no Linux e a publicação requer suporte a `renameat2(RENAME_NOREPLACE)`.
+
+O uso da 0.172.0 é um snapshot acumulado. Contadores ausentes, inválidos ou com zero ambíguo ficam nulos. A cobertura indica o que a CLI reportou no snapshot atribuível, sem estimar cobrança, cota de assinatura ou uso integral no provedor. O perfil selecionado e os hashes não atestam versão ou autoria. O stderr é verificado apenas como artefato bruto. O executor público segue bloqueado.
