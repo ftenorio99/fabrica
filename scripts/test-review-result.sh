@@ -675,8 +675,8 @@ check CA11 "registro local adulterado: corrompido" 4 "$(rc rr store latest --cus
 token_falso="ghp""_$(printf 'A%.0s' {1..30})"
 jm "$tmp/g1.json" ".evidencias[0].resumo=\"token $token_falso vazou\"" "$tmp/seg.json"
 cg="$(nova_custodia)"
-check CA11 "padrão de segredo é recusado e nada é guardado" "5 0" \
-  "$(rc rr store put --custodia "$cg" --entrada "$tmp/ge1.json" --bruto "$tmp/seg.json") $(find "$cg" -type f -path '*revisoes*' | wc -l | tr -d ' ')"
+check CA11 "padrão de segredo é recusado: nenhum bruto, só o registro mínimo, sem o token" "5 0 1 nao" \
+  "$(rc rr store put --custodia "$cg" --entrada "$tmp/ge1.json" --bruto "$tmp/seg.json") $(find "$cg" -type f -path '*revisoes-brutos*' | wc -l | tr -d ' ') $(find "$cg" -type f -path '*revisoes/*' | wc -l | tr -d ' ') $(grep -rqF "$token_falso" "$cg" "$tmp/out" "$tmp/err" && echo sim || echo nao)"
 jm "$tmp/g1.json" '.evidencias[1].trecho="ver https://evil.example/x, https://github.com/exemplo/projeto/blob/main/a, 10.0.0.12, ops@empresa.com e /home/alguem/.ssh/id"' "$tmp/red.json"
 cred="$(nova_custodia)"
 rr store put --custodia "$cred" --entrada "$tmp/ge1.json" --bruto "$tmp/red.json" >/dev/null 2>&1
@@ -794,6 +794,134 @@ check CA15 "AGENTS.md cita o script e o teste" "sim" \
   "$(grep -q 'review-result.py' "$raiz/AGENTS.md" && grep -q 'test-review-result.sh' "$raiz/AGENTS.md" && echo sim)"
 check CA15 "nenhuma skill, agente ou workflow usa o núcleo novo" "" \
   "$(grep -rl 'review-result' "$raiz/skills" "$raiz/agents" "$raiz/agy-agents" "$raiz/hooks" "$raiz/githooks" "$raiz/templates" "$raiz/opencode" "$raiz/.github" 2>/dev/null)"
+
+echo "== V03 (D12): tentativa recusada por confidencialidade e continuidade das rodadas"
+# cadeia H1 -> X (correção 1) -> Y (correção 2) -> Z (correção 3), só na linha de primeiros pais
+git -C "$p" checkout -q -b v03 "$H1"
+echo c1 >>"$p/scripts/issue-state.py"; git -C "$p" commit -qam "correção 1"; X="$(git -C "$p" rev-parse HEAD)"
+echo c2 >>"$p/scripts/issue-state.py"; git -C "$p" commit -qam "correção 2"; Y="$(git -C "$p" rev-parse HEAD)"
+echo c3 >>"$p/scripts/issue-state.py"; git -C "$p" commit -qam "correção 3"; Z="$(git -C "$p" rev-parse HEAD)"
+git -C "$p" checkout -q feat
+sed "s/$H2/$Y/g" "$tmp/g2.json" | jq '.rodada=3' >"$tmp/v3-g3.json"
+sed "s/$H2/$Y/g" "$tmp/ge2.json" | jq '.rodada=3 | .motivo_rodada="correcao" | .execucao.id="exec-r3"' >"$tmp/v3-e3.json"
+ev3() { # ev3 <rodada> <head> <motivo> <id da execução> -> arquivo
+  local f; f="$(mktemp "$tmp/v3e-XXXXXX")"
+  jm "$tmp/ge2.json" ".rodada=$1 | .head=\"$2\" | .arvore.head_antes=\"$2\" | .arvore.head_depois=\"$2\" | .ci.runs[0].head_sha=\"$2\" | .motivo_rodada=\"$3\" | .execucao.id=\"$4\"" "$f"
+  echo "$f"
+}
+jq -n --arg t "$token_falso" '"" | ("{\"kind\":\"review_result\",\"resumo\":\"" + $t + "\"")' -r >"$tmp/v3-malformado.txt"
+printf 'resposta truncada pelo teto de turnos com %s' "$token_falso" >"$tmp/v3-parcial.txt"
+ov3="$tmp/origem-v03.git"; git init -q --bare "$ov3"
+ca="$(nova_custodia)"
+putv() { rr store put --custodia "$1" --remoto "$ov3" --politica "$pol" "${@:2}" >"$tmp/out" 2>"$tmp/err"; echo $?; }
+check CA9 "V03 H0 válido (rodada 1)" "0 valido" "$(putv "$ca" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json") $(jq -r .estado "$tmp/out")"
+check CA7 "V03 H1 recusado por segredo: saída 5 e registro mínimo" "5 recusado-confidencialidade true 1" \
+  "$(putv "$ca" --entrada "$(ev3 2 "$X" correcao exec-r2a)" --bruto "$tmp/seg.json") $(jq -r '"\(.estado) \(.registrado) \(.tentativa)"' "$tmp/out")"
+cp "$tmp/out" "$tmp/v3-rec.out"; cp "$tmp/err" "$tmp/v3-rec.err"
+check CA9 "V03 H2 válido depois do recusado" "0 valido" "$(putv "$ca" --entrada "$tmp/v3-e3.json" --bruto "$tmp/v3-g3.json") $(jq -r .estado "$tmp/out")"
+cb="$(nova_custodia)"; hv3="$(exportar "$cb" "$ov3")"
+check CA9 "V03 recuperado em nova sessão: duas correções consumidas" "0 2 false" \
+  "$(classifica "$hv3" "$(ev3 4 "$Y" ci-pendente exec-r4)") $(jq -r '"\(.correcoes_consumidas) \(.conta_como_correcao)"' "$tmp/out")"
+check CA9 "V03 o anterior é o H2 válido, nunca o registro mínimo" "3 $Y" \
+  "$(jq -r '"\(.resultado_anterior.rodada) \(.resultado_anterior.head)"' "$tmp/out")"
+check CA9 "V03 terceira correção recusada" "9 limite-correcoes 2" \
+  "$(classifica "$hv3" "$(ev3 4 "$Z" correcao exec-r4)") $(jq -r '"\(.motivo_modo) \(.correcoes_consumidas)"' "$tmp/out")"
+check CA7 "V03 o registro mínimo é listado e nunca vira válido" "valido recusado-confidencialidade valido" \
+  "$(rr store list --custodia "$cb" --remoto "$ov3" --issue 900 --serie "$serie" | jq -r '[.[].estado]|join(" ")')"
+check CA7 "V03 stats conta a chamada do julgador da rodada recusada" "1" \
+  "$(rr stats "$(ls "$hv3"/r002-*.json)" --historico "$hv3" | jq -r .chamadas_julgador)"
+check CA8 "V03 gate do registro mínimo bloqueia" "true" \
+  "$(rr gate --repo "$p" --historico "$hv3" --resultado "$(ls "$hv3"/r002-*.json)" --entrada "$(ev3 2 "$X" correcao exec-r2a)" | jq -r '.bloqueios|index("resultado-invalido")!=null')"
+# repetição no mesmo head recusado
+cr="$(nova_custodia)"
+rr store put --custodia "$cr" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+rr store put --custodia "$cr" --entrada "$(ev3 2 "$X" correcao exec-a)" --bruto "$tmp/seg.json" >/dev/null 2>&1
+check CA7 "V03 repetição recusada no mesmo head é outra tentativa" "5 2" \
+  "$(rc rr store put --custodia "$cr" --entrada "$(ev3 2 "$X" repeticao-invalido exec-b)" --bruto "$tmp/seg.json") $(jq -r .tentativa "$tmp/out")"
+rr store put --custodia "$cr" --entrada "$(ev3 2 "$X" repeticao-invalido exec-c)" --bruto "$tmp/g1.json" --parcial >/dev/null 2>&1
+rr store put --custodia "$cr" --entrada "$tmp/v3-e3.json" --bruto "$tmp/v3-g3.json" >/dev/null 2>&1
+check CA9 "V03 repetir o julgamento do head recusado não consome correção" "0 2" \
+  "$(classifica "$(exportar "$cr")" "$(ev3 4 "$Y" ci-pendente exec-r4)") $(jq -r .correcoes_consumidas "$tmp/out")"
+# as quatro origens do segredo
+jm "$tmp/ge1.json" ".arvore.status_antes=\"token $token_falso\"" "$tmp/v3-entrada-seg.json"
+for caso in "json-valido|--entrada $tmp/ge1.json --bruto $tmp/seg.json" \
+            "json-malformado|--entrada $tmp/ge1.json --bruto $tmp/v3-malformado.txt" \
+            "parcial|--entrada $tmp/ge1.json --bruto $tmp/v3-parcial.txt --parcial" \
+            "review_input|--entrada $tmp/v3-entrada-seg.json --bruto $tmp/g1.json"; do
+  nome="${caso%%|*}"; cs="$(nova_custodia)"; os_="$tmp/origem-seg-$nome.git"; git init -q --bare "$os_"
+  # shellcheck disable=SC2086
+  r="$(rr store put --custodia "$cs" --remoto "$os_" --politica "$pol" ${caso#*|} >"$tmp/out" 2>"$tmp/err"; echo $?)"
+  check CA11 "V03 segredo em $nome: 5, registro mínimo e nenhum dado sensível" "5 true 0 nao" \
+    "$r $(jq -r .registrado "$tmp/out") $(find "$cs" -type f -path '*revisoes-brutos*' | wc -l | tr -d ' ') $( { grep -rqF "$token_falso" "$cs" "$tmp/out" "$tmp/err" || git --git-dir "$os_" log -p --all | grep -qF "$token_falso"; } && echo sim || echo nao)"
+done
+reg3="$(git --git-dir "$ov3" show "fabrica-revisoes:issue-900/serie-feat_2f900-issue-state-json/r002/t001-$X.json")"
+check CA11 "V03 o registro mínimo só tem identidades da coordenação" \
+  "estado,head,issue,kind,motivos,ocorrencia,pr,projeto,rodada,serie,tentativa,version" "$(jq -r 'keys|join(",")' <<<"$reg3")"
+check CA11 "V03 nem hash nem tamanho do conteúdo recusado aparecem" "nao nao" \
+  "$(h="$(sha256sum "$tmp/seg.json" | cut -d' ' -f1)"; { grep -rqF "$h" "$ca" || git --git-dir "$ov3" log -p --all | grep -qF "$h"; } && echo sim || echo nao) $(grep -qE 'tamanho|sha256_bruto|falha' <<<"$reg3" && echo sim || echo nao)"
+check CA11 "V03 saída e log não reproduzem o dado" "nao" "$(grep -qF "$token_falso" "$tmp/v3-rec.out" "$tmp/v3-rec.err" && echo sim || echo nao)"
+jm "$tmp/ge1.json" '.execucao=null' "$tmp/v3-semexe.json"
+ci_="$(nova_custodia)"
+check CA11 "V03 sem identidade de execução: recusa sem fabricar registro" "5 false identidades-insuficientes 0" \
+  "$(rc rr store put --custodia "$ci_" --entrada "$tmp/v3-semexe.json" --bruto "$tmp/seg.json") $(jq -r '"\(.registrado) \(.motivo_nao_registrado)"' "$tmp/out") $(find "$ci_" -type f -path '*revisoes*' | wc -l | tr -d ' ')"
+jm "$tmp/ge1.json" ".serie=\"feat/$token_falso\"" "$tmp/v3-serieseg.json"
+check CA11 "V03 segredo numa identidade: recusa sem registro e sem eco" "5 false nao" \
+  "$(rc rr store put --custodia "$(nova_custodia)" --entrada "$tmp/v3-serieseg.json" --bruto "$tmp/g1.json") $(jq -r .registrado "$tmp/out") $(grep -qF "$token_falso" "$tmp/out" "$tmp/err" && echo sim || echo nao)"
+# lacunas
+cl="$(nova_custodia)"
+rr store put --custodia "$cl" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+check CA9 "V03 rodada 3 sem a rodada 2 guardada é recusada" "3 1" \
+  "$(rc rr store put --custodia "$cl" --entrada "$tmp/v3-e3.json" --bruto "$tmp/v3-g3.json") $(find "$cl" -type f -path '*revisoes/*' | wc -l | tr -d ' ')"
+check CA9 "V03 segredo numa lacuna: 5 sem registro" "5 false lacuna" \
+  "$(rc rr store put --custodia "$cl" --entrada "$(ev3 3 "$Y" correcao exec-l)" --bruto "$tmp/seg.json") $(jq -r '"\(.registrado) \(.motivo_nao_registrado)"' "$tmp/out")"
+check CA9 "V03 classify de rodada que pula outra é recusado" 3 "$(classifica "$(exportar "$cl")" "$(ev3 3 "$Y" correcao exec-l)")"
+hb="$(exportar "$ca" "$ov3")"; rm -f "$hb"/r002-*.json
+check CA9 "V03 histórico com buraco: classify recusa" 3 "$(classifica "$hb" "$(ev3 4 "$Y" ci-pendente exec-r4)")"
+check CA8 "V03 histórico com buraco: gate bloqueia" "true" \
+  "$(rr gate --repo "$p" --historico "$hb" --resultado "$(ls "$hb"/r003-*.json)" --entrada "$tmp/v3-e3.json" 2>/dev/null | jq -r '.bloqueios|index("historico-lacuna")!=null')"
+# falha durante a persistência do registro mínimo
+of="$tmp/origem-v03-falha.git"; git init -q --bare "$of"; cf="$(nova_custodia)"
+putf() { rr store put --custodia "$cf" --remoto "$of" --politica "$pol" "$@" >"$tmp/out" 2>"$tmp/err"; echo $?; }
+putf --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null
+check CA10 "V03 interrupção antes do push: 5, sem registro, nada no remoto" "5 false persistencia-6 1" \
+  "$(REVIEW_RESULT_TESTE_INTERROMPER=apos-commit putf --entrada "$(ev3 2 "$X" correcao exec-f)" --bruto "$tmp/seg.json") $(jq -r '"\(.registrado) \(.motivo_nao_registrado)"' "$tmp/out") $(git --git-dir "$of" rev-list --count fabrica-revisoes)"
+check CA9 "V03 sem o registro, o avanço fica bloqueado" 3 "$(putf --entrada "$tmp/v3-e3.json" --bruto "$tmp/v3-g3.json")"
+check CA10 "V03 interrupção depois do push: registro publicado, espelho local pendente" "5 false 2" \
+  "$(REVIEW_RESULT_TESTE_INTERROMPER=apos-push putf --entrada "$(ev3 2 "$X" correcao exec-f)" --bruto "$tmp/seg.json") $(jq -r .registrado "$tmp/out") $(git --git-dir "$of" rev-list --count fabrica-revisoes)"
+check CA10 "V03 repetir o registro mínimo é idempotente" "5 true true 1 2" \
+  "$(putf --entrada "$(ev3 2 "$X" correcao exec-f)" --bruto "$tmp/seg.json") $(jq -r '"\(.registrado) \(.idempotente) \(.tentativa)"' "$tmp/out") $(git --git-dir "$of" rev-list --count fabrica-revisoes)"
+check CA9 "V03 com o registro, a rodada seguinte avança" "0 valido" "$(putf --entrada "$tmp/v3-e3.json" --bruto "$tmp/v3-g3.json") $(jq -r .estado "$tmp/out")"
+# concorrência do registro mínimo
+oc="$tmp/origem-v03-conc.git"; git init -q --bare "$oc"
+rr store put --custodia "$(nova_custodia)" --remoto "$oc" --politica "$pol" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+for i in 1 2 3; do
+  e="$(ev3 2 "$X" correcao "exec-c$i")"
+  (rr store put --custodia "$(nova_custodia)" --remoto "$oc" --politica "$pol" --entrada "$e" --bruto "$tmp/seg.json" \
+    >"$tmp/v3c-$i.out" 2>"$tmp/v3c-$i.err"; echo $? >"$tmp/v3c-$i.rc") &
+done
+wait
+check CA10 "V03 três registros mínimos simultâneos: todos gravados, tentativas distintas" "5 5 5|1 2 3|4" \
+  "$(cat "$tmp"/v3c-?.rc | paste -sd' ' -)|$(jq -r 'select(.registrado) | .tentativa' "$tmp"/v3c-?.out | sort -n | paste -sd' ' -)|$(git --git-dir "$oc" rev-list --count fabrica-revisoes)"
+
+echo "== D10 (D13): I8 conservadora para a evidência de CI"
+amb_ci() { # amb_ci <ferramentas> <run_url> -> ambiente AMB2 em JSON
+  printf '{"id":"AMB2","executor":"ci","runtime_observado":{"valor":null,"fonte":null},"isolamento":"runner-ci","ferramentas":%s,"entradas_ignoradas":[],"dependencias_externas":[],"run_url":"%s"}' "$1" "$2"; }
+ev_ci='{"id":"E7","tipo":"ci","natureza":"comportamento","run_url":"https://github.com/exemplo/projeto/actions/runs/1","head_sha":.head,"conclusao":"success","ambiente":"AMB2","head":.head,"base_sha":.base.sha,"escopo":["**"],"escopo_completo":true,"motivo_escopo":"workflow","produzida_por":"verificador","reaproveitada_de":null}'
+mesmo_head() { jm "$tmp/ge2.json" ".head=\"$H1\" | .arvore.head_antes=\"$H1\" | .arvore.head_depois=\"$H1\" | .head_anterior=\"$H1\" | .motivo_rodada=\"ci-pendente\" | .ci.runs[0].head_sha=\"$H1\" $1" "$tmp/d10.json"; echo "$tmp/d10.json"; }
+hd="$(variante ".ambientes+=[$(amb_ci '{"python":"3.12.7"}' https://github.com/exemplo/projeto/actions/runs/1)] | .evidencias+=[$ev_ci]" '.')"
+classifica "$hd" "$(mesmo_head '| .ambiente_atual.ferramentas.python="3.13.1"')" >/dev/null
+check CA5 "D10 CI do mesmo head com ambiente divergente cai pela I8" "invalidada I8" "$(classe E7)"
+check CA5 "D10 comando com ambiente divergente cai pela I8" "invalidada I8" "$(classe E1)"
+amb_igual="$(jq -c '.ambiente_atual | {id:"AMB2", executor, runtime_observado:{valor:null,fonte:null}, isolamento, ferramentas, entradas_ignoradas, dependencias_externas, run_url:"https://github.com/exemplo/projeto/actions/runs/1"}' "$tmp/ge1.json")"
+hd2="$(variante ".ambientes+=[$amb_igual] | .evidencias+=[$ev_ci]" '.')"
+classifica "$hd2" "$(mesmo_head '')" >/dev/null
+check CA5 "D10 CI do mesmo head e do mesmo run, sem ambiente atual de CI comparável, cai pela I8" "invalidada I8" "$(classe E7)"
+check CA5 "D10 comando com ambiente equivalente não cai pela I8" "reutilizavel " "$(classe E1)"
+classifica "$hd" "$tmp/ge2.json" >/dev/null
+check CA5 "D10 CI de outro head com ambiente divergente acumula I2 e I8" "sim sim" \
+  "$(classe E7 | grep -q I2 && echo sim) $(classe E7 | grep -q I8 && echo sim)"
+check CA8 "D10 CI novo do head atual continua valendo no gate" "true" \
+  "$(rr gate --repo "$p" --historico "$h8" --resultado "$env8" --entrada "$tmp/ge2.json" | jq -r '.pronto_revisao and ((.bloqueios|map(select(startswith("ci")))|length)==0)')"
 
 echo
 echo "$((total - failures))/$total verificações passaram"

@@ -157,7 +157,7 @@ A avaliação tem dois passos. Toda evidência anterior passa pelo passo 1 intei
 | I5 | `arquivos_do_intervalo` cruza o `escopo` | Inválida | issue #254 |
 | I6 | `escopo` ausente ou `escopo_completo: false`, com head diferente | Inválida (tratada como `["**"]`) | issue #254 |
 | I7 | `base.drift` é `sobreposicao` ou `conflito` e os arquivos listados cruzam o `escopo` | Inválida. A atualização da base cria um head novo, e a I5 vale também para ele. | SPEC-135 |
-| I8 | Evidência `comando` ou `ci` cujo `ambiente` difere do ambiente em que ela seria usada em `executor`, `isolamento`, `ferramentas` ou `entradas_ignoradas` | Inválida | issue #254 |
+| I8 | Evidência `comando` ou `ci` cujo `ambiente` difere do ambiente em que ela seria usada em `executor`, `isolamento`, `ferramentas` ou `entradas_ignoradas`. Sem um ambiente atual comparável, a evidência é inválida: é o caso da `ci`, porque o `review_input` não traz o ambiente do CI atual, mesmo com o mesmo head ou o mesmo run (D13 da SPEC-134). | Inválida | issue #254 |
 | I9 | O arquivo da DoD do projeto mudou | Inválidas as evidências dos itens de DoD | #211 |
 | I10 | A evidência veio de um resultado `invalido` | Inválida | seção 9 |
 | I11 | Evidência `comando` ou `ci` cujo `ambiente` tem uma entrada ignorada com `verificavel: false` ou uma dependência externa não verificável | Nunca reaproveitada: a dependência não pode ser conferida entre rodadas | issue #254 |

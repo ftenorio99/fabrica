@@ -34,7 +34,7 @@ Restrições que pesam:
    - Até a #262, o script só aceita um remoto local de teste.
 
 **Envelope `review_attempt`:**
-- **Campos:** `kind`, `version`, `projeto` (`repo` e `repo_id`), `issue`, `pr`, `serie` (a branch), `rodada`, `tentativa`, `head` (completo), `estado`, `motivos`, `sha256_bruto`, `entrada` (o `review_input` sanitizado daquela tentativa), `sanitizacao` (os campos alterados) e, conforme o estado, `resultado` ou `falha`.
+- **Campos:** `kind`, `version`, `projeto` (`repo` e `repo_id`), `issue`, `pr`, `serie` (a branch), `rodada`, `tentativa`, `head` (completo), `estado`, `motivos`, `sha256_bruto`, `entrada` (o `review_input` sanitizado daquela tentativa), `sanitizacao` (os campos alterados) e, conforme o estado, `resultado` ou `falha`. A exceção é o registro mínimo `recusado-confidencialidade`, que tem campos próprios (abaixo).
 - **Estados:**
 
   | `estado` | Quando | Conteúdo |
@@ -44,6 +44,31 @@ Restrições que pesam:
   | `parcial` | O teto de turnos foi atingido | registro de falha |
   | `malformado` | JSON inválido ou fora do esquema | registro de falha |
   | `versao-desconhecida` | `version` ou `kind` desconhecidos | registro de falha |
+  | `recusado-confidencialidade` | O bruto ou o `review_input` têm um padrão de segredo (D12) | só o registro mínimo |
+
+- **Registro mínimo `recusado-confidencialidade` (D12):**
+  - **Semântica:** prova só que a tentativa existiu, em que candidato e em que rodada. Não diz nada sobre o julgamento.
+  - **Campos obrigatórios, e só eles:**
+    - `kind`, `version`, `projeto`, `issue`, `pr`, `serie`, `rodada`, `tentativa`, `head`;
+    - `estado`: `recusado-confidencialidade`;
+    - `motivos`: `["segredo"]`;
+    - `ocorrencia`: `fonte` e `id` da execução e a `tentativa_coordenacao` do `review_input`, ou `null`.
+
+    Tudo vem do `review_input` da coordenação, em formato fechado: a série e os identificadores só com letras, dígitos e `._/:-`, e nenhum valor com padrão de segredo ou e-mail.
+  - **Campos proibidos:** `entrada`, `resultado`, `falha`, `sha256_bruto` e `sanitizacao`. Também ficam fora o conteúdo recusado, o trecho, o hash ou o tamanho do bruto e qualquer mensagem que reproduza o dado. O bruto não vai para a custódia.
+  - **Identidades insuficientes:** sem execução identificada, ou com uma identidade fora do formato ou com padrão de segredo, nada é registrado. O registro não é fabricado.
+  - **Contagem:** a tentativa entra nas transições de head da contagem de correções como qualquer outra. Repetir o julgamento no mesmo head não consome correção.
+  - **Recuperação:** o registro nunca é `valido`, nunca serve de anterior e nunca fornece evidência reutilizável, nem como I10. O anterior de uma rodada seguinte continua sendo o válido da maior rodada menor, e o Review Result dela pode ter rodada maior que a do anterior mais um.
+  - **`stats`:** a tentativa conta como chamada do julgador da rodada.
+  - **Gate:** um registro mínimo como resultado dá `resultado-invalido`.
+  - **Saída:** o `store put` sai com 5, com `registrado` e, quando não registrou, `motivo_nao_registrado` (`identidades-insuficientes`, `lacuna` ou `persistencia-<código>`). Repetir com as mesmas identidades é idempotente; outra execução vira outra tentativa.
+  - **Publicação:** segue a política das outras tentativas. Nesta subentrega, só em `origin` bare temporário.
+- **Continuidade das rodadas (D12):**
+  - as rodadas guardadas da série vão de 1 até a maior, sem buraco;
+  - uma tentativa nova é da maior rodada ou da seguinte;
+  - fora disso, `store put` e `classify` saem com 3 sem guardar nada, e o gate devolve `historico-lacuna`.
+
+  Uma tentativa que não pôde ser registrada bloqueia assim o avanço para a rodada seguinte até ser registrada.
 
 - **O que o envelope não é:**
   - não muda o Review Result v1;

@@ -526,7 +526,22 @@ ENTRADA = S.obj(
                              "repeticao-teto", "primeira"),
      "politica_publicacao": S.qualquer()})
 
+ESTADO_RECUSADO = "recusado-confidencialidade"
 ESTADOS_TENTATIVA = ("valido", "julgamento-invalido", "parcial", "malformado", "versao-desconhecida")
+# Registro mínimo de uma tentativa recusada por confidencialidade (D12): só as
+# identidades da coordenação, em formato fechado. Nada do conteúdo recusado:
+# nem bruto, nem hash, nem tamanho, nem a entrada, nem mensagem de erro.
+RE_SERIE_SEGURA = r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$"
+RE_ID_SEGURO = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+ENVELOPE_RECUSADO = S.obj(
+    {"kind": S.enum("review_attempt"), "version": S.qualquer(),
+     "projeto": S.obj({"repo": S.ident(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"),
+                       "repo_id": S.inteiro(1, 2**53)}),
+     "issue": S.inteiro(1, 10**9), "pr": S.inteiro(1, 10**9, nulo=True),
+     "serie": S.ident(RE_SERIE_SEGURA), "rodada": S.inteiro(1, 999), "tentativa": S.inteiro(0, 999),
+     "head": S.sha(), "estado": S.enum(ESTADO_RECUSADO), "motivos": S.lista(S.enum("segredo")),
+     "ocorrencia": S.obj({"fonte": S.ident(RE_ID_SEGURO), "id": S.ident(RE_ID_SEGURO),
+                          "tentativa_coordenacao": S.inteiro(1, 999, nulo=True)})})
 ENVELOPE = S.obj(
     {"kind": S.enum("review_attempt"), "version": S.qualquer(),
      "projeto": S.obj({"repo": S.ident(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"),
@@ -976,7 +991,10 @@ def _validar_contra_anterior(rr, ant, erros):
         return
     if rr["resultado_anterior"] != {"rodada": ant["rodada"], "head": ant["head"]}:
         erros.add("ref-invalidada", "resultado_anterior não aponta para o anterior válido")
-    if rr["rodada"] != ant["rodada"] + 1:
+    # D12: entre o anterior válido e esta rodada pode haver rodadas só com
+    # tentativas não válidas (inclusive recusadas por confidencialidade); a
+    # continuidade das rodadas é conferida no histórico, não aqui
+    if rr["rodada"] <= ant["rodada"]:
         erros.add("historico-alterado", f"rodada {rr['rodada']} depois da {ant['rodada']}")
     if rr["head_anterior"] != ant["head"]:
         erros.add("head-divergente", "head_anterior diferente do head do anterior")
@@ -1199,10 +1217,37 @@ def remover_integridade_sensivel(obj, prefixo, alterados, declaradas=()):
 # Envelope de tentativa (CA7) e revalidação histórica (D2)
 # ---------------------------------------------------------------------------
 
+class SegredoEncontrado(Falha):
+    """A tentativa (bruto ou review_input) tem um padrão de segredo."""
+
+    def __init__(self):
+        super().__init__(EXIT_LIMITE, "a tentativa contém um padrão de segredo; o conteúdo não foi guardado")
+
+
+def registro_recusado(entrada):
+    """Registro mínimo da tentativa recusada por confidencialidade (D12), só
+    com identidades da coordenação em formato fechado. Devolve None quando as
+    identidades não bastam ou não são seguras: aí nada é fabricado."""
+    exe = entrada.get("execucao") if isinstance(entrada, dict) else None
+    if not isinstance(exe, dict):
+        return None
+    rec = {"kind": "review_attempt", "version": 1,
+           "projeto": entrada["projeto"], "issue": entrada["issue"], "pr": entrada["pr"],
+           "serie": entrada["serie"], "rodada": entrada["rodada"], "tentativa": 0,
+           "head": entrada["head"], "estado": ESTADO_RECUSADO, "motivos": ["segredo"],
+           "ocorrencia": {"fonte": exe.get("fonte"), "id": exe.get("id"),
+                          "tentativa_coordenacao": entrada.get("tentativa")}}
+    erros = Erros()
+    checar(rec, ENVELOPE_RECUSADO, "registro", erros)
+    if erros or procurar_segredo(rec) or RE_EMAIL.search(canonico(rec).decode()):
+        return None
+    return json.loads(json.dumps(rec))
+
+
 def construir_envelope(bruto, entrada, anterior_rr, parcial, publicar):
     # o segredo é procurado antes de qualquer redação, no bruto e na entrada
     if SEGREDOS.search(bruto.decode("utf-8", "replace")) or procurar_segredo(entrada):
-        raise Falha(EXIT_LIMITE, "a tentativa contém um padrão de segredo; nada foi guardado")
+        raise SegredoEncontrado()
     motivos, estado, resultado = [], None, None
     if parcial:
         estado, motivos = "parcial", ["teto-de-turnos"]
@@ -1239,7 +1284,7 @@ def construir_envelope(bruto, entrada, anterior_rr, parcial, publicar):
     env = sanitizar(env, entrada["projeto"]["repo"], "", alterados, restritos)
     env["sanitizacao"] = {"alterados": sorted(set(alterados))}
     if procurar_segredo(env):
-        raise Falha(EXIT_LIMITE, "o registro contém um padrão de segredo; nada foi guardado")
+        raise SegredoEncontrado()
     # revalida a estrutura do envelope sanitizado antes de guardar
     erros = Erros()
     checar(env, ENVELOPE, "envelope", erros)
@@ -1262,7 +1307,7 @@ def carregar_envelope(dados):
     erros = Erros()
     if not isinstance(env, dict) or env.get("kind") != "review_attempt" or env.get("version") != 1:
         raise ErroJson("versao", "não é um review_attempt v1")
-    checar(env, ENVELOPE, "envelope", erros)
+    checar(env, ENVELOPE_RECUSADO if env.get("estado") == ESTADO_RECUSADO else ENVELOPE, "envelope", erros)
     if erros:
         raise ErroJson("esquema", "; ".join(d for _, d in erros.itens[:3]))
     return env
@@ -1282,6 +1327,19 @@ def revalidar_serie(envelopes):
     return saida, validos_por_rodada
 
 
+def lacuna_de_rodadas(envelopes, rodada=None):
+    """Motivo da lacuna, ou None. As rodadas guardadas vão de 1 até a maior, sem
+    buraco; uma nova rodada é a maior (outra tentativa) ou a seguinte."""
+    rodadas = sorted({e["rodada"] for e in envelopes})
+    maior = rodadas[-1] if rodadas else 0
+    faltam = sorted(set(range(1, maior + 1)) - set(rodadas))
+    if faltam:
+        return f"o histórico não tem a rodada {faltam[0]}"
+    if rodada is not None and rodada > maior + 1:
+        return f"rodada {rodada} sem a rodada {maior + 1} guardada"
+    return None
+
+
 def anterior_de(validos_por_rodada, rodada):
     """O anterior de uma tentativa da rodada k: o válido da maior rodada menor
     que k (o de menor tentativa; a ambiguidade é tratada na seleção)."""
@@ -1296,7 +1354,9 @@ def validos_antes(validos_por_rodada, rodada):
 
 
 def _recalcular(env, anterior):
-    if env["estado"] in ("parcial", "malformado", "versao-desconhecida") or env["resultado"] is None:
+    if env["estado"] == ESTADO_RECUSADO:
+        return ESTADO_RECUSADO, ["segredo"]
+    if env["estado"] in ("parcial", "malformado", "versao-desconhecida") or env.get("resultado") is None:
         return (env["estado"] if env["estado"] != "valido" else "malformado"), env["motivos"]
     entrada = env["entrada"]
     erros_e = Erros()
@@ -1442,6 +1502,9 @@ def contar_correcoes(repo, saida, entrada):
 def classificar(entrada, envelopes, repo, anterior_explicito=None):
     entrada = json.loads(json.dumps(entrada))
     remover_integridade_sensivel(entrada, "", [], declaradas_nao_sensiveis(entrada))
+    lacuna = lacuna_de_rodadas(envelopes, entrada["rodada"])
+    if lacuna:
+        raise Falha(EXIT_CONFLITO, f"lacuna nas rodadas: {lacuna}")
     saida, validos = revalidar_serie(envelopes)
     anterior = selecionar_anterior(saida, validos_antes(validos, entrada["rodada"]))
     if anterior_explicito is not None and anterior is not None and \
@@ -1478,7 +1541,7 @@ def classificar(entrada, envelopes, repo, anterior_explicito=None):
         return res, EXIT_LIMITE_CORRECOES
     # tentativas inválidas depois do anterior: I10 informativo
     for env, est, _ in saida:
-        if est != "valido" and env["resultado"] is not None and \
+        if est != "valido" and env.get("resultado") is not None and \
                 (anterior is None or (env["rodada"], env["tentativa"]) > (anterior["rodada"], anterior["tentativa"])):
             for ev in env["resultado"].get("evidencias") or []:
                 res["evidencias"].append({"id": ev.get("id"), "origem": f"r{env['rodada']}t{env['tentativa']}",
@@ -1539,6 +1602,13 @@ def classificar(entrada, envelopes, repo, anterior_explicito=None):
             if amb is None or _assinatura_ambiente(amb) != _assinatura_ambiente(
                     {**atual_amb, "id": "atual", "runtime_observado": None, "run_url": None}):
                 regras.append("I8")
+        elif ev["tipo"] == "ci":
+            # D13: o review_input não traz o ambiente do CI atual, então não há
+            # ambiente comparável; o mesmo head ou o mesmo run não provam
+            # equivalência. A evidência de CI histórica cai pela I8 (conservador),
+            # junto com as outras causas. O CI do head atual chega pelo
+            # review_input e é avaliado pelo gate.
+            regras.append("I8")
         if ev["id"] in dod_ids and ant_entrada.get("dod_blob") != entrada["dod_blob"]:
             regras.append("I9")
         if ev["tipo"] in ("comando", "ci"):
@@ -1584,6 +1654,8 @@ def avaliar_gate(env, entrada, envelopes, repo):
     def falta(campo):
         bloqueios.add(f"entrada-incompleta:{campo}")
 
+    if lacuna_de_rodadas(envelopes, entrada["rodada"]):
+        bloqueios.add("historico-lacuna")
     saida, validos = revalidar_serie(envelopes)
     chave = (env["rodada"], env["tentativa"])
     estado_atual = None
@@ -1598,7 +1670,7 @@ def avaliar_gate(env, entrada, envelopes, repo):
             ant = None
             bloqueios.add("resultado-invalido")
         estado_atual, _ = _recalcular(env, ant)
-    rr = env["resultado"]
+    rr = env.get("resultado")
     if estado_atual != "valido" or rr is None:
         bloqueios.add("resultado-invalido")
     hist_entrada = env.get("entrada") or {}
@@ -2396,6 +2468,35 @@ def _historico_store(raiz, a):
     return ler_locais(raiz, a.issue, a.serie), None
 
 
+def _guardar_recusado(raiz, entrada, remoto, real, lacuna):
+    """Guarda só o registro mínimo (D12) e sai com 5. Sem identidades seguras,
+    ou com lacuna, ou se a escrita falhar, nada é fabricado: o avanço fica
+    bloqueado pela continuidade das rodadas até haver registro."""
+    res = {"estado": ESTADO_RECUSADO, "motivos": ["segredo"], "registrado": False, "publicado": False}
+    rec = registro_recusado(entrada)
+    if rec is None:
+        res["motivo_nao_registrado"] = "identidades-insuficientes"
+    elif lacuna:
+        res["motivo_nao_registrado"] = "lacuna"
+    else:
+        try:
+            if remoto:
+                pub = publicar(raiz, remoto, rec)
+                rec = dict(rec, tentativa=pub["tentativa"])
+                res.update({"publicado": True, "tentativa": pub["tentativa"],
+                            "idempotente": pub["idempotente"], "commit": pub["commit"]})
+            gravado = guardar_local(raiz, rec, destino_local(real))
+            res.update({"registrado": True, "tentativa": gravado["tentativa"],
+                        "local": f"{destino_local(real)}/{_nome_local(gravado)}"})
+        except Falha as f:
+            # a mensagem de f não reproduz dado recusado (só identidades e caminhos)
+            res["motivo_nao_registrado"] = f"persistencia-{f.codigo}"
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    say("a tentativa contém um padrão de segredo; o conteúdo não foi guardado"
+        + ("" if res["registrado"] else " e o registro mínimo também não"))
+    return EXIT_LIMITE
+
+
 def cmd_store(a):
     raiz = raiz_custodia(a.custodia)
     if a.acao == "put":
@@ -2419,10 +2520,20 @@ def cmd_store(a):
             envs = envelopes_da_serie(arquivos, entrada["issue"], entrada["serie"])
         else:
             envs = ler_locais(raiz, entrada["issue"], entrada["serie"])
+        lacuna = lacuna_de_rodadas(envs, entrada["rodada"])
         saida, validos = revalidar_serie(envs)
-        ant = selecionar_anterior(saida, validos_antes(validos, entrada["rodada"]))
-        anterior_rr = ant["resultado"] if ant else None
-        env = construir_envelope(bruto, entrada, anterior_rr, a.parcial, publicar_remoto)
+        try:
+            if lacuna:
+                # o segredo vem antes: a recusa por confidencialidade mantém a saída 5
+                if SEGREDOS.search(bruto.decode("utf-8", "replace")) or procurar_segredo(entrada):
+                    raise SegredoEncontrado()
+                raise Falha(EXIT_CONFLITO, f"lacuna nas rodadas: {lacuna}; nada foi guardado")
+            ant = selecionar_anterior(saida, validos_antes(validos, entrada["rodada"]))
+            anterior_rr = ant["resultado"] if ant else None
+            env = construir_envelope(bruto, entrada, anterior_rr, a.parcial, publicar_remoto)
+        except SegredoEncontrado:
+            del bruto
+            return _guardar_recusado(raiz, entrada, a.remoto if publicar_remoto else None, real, lacuna)
         guardar_bruto(raiz, env, bruto)
         res = {"estado": env["estado"], "motivos": env["motivos"], "publicado": False}
         if publicar_remoto:
