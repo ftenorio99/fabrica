@@ -7,7 +7,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 fixture="$root/scripts/fixtures/metrics-diagnostic/historico-253.json"
 printf '[]\n' >"$tmp/comments.json"
-mkdir "$tmp/packages"
+mkdir -m 0700 "$tmp/packages"
 python3 -I "$root/codex/build-plugin.py" --source "$root" --output "$tmp/packages/codex" >/dev/null
 
 metrics=(costs.py diagnostic_input.py durations.py quality.py SKILL.md)
@@ -21,7 +21,7 @@ mkdir "$tmp/packages/claude/.claude-plugin" "$tmp/packages/opencode/opencode"
 cp "$root/.claude-plugin/plugin.json" "$tmp/packages/claude/.claude-plugin/"
 cp "$root/opencode/server.ts" "$tmp/packages/opencode/opencode/"
 # O servidor procura skills/<nome>/SKILL.md na raiz, vizinha de opencode/.
-rg -q 'join\(root, "skills", folder, "SKILL.md"\)' "$tmp/packages/opencode/opencode/server.ts"
+grep -Eq 'join\(root, "skills", folder, "SKILL.md"\)' "$tmp/packages/opencode/opencode/server.ts"
 # A fixture Antigravity reproduz a posição relativa dos auxiliares após conversão.
 # O teste não executa o conversor nem uma sessão nativa.
 
