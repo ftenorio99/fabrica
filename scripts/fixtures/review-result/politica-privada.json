@@ -1,0 +1,7 @@
+{
+  "publicar": true,
+  "visibilidade": "private",
+  "entradas_nao_sensiveis": [
+    "build/issue-state-fixtures.json"
+  ]
+}

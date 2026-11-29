@@ -1,0 +1,90 @@
+{
+  "kind": "review_input",
+  "version": 1,
+  "projeto": {
+    "repo": "exemplo/projeto",
+    "repo_id": 123456
+  },
+  "issue": 900,
+  "pr": null,
+  "serie": "feat/900-issue-state-json",
+  "rodada": 1,
+  "tentativa": null,
+  "head": "1111111111111111111111111111111111111111",
+  "head_anterior": null,
+  "base": {
+    "ref": "origin/main",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "merge_base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "drift": "em-dia"
+  },
+  "spec": {
+    "tipo": "completa",
+    "caminho": "specs/SPEC-900.md",
+    "blob": "5555555555555555555555555555555555555555",
+    "comentario_id": null,
+    "hash_conteudo": null
+  },
+  "spec_aprovada": {
+    "blob": "5555555555555555555555555555555555555555",
+    "comentario_id": null,
+    "hash_conteudo": null,
+    "fonte": "registro da aprovação"
+  },
+  "cas_esperados": [
+    "CA1",
+    "CA2",
+    "CA3"
+  ],
+  "execucao": {
+    "fonte": "execution_result_v1",
+    "id": "exec-r1",
+    "status": "succeeded"
+  },
+  "arvore": {
+    "head_antes": "1111111111111111111111111111111111111111",
+    "head_depois": "1111111111111111111111111111111111111111",
+    "status_antes": "",
+    "status_depois": "",
+    "temporarios_permitidos": [
+      "screenshots/"
+    ]
+  },
+  "ambiente_atual": {
+    "executor": "etapa",
+    "isolamento": "sbx",
+    "ferramentas": {
+      "python": "3.12.7"
+    },
+    "entradas_ignoradas": [
+      {
+        "id": "IG1",
+        "caminho": "build/issue-state-fixtures.json",
+        "origem": "gerado das fixtures versionadas pelo make test",
+        "sensibilidade": "nao-sensivel",
+        "verificavel": true,
+        "integridade_antes": {
+          "algoritmo": "sha256",
+          "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        "integridade_depois": {
+          "algoritmo": "sha256",
+          "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        "conferencia_rodada": "igual",
+        "condicao": "igual ao gerado das fixtures do head"
+      }
+    ],
+    "dependencias_externas": []
+  },
+  "dod_blob": null,
+  "ci": {
+    "situacao": "obrigatorio",
+    "runs": []
+  },
+  "verificacoes_usuario": [],
+  "pedidos_pendentes": 0,
+  "labels": [],
+  "motivo_rodada": "primeira",
+  "politica_publicacao": null
+}
