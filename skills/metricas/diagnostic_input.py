@@ -2,12 +2,12 @@
 
 import hashlib
 import json
+import os
 import re
 import stat
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
-from pathlib import Path
 
 MAX_BYTES = 32 * 1024 * 1024
 MAX_DEPTH = 48
@@ -102,9 +102,10 @@ def scan_json(raw):
 def read_bundle(path):
     try:
         # O caminho vem da CLI. Tipos especiais são recusados antes da leitura.
-        if not stat.S_ISREG(Path(path).stat().st_mode):
-            raise InputError("invalid_envelope")
-        with open(path, "rb") as stream:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise InputError("invalid_envelope")
             raw = stream.read(MAX_BYTES + 1)
     except OSError:
         raise InputError("invalid_envelope") from None
@@ -120,12 +121,14 @@ def decode_bundle(raw):
         raise InputError("invalid_utf8") from None
     long_number = scan_json(raw)
     errors = set()
+    overwritten = []
 
     def unique_pairs(pairs):
         result = {}
         for key, value in pairs:
             if key in result:
                 errors.add("duplicate_key")
+                overwritten.append(result[key])
             result[key] = value
         return result
 
@@ -142,10 +145,7 @@ def decode_bundle(raw):
                           parse_float=lambda lexeme: Decimal(0), parse_constant=nonfinite)
     except (ValueError, RecursionError):
         raise InputError("invalid_json") from None
-    for error in ("duplicate_key", "nonfinite_number"):
-        if error in errors:
-            raise InputError(error)
-    validate_limits(root, long_number)
+    validate_limits(root, long_number, errors, overwritten)
     return root
 
 
@@ -177,7 +177,7 @@ def flatten(value):
             yield entry
 
 
-def validate_limits(root, long_number):
+def validate_limits(root, long_number, errors, overwritten):
     issues = list_of(object_of(root).get("issues"))
     num_comments = num_artifacts = 0
     bad_count = len(issues) > MAX_ISSUES
@@ -190,25 +190,29 @@ def validate_limits(root, long_number):
         num_artifacts += artifacts
         bad_count |= comments > MAX_ISSUE_COMMENTS or artifacts > MAX_ISSUE_ARTIFACTS
 
-    stack = [(root, 0, False)]
+    stack = [(root, 0, False, ""), *((value, 0, False, "") for value in overwritten)]
     bad_text = False
     while stack:
-        value, limit, is_comment = stack.pop()
+        value, limit, is_comment, parent = stack.pop()
         if isinstance(value, dict):
             for key, item in value.items():
                 text_limit = 65_536 if key == "body" and is_comment else 4_096
                 if (key in {"ref", "id", "repo", "slug", "serie", "series", "head", "base",
-                            "runtime", "model", "value", "spec", "cli_version", "generation",
-                            "name", "profile"} or key.endswith("_id")):
+                            "runtime", "model", "spec", "cli_version", "generation",
+                            "name", "profile"} or key.endswith(("_id", "_ref"))
+                        or key == "value" and parent in {"configured", "observed"}):
                     text_limit = 256
-                stack.append((key, 128, False))
-                stack.append((item, text_limit, key in {"issue_comments", "pr_comments"}))
+                stack.append((key, 128, False, ""))
+                stack.append((item, text_limit, key in {"issue_comments", "pr_comments"}, key))
         elif isinstance(value, list):
-            stack.extend((item, limit, is_comment) for item in value)
+            stack.extend((item, limit, is_comment, parent) for item in value)
         elif isinstance(value, str):
             if any(0xD800 <= ord(char) <= 0xDFFF for char in value):
                 raise InputError("invalid_json")
             bad_text |= len(value) > limit
+    for error in ("duplicate_key", "nonfinite_number"):
+        if error in errors:
+            raise InputError(error)
     if bad_count or num_comments > MAX_COMMENTS or num_artifacts > MAX_ARTIFACTS:
         raise InputError("input_count")
     if bad_text:
@@ -393,6 +397,9 @@ def timer(observation, start=None, end=None, collected=None, duration=None, *, n
         observation.reasons.append("collection_is_not_start")
     if duration is None:
         duration = elapsed_ms(begin, finish)
+        if semantics == "declared_window" and duration == 0:
+            duration = None
+            observation.reasons.append("legacy_clock_resolution")
     if begin is not None and finish is not None and finish < begin:
         duration = None
         observation.reasons.append("invalid_time_interval")
@@ -532,32 +539,38 @@ def adapt_comments(issue, rows, location, exceptions):
         ref = f"{location}:{container}:{anchor}"
         eligible = (stage, "implementar") if location == "pr_comments" else (stage,)
         by_stage = {name: [] for name in eligible}
-        for _, form, fields in matches:
+        for index, form, fields in matches:
             if fields is None:
                 issue.diagnostics.append({"code": "invalid_marker", "source": location, "ref": ref})
             elif fields.get("etapa") in by_stage:
-                by_stage[fields["etapa"]].append((form, fields))
+                if form == "medicao-v1" and (
+                        timestamp(fields.get("coleta")) is None
+                        or any(fields.get(key) not in (None, "desconhecido")
+                               and timestamp(fields[key]) is None for key in ("inicio", "fim"))):
+                    issue.diagnostics.append({"code": "invalid_marker_time", "source": location, "ref": ref})
+                else:
+                    by_stage[fields["etapa"]].append((index, form, fields))
         for name, markers in by_stage.items():
             if not markers:
                 if name == stage:
-                    issue.observations.append(Observation(f"{ref}:{name}:missing", ref, location,
+                    issue.observations.append(Observation(f"{ref}:{name}:0", ref, location,
                                                           name, "stage_window", reasons=["missing_record"]))
                 continue
             # Linhas idênticas no mesmo comentário não geram outra tentativa.
-            unique = {(form, tuple(sorted(fields.items()))): fields for form, fields in markers}
+            unique = {}
+            for index, form, fields in markers:
+                unique.setdefault((form, tuple(sorted(fields.items()))), (index, form, fields))
             if len(unique) < len(markers):
                 issue.diagnostics.append({"code": "duplicate_marker", "source": location, "ref": ref})
-            old = [key for key in unique if key[0] == "custo"]
-            new = [key for key in unique if key[0] == "medicao-v1"]
-            for key, fields in unique.items():
-                form = key[0]
-                # Um par inequívoco por comentário/etapa representa uma ocorrência.
-                suffix = "paired" if len(old) == len(new) == 1 else opaque(key)[:16]
-                obs = marker_observation(f"{ref}:{name}:{suffix}", ref, name, form, fields,
+            ordered = sorted(unique.values(), key=lambda item: item[0])
+            paired = len(ordered) == 2 and ordered[0][1] != ordered[1][1]
+            for slot, (_, form, fields) in enumerate(ordered):
+                slot = 0 if paired else slot
+                obs = marker_observation(f"{ref}:{name}:{slot}", ref, name, form, fields,
                                          (ref, "start") in exceptions)
                 if external_id is None:
                     obs.reasons.append("limited_comment_identity")
-                if len(unique) == 1 or suffix == "paired":
+                if len(unique) == 1 or paired:
                     obs.aliases.add(f"comment:{ref}:{name}")
                 issue.observations.append(obs)
 
@@ -738,6 +751,36 @@ def measure_counter(obs, usage, native, name, semantics, covered):
            covered, state if covered != "unavailable" else "unattributed", native)
 
 
+def check_review_identity(issue, payload, link, series, round_, attempt):
+    checks = (
+        ("issue", issue.number, lambda value: integer(value, 1)),
+        ("pr", issue.pr, lambda value: integer(value, 1)),
+        ("serie", series, identifier),
+        ("series", series, identifier),
+        ("rodada", round_, lambda value: integer(value, 1)),
+        ("round", round_, lambda value: integer(value, 1)),
+        ("tentativa", attempt, integer),
+        ("attempt", attempt, integer),
+    )
+    for key, expected, normalize in checks:
+        if key in payload and (payload[key] is not None or expected is not None) and (
+                (actual := normalize(payload[key])) is None or actual != expected):
+            raise InputError("identity_mismatch")
+    for key in ("project", "projeto"):
+        if key in payload:
+            project = project_of(payload[key])
+            if project is None or project_key(project) != issue.key[0]:
+                raise InputError("identity_mismatch")
+    workload = object_of(link.get("workload"))
+    for key in ("head", "spec"):
+        if key in payload and payload[key] is not None:
+            actual = payload[key]
+            if key == "spec" and isinstance(actual, dict):
+                actual = actual.get("hash_conteudo")
+            if identifier(actual, SHA) is None or actual != workload.get(key):
+                raise InputError("identity_mismatch")
+
+
 def adapt_review(issue, record, payload, link):
     scope = selection(link.get("scope"), ("stage_window", "review_judge", "review_coordination"))
     series = identifier(link.get("series"))
@@ -750,6 +793,7 @@ def adapt_review(issue, record, payload, link):
         raise InputError("invalid_link")
     if link.get("stage", "revisar") != "revisar":
         raise InputError("identity_mismatch")
+    check_review_identity(issue, payload, link, series, round_, attempt)
     obs = artifact_identity(issue, record, "review_stats", "revisar", scope)
     obs.identity = f"review:{series}:{round_}:{attempt}" if attempt else f"review:{series}:{round_}:ref:{alias}"
     if obs.execution_id:
@@ -801,11 +845,12 @@ def adapt_report(issue, record, payload, link):
     value = integer(payload.get("value"))
     metric(name, value, unit, "harness_report", obs,
            "complete" if payload.get("coverage") == "complete" else "partial", native=name)
-    if "duration_s" in payload:
-        seconds = integer(payload["duration_s"])
+    review_sample = scope == "review_judge" and name == "subagent_tokens"
+    if "duration_s" in payload or review_sample:
+        seconds = integer(payload.get("duration_s"))
         metric("reported_duration", seconds, "s", "harness_report", obs, "partial")
-    if "tools" in payload:
-        metric("reported_tools", integer(payload["tools"]), "tools", "harness_report", obs, "partial")
+    if "tools" in payload or review_sample:
+        metric("reported_tools", integer(payload.get("tools")), "tools", "harness_report", obs, "partial")
     return obs
 
 
@@ -835,7 +880,9 @@ def adapt_snapshot(issue, record, payload, link):
             obs.identity = "snapshot:" + opaque(key["source_profile"], key["session_id"],
                                                 key["generation"], sample)
     if obs.ref.endswith(":unidentified") and obs.identity == f"snapshot:{obs.ref}":
-        obs.identity = f"snapshot-unidentified:{opaque(obs.snapshot, payload.get('tokens'))}"
+        signature = opaque(obs.snapshot, payload.get("tokens"), obs.time, obs.runtime,
+                           obs.model, obs.profile, obs.workload, obs.partition)
+        obs.identity = f"snapshot-unidentified:{signature}"
     usage = object_of(payload.get("tokens"))
     for native, name in SNAPSHOT_COUNTERS.items():
         measure_counter(obs, usage, native, name, f"cumulative:{key['source_profile']}", "partial")
@@ -856,7 +903,8 @@ def adapt_cost(issue, record, payload, link):
     record_attempt(obs, link)
     amount = money_of(payload.get("amount"))
     evidence = identifier(payload.get("evidence"))
-    if kind == "unknown" or currency is None or not evidence:
+    if (kind == "unknown" or currency is None or not evidence
+            or kind == "verified_charge" and not obs.attempt_evidence):
         amount = None
     if kind == "calculated_estimate" and (
             identifier(payload.get("table_version")) is None or date_of(payload.get("table_date")) is None):

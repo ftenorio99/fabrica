@@ -366,7 +366,7 @@ class Reports(unittest.TestCase):
     def test_ca5_bad_clock_proven_zero_and_compatible_queue(self):
         clock = "2026-11-29T18:06:30Z"
         direct = artifact("review_stats", {"duracao":{"inicio":clock,"fim":clock,"duracao_s":0}},
-                          scope="stage_window", series="short", round=1, attempt=1)
+                          scope="stage_window", series="short", round=1, attempt=1, history_complete=True)
         zero = issue_report(row(artifacts=[direct]))
         self.assertEqual(series(zero,"execution_duration")["known_sum"],0)
         wrong = {"inicio":"2026-11-29T18:06:36Z","fim":clock,"duracao_s":2}
@@ -440,7 +440,7 @@ class Reports(unittest.TestCase):
         result = costs.diagnose(decode(bundle(early,late,periods=periods)))
         self.assertEqual([p["issues"] for p in result["periods"]],[1,1])
         match = next(item for item in result["comparisons"] if item["series"]=="reported_total"
-                     and item["dimensions"]=={"project":"example/fabrica","stage":"spec"})
+                     and item["dimensions"]=={"project":"example/fabrica","project_id":25,"stage":"spec"})
         self.assertEqual((match["descriptive_delta"],match["delta"]),(-10,-10))
         changed = member(2,"2026-11-30T23:59:59Z",50,profile="other")
         result = costs.diagnose(decode(bundle(early,changed,periods=periods)))
@@ -455,7 +455,7 @@ class Reports(unittest.TestCase):
         result = costs.diagnose(decode(bundle(row(artifacts=[configured]))))
         observed = [result["dimensions"]["model"] for result in result["groups"] if "model" in result["dimensions"]]
         self.assertEqual(set(observed), {None})
-        self.assertIn({"project":"example/fabrica","model_configured":"configuration-only"},
+        self.assertIn({"project":"example/fabrica","project_id":25,"model_configured":"configuration-only"},
                       [result["dimensions"] for result in result["groups"]])
         self.assertIn("não informado",costs.render_text(result))
 
@@ -489,6 +489,146 @@ class Reports(unittest.TestCase):
     def test_ca12_cli_never_echoes_raw_input(self):
         result = cli(b'{"invalid-secret": NaN, "url-secret": "https://secret.invalid/a"}')
         self.assertEqual((result.returncode,result.stdout,result.stderr),(2,b"",b"nonfinite_number\n"))
+
+
+class IndependentReviewRegressions(unittest.TestCase):
+    def test_ca12_sparse_sources_grow_with_observations(self):
+        reports = [artifact("harness_report", {"name":f"counter-{i}","unit":"tokens","value":1},
+                            ref=f"observation-{i}", stage="triagem", scope="stage_window")
+                   for i in range(160)]
+        for size in (80, 160):
+            result = costs.diagnose(decode(bundle(row(artifacts=reports[:size]))))
+            aggregate = [*result["groups"], *result["issues"]]
+            gaps = sum(len(m["coverage"]["gaps"]) for group in aggregate for m in group["series"])
+            self.assertLess(gaps, size*30)
+            self.assertEqual(result["issues"][0]["coverage"]["stages"]["complete"], 0)
+            self.assertIsNone(result["issues"][0]["whole_issue_tokens"])
+
+    def test_ca12_priority_and_reference_length(self):
+        for raw, code in (
+            (b'{"x":1,"x":2,"y":"\\ud800"}', "invalid_json"),
+            (b'{"x":"\\ud800","x":2}', "invalid_json"),
+            (json.dumps(bundle(row(artifacts=[artifact("review_stats", {}, correction_ref="x"*257)]))).encode(),
+             "input_text"),
+        ):
+            with self.subTest(code=code):
+                result = cli(raw)
+                self.assertEqual((result.returncode,result.stdout,result.stderr),(2,b"",f"{code}\n".encode()))
+        self.assertEqual(decode({"schema_version":1,"issues":[],"extra":{"value":"á"*4096}})["issues"],[])
+
+    def test_ca6_duplicate_comment_identity_and_valid_legacy_with_bad_extension(self):
+        clock = "2026-11-29T18:07:00Z"
+        def dated(n):
+            return marker("spec", inicio=clock,fim=clock,entrada=n,cache_leitura=1,cache_escrita=1,saida=3)
+        left,right = comment(45,"spec",dated(1)),comment(45,"spec",dated(2))
+        report = issue_report(row(issue_comments=[left,right]))
+        self.assertEqual(len(report["occurrences"]),1)
+        self.assertIsNone(series(report,"input")["known_sum"])
+        self.assertEqual(series(report,"output")["known_sum"],3)
+        self.assertIsNone(series(report,"legacy_window")["known_sum"])
+        bad = f"<!-- fabrica:medicao-v1 etapa=spec inicio=invalid fim={clock} coleta={clock} entrada=2 -->"
+        good = issue_report(row(issue_comments=[comment(45,"spec",dated(1),bad)]))
+        self.assertEqual(series(good,"input")["known_sum"],1)
+        self.assertIn("invalid_marker_time",[note["code"] for note in good["diagnostics"]])
+        other = ("<!-- fabrica:medicao-v1 etapa=spec inicio=2026-11-29T18:06:30Z "
+                 f"fim=2026-11-29T18:08:00Z coleta={clock} tokens=nao-medido -->")
+        disagreement = issue_report(row(issue_comments=[comment(45,"spec",dated(1),other)]))
+        self.assertIsNone(series(disagreement,"execution_duration")["known_sum"])
+        self.assertIn("conflicting_time_interval",[note["code"] for note in disagreement["diagnostics"]])
+
+    def test_ca14_unidentified_permutation_and_counter_reset(self):
+        sample = {"source_profile":"fixture","tokens":{"total_tokens":10}}
+        left = artifact("session_snapshot",sample,ref=None,runtime={"observed":{"source":"native","value":"alpha"}})
+        right = artifact("session_snapshot",sample,ref=None,runtime={"observed":{"source":"native","value":"beta"}})
+        self.assertEqual(cli(bundle(row(artifacts=[left,right]))).stdout,
+                         cli(bundle(row(artifacts=[right,left]))).stdout)
+        def current(seq, values):
+            return artifact("session_snapshot",{"source_profile":"fixture","session_id":"S","generation":"G",
+                "sequence":seq,"clock_attested":True,"continuous_from_previous":True,
+                "observed_at":f"2026-11-29T18:06:0{seq}Z","tokens":values},ref=f"record-{seq}")
+        one = current(1,{"input_tokens":10,"output_tokens":10})
+        two = current(2,{"input_tokens":9,"output_tokens":20})
+        report, = issue_report(row(artifacts=[two,one]))["session_snapshots"]
+        delta, = report["deltas"]
+        self.assertEqual(delta["counter_reasons"]["input"],"counter_reset")
+        self.assertIsNone(delta["counters"]["input"])
+        self.assertEqual(delta["counters"]["output"],10)
+
+    def test_ca7_and_ca16_review_cross_issues_and_contradictions(self):
+        def review(number, completed, payload):
+            return row(issue=number, coverage_basis="explicit_inventory", inventory_complete=True,
+               collection={"selection":"complete"}, expected_occurrences=[{"id":"review","stage":"revisar"}],
+               artifacts=[artifact("review_stats",payload, ref=f"rev-{number}", occurrence_id="review",
+                        scope="stage_window",series="same",round=1,attempt=1,coverage="complete",
+                        total_semantics="reported",history_complete=completed,
+                        counts_as_correction=True,correction_ref="same-transition")])
+        stats = {"tokens":{"valor":10,"fonte":"verified"},"chamadas_julgador":1}
+        open_history = issue_report(review(1,False,stats))
+        self.assertIsNone(open_history["whole_issue_tokens"])
+        self.assertIsNone(open_history["attempts_and_corrections"]["total_attempts"])
+        contradiction = issue_report(review(2,True,{**stats,"serie":"other","rodada":88,"tentativa":6}))
+        self.assertIn("identity_mismatch",[x["code"] for x in contradiction["diagnostics"]])
+        self.assertIsNone(contradiction["whole_issue_tokens"])
+        both = costs.diagnose(decode(bundle(review(3,True,stats),
+                                           review(4,True,{**stats,"chamadas_julgador":2}))))
+        project = next(group["attempts_and_corrections"] for group in both["groups"]
+                       if group["dimensions"] == {"project":"example/fabrica","project_id":25})
+        self.assertEqual(project["confirmed_review_rounds"],2)
+        self.assertEqual(project["known_corrections"],2)
+        self.assertEqual([item["known_calls"] for item in project["review_calls_by_round"]],[1,2])
+
+    def test_ca1_and_ca9_partial_collection_and_project_identity_in_selection(self):
+        incomplete = full_inventory(5)
+        incomplete["collection"]["artifacts"] = "partial"
+        self.assertIsNone(issue_report(incomplete)["whole_issue_tokens"])
+        old = row(workflow="regular", project={"repo":"same/repo","repo_id":1},closed_at="2026-11-01T00:00:00Z")
+        new = row(workflow="regular", project={"repo":"same/repo","repo_id":2},closed_at="2026-11-02T00:00:00Z")
+        scoped = costs.diagnose(decode(bundle(new,old,periods=["2026-11-01..2026-11-01"])))
+        self.assertEqual(scoped["periods"][0]["issues"],1)
+        self.assertEqual([item["project"]["repo_id"] for item in scoped["issues"]],[1])
+        ranks = costs.diagnose(decode(bundle(full_inventory())))["rankings"]
+        top = next(ranking for ranking in ranks if ranking["series"] == "reported_total")
+        self.assertEqual([value["stage"] for value in top["stages"]],["implementar","spec","triagem"])
+
+
+def golden_projections():
+    fixture_root = Path(__file__).parent
+    projects = [(str(number), json.loads((fixture_root/f"historico-{number}.json").read_bytes())["issues"][0])
+                for number in (134,253)]
+    projects.insert(0, ("cobertura", full_inventory()))
+    views = {}
+    excerpts = []
+    for kind, item in projects:
+        doc = bundle(item)
+        result = json.loads(cli(doc).stdout)
+        issue = result["issues"][0]
+        series_ = [value for value in issue["series"] if value["series"] in {
+            "reported_total","subagent_tokens","legacy_window","session_total","legacy_token_sum"
+        }]
+        views[kind] = {
+            "issue": issue["issue"],
+            "whole_issue_tokens": issue["whole_issue_tokens"],
+            "stages": issue["expected_stages"],
+            "series": [{key: measure[key] for key in ("series","scope","known_sum","total","coverage")}
+                       for measure in series_],
+            "snapshots": [{"observed_at": snapshot["observed_at"], "native_counters": snapshot["native_counters"],
+                           "scope_total": snapshot["scope_total"], "delta": [item["counters"] for item in snapshot["deltas"]]}
+                          for snapshot in issue["session_snapshots"]],
+        }
+        lines = cli(doc,"text").stdout.decode().split("\n## Por etapa,",1)[0].splitlines()
+        excerpts.extend([f"## Fixture {kind}", *[line for line in lines if line.startswith((
+            "- Consumo integral", "- Cobertura por etapa", "- reported_total ", "- legacy_token_sum ",
+            "- subagent_tokens ", "- legacy_window ", "- Observação cumulativa", "- Snapshot de sessão",
+        ))], ""])
+    return views, "\n".join(excerpts)
+
+
+class GoldenReports(unittest.TestCase):
+    def test_ca1_ca7_ca14_json_and_text_goldens(self):
+        directory = Path(__file__).parent
+        json_view, text_view = golden_projections()
+        self.assertEqual(json_view, json.loads((directory/"relatorios-golden.json").read_bytes()))
+        self.assertEqual(text_view, (directory/"relatorios-golden.md").read_text())
 
 
 if __name__ == "__main__":

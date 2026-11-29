@@ -1,0 +1,180 @@
+{
+  "134": {
+    "issue": 134,
+    "series": [
+      {
+        "coverage": {
+          "complete": 0,
+          "expected": 1,
+          "gaps": [
+            {
+              "reason": "missing",
+              "ref": "ftenorio99/fabrica#134:harness_report:258a81551dbad46cf0501db8"
+            }
+          ],
+          "inventory_complete": false,
+          "partial": 0,
+          "rate": null,
+          "unavailable": 1,
+          "unit": "occurrence"
+        },
+        "known_sum": null,
+        "scope": "session",
+        "series": "session_total",
+        "total": null
+      },
+      {
+        "coverage": {
+          "complete": 0,
+          "expected": 4,
+          "gaps": [
+            {
+              "reason": "partial_measurement",
+              "ref": "ftenorio99/fabrica#134:harness_report:17bceabf4b9b9957371fd5dd"
+            },
+            {
+              "reason": "partial_measurement",
+              "ref": "ftenorio99/fabrica#134:harness_report:8994bd54b1372a69f574463f"
+            },
+            {
+              "reason": "partial_measurement",
+              "ref": "ftenorio99/fabrica#134:harness_report:9ede621e2740582478fbc916"
+            },
+            {
+              "reason": "partial_measurement",
+              "ref": "ftenorio99/fabrica#134:harness_report:cec6daed296857ec324a353c"
+            }
+          ],
+          "inventory_complete": false,
+          "partial": 4,
+          "rate": null,
+          "unavailable": 0,
+          "unit": "occurrence"
+        },
+        "known_sum": 577667,
+        "scope": "review_judge",
+        "series": "subagent_tokens",
+        "total": null
+      }
+    ],
+    "snapshots": [],
+    "stages": [
+      "revisar"
+    ],
+    "whole_issue_tokens": null
+  },
+  "253": {
+    "issue": 253,
+    "series": [
+      {
+        "coverage": {
+          "complete": 0,
+          "expected": 2,
+          "gaps": [
+            {
+              "reason": "missing",
+              "ref": "ftenorio99/fabrica#253:issue_comments:253:1:triagem:0"
+            },
+            {
+              "reason": "missing",
+              "ref": "ftenorio99/fabrica#253:issue_comments:253:2:spec:0"
+            }
+          ],
+          "inventory_complete": false,
+          "partial": 0,
+          "rate": null,
+          "unavailable": 2,
+          "unit": "occurrence"
+        },
+        "known_sum": null,
+        "scope": "stage_window",
+        "series": "legacy_token_sum",
+        "total": null
+      },
+      {
+        "coverage": {
+          "complete": 2,
+          "expected": 2,
+          "gaps": [],
+          "inventory_complete": false,
+          "partial": 0,
+          "rate": null,
+          "unavailable": 0,
+          "unit": "occurrence"
+        },
+        "known_sum": 496000,
+        "scope": "stage_window",
+        "series": "legacy_window",
+        "total": null
+      }
+    ],
+    "snapshots": [
+      {
+        "delta": [
+          {
+            "cache_write": null,
+            "cached_input": null,
+            "input": null,
+            "output": null,
+            "reasoning": null,
+            "reported_total": null
+          }
+        ],
+        "native_counters": {
+          "cache_write_input_tokens": null,
+          "cached_input_tokens": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "reasoning_output_tokens": null,
+          "total_tokens": 3919126
+        },
+        "observed_at": "2026-11-29T20:19:01Z",
+        "scope_total": null
+      }
+    ],
+    "stages": [
+      "triagem",
+      "spec"
+    ],
+    "whole_issue_tokens": null
+  },
+  "cobertura": {
+    "issue": 253,
+    "series": [
+      {
+        "coverage": {
+          "complete": 3,
+          "expected": 5,
+          "gaps": [
+            {
+              "reason": "missing_record",
+              "ref": "id:25#253:expected:expected-3:revisar"
+            },
+            {
+              "reason": "missing_record",
+              "ref": "id:25#253:expected:expected-4:verificar"
+            }
+          ],
+          "inventory_complete": true,
+          "partial": 0,
+          "rate": "0.600000",
+          "unavailable": 2,
+          "unit": "occurrence"
+        },
+        "known_sum": 60,
+        "scope": "stage_window",
+        "series": "reported_total",
+        "total": null
+      }
+    ],
+    "snapshots": [],
+    "stages": [
+      "triagem",
+      "spec",
+      "implementar",
+      "revisar",
+      "verificar"
+    ],
+    "whole_issue_tokens": null
+  }
+}

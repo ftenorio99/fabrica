@@ -163,7 +163,7 @@ def group_observations(issue, run_conflicts):
     """Resolve aliases somente quando há um único vínculo atestado."""
     candidates = defaultdict(set)
     for obs in issue.observations:
-        if obs.identity.startswith(("run:", "review:", "execution:")):
+        if obs.identity.startswith(("run:", "review:", "execution:", "explicit:")):
             for alias in obs.aliases:
                 candidates[alias].add(obs.identity)
     # Um alias de execução pode ser a ponte entre um run e a projeção do julgador.
@@ -274,6 +274,15 @@ def merge_occurrence(issue, identity, owners, conflict=None):
     scope = one(obs.scope for obs in owners)
     provenance = sorted({obs.ref for obs in owners})
     measurements = combine_measurements(owners, conflict)
+    if measurements:
+        reasons.discard("missing_record")
+    timing_conflict = any(len(nonnull(obs.time.get(key) for obs in owners
+                                     if obs.scope == "stage_window")) > 1 for key in ("start", "end"))
+    if timing_conflict:
+        reasons.add("conflicting_time_interval")
+        for result in measurements:
+            if result["scope"] == "stage_window" and result["name"] in {"execution_duration", "legacy_window"}:
+                result.update(value=None, coverage="unavailable", state="conflict")
     add_legacy_sum(measurements)
     if any(value["state"] == "conflict" for value in measurements):
         reasons.add("conflicting_measurement")
@@ -293,12 +302,14 @@ def merge_occurrence(issue, identity, owners, conflict=None):
         "review_status": one(obs.review_status for obs in owners),
         "time": {name: one(obs.time.get(name) for obs in owners)
                  for name in ("start", "end", "collected_at", "wait_start", "wait_end")},
+        "time_evidence": uniq({"source": obs.source, "ref": obs.ref, **obs.time} for obs in owners if obs.time),
         "measurements": measurements, "sources": provenance, "reasons": sorted(reasons),
         "declared_measurement": one(obs.measurement for obs in owners),
         "snapshot": one(obs.snapshot for obs in owners if obs.snapshot),
         "review": uniq(obs.review for obs in owners if obs.review),
         "_partition": one(obs.partition for obs in owners),
         "_issue": issue.key,
+        "_measures": {measure_key(value): value for value in measurements},
     }
 
 
@@ -321,7 +332,8 @@ def build_inventory(issue, conflicts):
     evidence = {row["stage"] for row in occurrences if row["stage"]}
     stages = set(evidence)
     exhaustive = False
-    selection_ok = issue.collection["selection"] == "complete"
+    selection_ok = (issue.collection["selection"] == "complete"
+                    and "partial" not in issue.collection.values())
     if issue.basis == "explicit_inventory":
         entries = defaultdict(set)
         for expected in issue.expected:
@@ -338,6 +350,7 @@ def build_inventory(issue, conflicts):
         for obs in issue.observations:
             for alias in obs.aliases | {obs.identity}:
                 aliases[alias].add((obs.identity, obs.stage))
+        actual = {(row["occurrence_id"], row["stage"]) for row in occurrences}
         for identity, names in sorted(entries.items()):
             for stage in sorted(names, key=stage_order):
                 stages.add(stage)
@@ -345,10 +358,8 @@ def build_inventory(issue, conflicts):
                     exhaustive = False
                     issue.diagnostics.append({"code": "identity_conflict", "source": "inventory",
                                               "ref": data.opaque(identity)[:24]})
-                elif any(current["stage"] == stage and (
-                    current["occurrence_id"] == f"explicit:{identity}"
-                    or (current["occurrence_id"], stage) in aliases[f"explicit:{identity}"]
-                ) for current in occurrences):
+                elif ((f"explicit:{identity}", stage) in actual
+                      or not actual.isdisjoint(aliases[f"explicit:{identity}"])):
                     continue
                 occurrences.append(placeholder(issue, f"expected:{identity}:{stage}", stage))
         # Ocorrências fora de um inventário declarado exaustivo demonstram que ele não fechou.
@@ -375,6 +386,7 @@ def build_inventory(issue, conflicts):
         stages.discard("spec")
     for stage in sorted(stages - {row["stage"] for row in occurrences}, key=stage_order):
         occurrences.append(placeholder(issue, f"expected:{stage}", stage))
+    exhaustive &= all(fact["history_complete"] for row in occurrences for fact in row["review"])
     pending = [stage for stage in data.STAGES if stage not in stages and (
         issue.workflow == "in_progress" or issue.closed_at is None and issue.workflow in ("regular", "shortcut")
     ) and not (stage == "spec" and (issue.shortcut or issue.workflow == "shortcut"))]
@@ -444,7 +456,7 @@ def aggregate_metric(rows, key, *, exhaustive):
     partial = 0
     overflow = False
     for row in rows:
-        found = next((m for m in row["measurements"] if measure_key(m) == key), None)
+        found = row["_measures"].get(key)
         covered = found["coverage"] if found else "unavailable"
         reason = found["state"] if found else (one(row["reasons"]) or "missing_record")
         if found and found["value"] is not None:
@@ -532,7 +544,11 @@ def cache_rate(aggregate):
 
 def summary(rows, exhaustive):
     rows = sorted(rows, key=lambda item: (item["_issue"], stage_order(item["stage"]), item["occurrence_id"]))
-    keys = {measure_key(m) for row in rows for m in row["measurements"]}
+    matching_rows = defaultdict(list)
+    for row in rows:
+        for key in row["_measures"]:
+            matching_rows[key].append(row)
+    keys = set(matching_rows)
     stages = [row for row in rows if row["stage"]]
     if stages or not rows:
         if not any(key[1] == "tokens" and key[3] in STAGE_SCOPES for key in keys):
@@ -541,16 +557,22 @@ def summary(rows, exhaustive):
             keys.add(DEFAULT_DURATION)
     result = []
     for key in sorted(keys):
-        if key[3] == "session":
-            # Snapshots cumulativos de sessão têm projeção própria, nunca somas de ocorrências.
-            candidates = [row for row in rows if row["scope"] == "session" and not row["snapshot"]]
-            if not candidates:
-                continue
+        if key[3] == "session" and key[2].startswith("cumulative:"):
+            continue
+        # Nomes nativos opacos e moedas são dimensões de disponibilidade
+        # declarada. Outros contadores não atestam que esses campos eram esperados.
+        sparse = (key[2] == "harness_report" or key[2].startswith("review:")
+                  or key[2] in {"runtime_estimate", "calculated_estimate", "verified_charge", "unknown"})
+        if sparse or key[3] == "session":
+            candidates = matching_rows[key]
         elif key[3] in STAGE_SCOPES:
             candidates = stages
         else:
             candidates = rows
-        result.append(aggregate_metric(candidates, key, exhaustive=exhaustive))
+        closed_cohort = exhaustive and (not sparse or (
+            key[2] != "harness_report" and key[3] in STAGE_SCOPES and len(candidates) == len(stages)
+        ))
+        result.append(aggregate_metric(candidates, key, exhaustive=closed_cohort))
     return {"series": result, "cache_read_rates": cache_rate(result)}
 
 
@@ -570,17 +592,29 @@ def snapshot_delta(before, after):
     first, last = (data.timestamp(item["snapshot"]["observed_at"]) for item in (before, after))
     old = {m["name"]: m["value"] for m in before["measurements"]}
     new = {m["name"]: m["value"] for m in after["measurements"]}
-    reason = None
-    if any(old.get(name) is not None and value is not None and value < old[name] for name, value in new.items()):
-        reason = "counter_reset"
-    elif (not before["snapshot"]["generation"] or not first or not last or first >= last
-          or not all(row["snapshot"]["clock_attested"] for row in (before, after))
-          or not after["snapshot"]["continuous_from_previous"]):
-        reason = "unproven_continuity"
-    values = {name: value - old[name] if reason is None and value is not None and old.get(name) is not None else None
-              for name, value in sorted(new.items())}
+    continuous = (before["snapshot"]["generation"] and first and last and first < last
+                  and all(row["snapshot"]["clock_attested"] for row in (before, after))
+                  and after["snapshot"]["continuous_from_previous"])
+    values, reasons = {}, {}
+    for name, latest in sorted(new.items()):
+        previous = old.get(name)
+        if previous is None or latest is None:
+            reason = "missing_counter_at_boundary"
+        elif latest < previous:
+            reason = "counter_reset"
+        elif not continuous:
+            reason = "unproven_continuity"
+        else:
+            reason = None
+        values[name] = latest - previous if reason is None else None
+        if reason:
+            reasons[name] = reason
+    summary = "counter_reset" if "counter_reset" in reasons.values() else (
+        "unproven_continuity" if not continuous else None
+    )
     return {"from": before["occurrence_id"], "to": after["occurrence_id"], "start": data.iso(first),
-            "end": data.iso(last), "scope": "session", "counters": values, "reason": reason}
+            "end": data.iso(last), "scope": "session", "counters": values, "reason": summary,
+            "counter_reasons": reasons}
 
 
 def snapshots_report(rows, cutoff=None):
@@ -615,11 +649,14 @@ def snapshots_report(rows, cutoff=None):
             "unproven_snapshot_order" if ordered is None else "no_eligible_snapshot" if not ordered else None,
         })
     # Combinar sessões requer prova de partição, compatibilidade e um limite observado.
-    for key in sorted({(item["source_profile"], item["runtime"]) for item in result}, key=stable):
-        cohort = [item for item in result if (item["source_profile"], item["runtime"]) == key]
+    cohorts = defaultdict(list)
+    for item in result:
+        cohorts[(item["source_profile"], item["runtime"])].append(item)
+    selected = {row["occurrence_id"]: row for row in rows if row["snapshot"]}
+    for key in sorted(cohorts, key=stable):
+        cohort = cohorts[key]
         if len(cohort) < 2:
             continue
-        selected = {row["occurrence_id"]: row for row in rows if row["snapshot"]}
         members = [selected[item["latest_observation"]] for item in cohort if item["latest_observation"]]
         partitions = [row["_partition"] for row in members]
         can_combine = (len(members) == len(cohort) and len({item["session_id"] for item in cohort}) == len(cohort)
@@ -650,11 +687,12 @@ def review_counts(rows, exhaustive):
     series = defaultdict(list)
     for row in rows:
         for fact in row["review"]:
-            series[fact["series"]].append(fact["history_complete"])
+            key = (row["_issue"], fact["series"])
+            series[key].append(fact["history_complete"])
             if fact["correction_ref"] and fact["counts_as_correction"] is not None:
-                transitions[(fact["series"], fact["correction_ref"])].add(fact["counts_as_correction"])
+                transitions[(*key, fact["correction_ref"])].add(fact["counts_as_correction"])
             if row["round"] is not None and fact["calls"] is not None:
-                calls[(fact["series"], row["round"])].add(fact["calls"])
+                calls[(*key, row["round"])].add(fact["calls"])
     conflicts = [values for values in transitions.values() if len(values) != 1]
     counts = sum(values == {True} for values in transitions.values())
     history_complete = bool(series) and all(all(flags) for flags in series.values())
@@ -669,10 +707,11 @@ def review_counts(rows, exhaustive):
         "documentary_occurrences": sum(not row["attempt_evidence"]
                                       and any(ref.startswith(("issue_comments:", "pr_comments:"))
                                               for ref in row["sources"]) for row in stages),
-        "confirmed_review_rounds": len({(fact["series"], row["round"]) for row in rows for fact in row["review"]
-                                       if row["round"] is not None}),
-        "review_calls_by_round": [{"series": name, "round": round_, "known_calls": one(values)}
-                                  for (name, round_), values in sorted(calls.items())],
+        "confirmed_review_rounds": len({(row["_issue"], fact["series"], row["round"])
+                                       for row in rows for fact in row["review"] if row["round"] is not None}),
+        "review_calls_by_round": [{"project_key": project[0], "issue": project[1], "series": name,
+                                   "round": round_, "known_calls": one(values)}
+                                  for (project, name, round_), values in sorted(calls.items())],
         "known_corrections": counts if attributable and len(conflicts) < len(transitions) else None,
         "total_corrections": counts if exhaustive and history_complete and attributable
         and all_classified and not conflicts else None,
@@ -680,11 +719,14 @@ def review_counts(rows, exhaustive):
 
 
 def coverage_status(occurrence):
+    names = {*data.COUNTERS, "legacy_token_sum"}
     token_measures = [m for m in occurrence["measurements"] if m["unit"] == "tokens"
+                      and m["name"] in names and m["semantics"] != "harness_report"
                       and m["state"] != "unsupported" and m["scope"] in STAGE_SCOPES]
     if not any(m["value"] is not None for m in token_measures):
         return "unavailable"
     if (any(m["state"] != "reported" or m["coverage"] != "complete" for m in token_measures)
+            or not any(m["scope"] == "stage_window" for m in token_measures)
             or occurrence["declared_measurement"] in ("partial", "unavailable")):
         return "partial"
     return "complete"
@@ -767,7 +809,8 @@ def report_issue(issue, conflicts, cutoff=None):
     result = summary(rows, exhaustive)
     # Exibir somas das séries mesmo quando nenhuma representa o consumo integral.
     total_series = [item for item in result["series"] if item["scope"] == "stage_window"
-                    and item["series"] in {"legacy_token_sum", "reported_total"}]
+                    and item["series"] in {"legacy_token_sum", "reported_total"}
+                    and item["semantics"] != "harness_report"]
     whole = total_series[0] if len(total_series) == 1 else None
     collection_gaps = [{"code": "collection_" + state, "source": key}
                        for key, state in issue.collection.items() if state != "complete"]
@@ -814,6 +857,9 @@ def group_dimensions(report, row):
         configured = row[attr]["configured"]["value"]
         if configured is not None:
             groups.append((("project", project), (f"{attr}_configured", configured)))
+    project_id = report["project"]["repo_id"]
+    if project_id is not None:
+        groups = [(group[0], ("project_id", project_id), *group[1:]) for group in groups]
     return groups
 
 
@@ -869,10 +915,49 @@ def checked_delta(later, earlier, key):
     return number_output(change) if abs(change) <= maximum else None
 
 
+def comparison_dimensions(group):
+    dimensions = group["dimensions"]
+    if "project_id" in dimensions:
+        return {key: value for key, value in dimensions.items() if key != "project"}
+    return dimensions
+
+
+
+RANKED_SERIES = {"legacy_token_sum", "reported_total", "execution_duration", "legacy_window",
+                 "subagent_tokens", "wait_duration", "reported_duration"}
+
+
+def rankings(grouped):
+    cohorts = defaultdict(list)
+    for result, _ in (group for period in grouped for group in period):
+        dimensions = result["dimensions"]
+        if "stage" not in dimensions or set(dimensions) - {"project", "project_id", "stage"}:
+            continue
+        for value in result["series"]:
+            if value["series"] in RANKED_SERIES and value["known_sum"] is not None:
+                key = (result["period"], dimensions["project"], dimensions.get("project_id"),
+                       value["series"], value["scope"], value["semantics"], value["unit"])
+                cohorts[key].append({
+                    "stage": dimensions["stage"], "known_sum": value["known_sum"],
+                    "coverage": value["coverage"], "n": value["distribution"]["n"],
+                    "partial_contributors": value["partial_contributors"],
+                })
+    result = []
+    for key in sorted(cohorts, key=stable):
+        period, project, project_id, series, scope, semantics, unit = key
+        stages = sorted(cohorts[key], key=lambda value: (
+            -comparison_value(value["known_sum"]), stage_order(value["stage"])
+        ))
+        result.append({"period": period, "project": project, "project_id": project_id, "series": series,
+                       "scope": scope, "semantics": semantics, "unit": unit, "stages": stages})
+    return result
+
+
+
 def comparisons(grouped):
     if len(grouped) != 2:
         return []
-    first, second = [{stable(group["dimensions"]): (group, rows) for group, rows in values}
+    first, second = [{stable(comparison_dimensions(group)): (group, rows) for group, rows in values}
                      for values in grouped]
     result = []
     for dimension in sorted(first.keys() | second.keys()):
@@ -913,12 +998,22 @@ def diagnose(document):
     conflicts = find_run_conflicts(inputs)
     cutoff = data.timestamp(document.get("snapshot_cutoff"))
     reports = [report_issue(issue, conflicts, cutoff) for issue in inputs]
+    canonical_project = {}
+    for report, _ in sorted(reports, key=lambda item: (item[0]["closed_at"] or "", item[0]["project"]["repo"])):
+        project = report["project"]
+        canonical_project[data.project_key(project)] = project["repo"]
+    for report, _ in reports:
+        project = report["project"]
+        report["project"] = {**project, "repo": canonical_project[data.project_key(project)]}
     periods = data.periods_of(document)
     groups, selections = [], []
+    def report_key(report):
+        return data.project_key(report["project"]), report["issue"]
+
     included = set()
     for period in periods or [None]:
         members = period_members(reports, period)
-        included.update((report["project"]["repo"], report["issue"]) for report, _ in members)
+        included.update(report_key(report) for report, _ in members)
         tag = period[0] if period else None
         groups.append(group_reports(members, tag))
         selections.append({"period": tag, "issues": len(members),
@@ -926,16 +1021,16 @@ def diagnose(document):
                                            for report, _ in members) if members else None})
     diagnostics = []
     for report, _ in reports:
-        if (report["project"]["repo"], report["issue"]) in included:
+        if report_key(report) in included:
             diagnostics.extend({**diagnostic, "issue": report["issue"], "project": report["project"]["repo"]}
                                for diagnostic in report["diagnostics"])
     if periods and any(item["issues"] == 0 for item in selections):
         diagnostics.append({"code": "empty_period", "source": "selection"})
     return {
         "schema_version": 1,
-        "issues": [report for report, _ in reports if (report["project"]["repo"], report["issue"]) in included],
+        "issues": [report for report, _ in reports if report_key(report) in included],
         "periods": selections, "groups": [group for values in groups for group, _ in values],
-        "comparisons": comparisons(groups), "diagnostics": uniq(diagnostics),
+        "comparisons": comparisons(groups), "rankings": rankings(groups), "diagnostics": uniq(diagnostics),
     }
 
 
@@ -1016,6 +1111,19 @@ def render_text(report):
             for rate in group["cache_read_rates"]:
                 lines.append(f"- Taxa de leitura do cache [{rate['scope']}, {rate['semantics']}]"
                              f" · {text_value(rate['value'])}")
+            lines.append("")
+    if report["rankings"]:
+        lines.extend(("## Maiores contribuições por série", ""))
+        for ranking in report["rankings"]:
+            label = f"{ranking['project']} · {ranking['series']} [{ranking['scope']}, {ranking['unit']}]"
+            if ranking["period"]:
+                label += f" · {ranking['period']}"
+            lines.append(f"### {label}")
+            lines.append("")
+            for row in ranking["stages"]:
+                lines.append(f"- {row['stage']} · conhecido {row['known_sum']}"
+                             f" · cobertura {text_coverage(row['coverage'])} · n={row['n']}"
+                             f" · parciais {row['partial_contributors']}")
             lines.append("")
     if report["comparisons"]:
         lines.extend(("## Comparação entre períodos", ""))
