@@ -34,7 +34,7 @@ Restrições que pesam:
    - Até a #262, o script só aceita um remoto local de teste.
 
 **Envelope `review_attempt`:**
-- **Campos:** `kind`, `version`, `projeto` (`repo` e `repo_id`), `issue`, `pr`, `serie` (a branch), `rodada`, `tentativa`, `head` (completo), `estado`, `motivos`, `sha256_bruto` e, conforme o estado, `resultado` ou `falha`.
+- **Campos:** `kind`, `version`, `projeto` (`repo` e `repo_id`), `issue`, `pr`, `serie` (a branch), `rodada`, `tentativa`, `head` (completo), `estado`, `motivos`, `sha256_bruto`, `entrada` (o `review_input` sanitizado daquela tentativa), `sanitizacao` (os campos alterados) e, conforme o estado, `resultado` ou `falha`.
 - **Estados:**
 
   | `estado` | Quando | Conteúdo |
@@ -47,7 +47,9 @@ Restrições que pesam:
 
 - **O que o envelope não é:**
   - não muda o Review Result v1;
-  - o `estado` gravado é informativo: quem lê recalcula a validade, e só um envelope recalculado como `valido` serve de anterior ou fornece evidência reutilizável;
+  - o `estado` gravado é informativo: quem lê recalcula a validade com a `entrada` daquela tentativa e o anterior válido daquele momento, e só um envelope recalculado como `valido` serve de anterior ou fornece evidência reutilizável;
+  - a validade histórica não é elegibilidade no head novo: a classificação das evidências continua valendo;
+  - uma evidência cujo texto a sanitização alterou não é reaproveitada (motivo `sanitizada`);
   - o bruto malformado nunca vira Review Result.
 
 **Identidade e caminho:**
@@ -60,13 +62,14 @@ Restrições que pesam:
 - Cada tentativa é um commit com um único arquivo novo, feito com índice temporário. A branch atual, o índice e a cópia de trabalho não mudam.
 - O push é sem force.
 - O número da tentativa é o maior número da rodada no `origin` recém-lido, mais 1.
-- **Repetição:** só na recusa *non-fast-forward* com o `origin` comprovadamente avançado num novo `fetch`, até 3 vezes. Erro de rede, de autenticação ou de hook falha sem repetir.
+- **Repetição:** só na recusa *non-fast-forward* com o `origin` comprovadamente avançado num novo `fetch`, até 3 vezes. No transporte local, a mesma corrida aparece como `reference already exists` ou `incorrect old value provided`. Erro de rede, de autenticação ou de hook falha sem repetir.
+- **Destino efetivo:** o script roda o git sem configuração de sistema nem global e só com o protocolo `file`. A configuração local da custódia só pode ter as chaves do `git init`, e a custódia não pode ter hooks. Depois do push, o script confere que o commit está no destino.
 - **Idempotência:** conteúdo idêntico já presente na rodada não cria tentativa nova.
 - **Conflito:** um caminho existente com conteúdo diferente é conflito e nunca é sobrescrito.
 
 **Recuperação:**
 - `git fetch origin fabrica-revisoes`.
-- O anterior é a maior rodada da série com um envelope recalculado como `valido`.
+- O anterior de uma tentativa da rodada *k* é o envelope recalculado como `valido` da maior rodada menor que *k*.
 - Dois `valido` diferentes na mesma rodada são `ambiguo` e escalam; iguais, vale o menor número de tentativa.
 - O histórico pode estar:
   - `ausente` (sem branch ou série): rodada completa;
@@ -82,7 +85,7 @@ Restrições que pesam:
 - Só as entradas declaradas `nao-sensivel` pelo projeto têm SHA-256.
 - Não há gerenciamento de chaves.
 
-**Acesso:** o `scripts/review-result.py` (`store put|get|latest|list`) é o único que lê e escreve as camadas.
+**Acesso:** o `scripts/review-result.py` (`store put|get|latest|list`) é o único que lê e escreve as camadas. Sem publicação, a tentativa é alocada no registro local, com escrita exclusiva. Os diretórios são abertos sem seguir links, e as permissões 0700/0600 protegem contra outros usuários, não contra processos do mesmo usuário.
 
 ## Alternativas consideradas
 | Alternativa | Por que não |

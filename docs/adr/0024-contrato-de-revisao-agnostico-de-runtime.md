@@ -135,9 +135,10 @@ Toda evidência tem estes campos:
 | Classe | O que é | Representação | Conferência |
 |---|---|---|---|
 | Temporário autorizado | Saída que o verificador pode gerar (ex.: `screenshots/`) | Caminho em `arvore.temporarios_permitidos` | Nenhuma de conteúdo. Não é entrada de evidência. |
-| Entrada relevante | Arquivo ignorado que muda o resultado de uma evidência (ex.: `.env` gerado do `.env.example`) | Item de `ambiente.entradas_ignoradas` com `id` (`IG1`…), `caminho`, `origem` (como é gerado), `verificavel: true`, `integridade_antes` e `integridade_depois` (`{algoritmo, valor}`) e `condicao` (o que precisa valer para a evidência ser aceita) | Integridade antes e depois da rodada e entre rodadas (I8). |
+| Entrada relevante | Arquivo ignorado que muda o resultado de uma evidência (ex.: `.env` gerado do `.env.example`, ou um arquivo gerado pelo build) | Item de `ambiente.entradas_ignoradas` com `id` (`IG1`…), `caminho`, `origem` (como é gerado), `sensibilidade`, `verificavel`, `integridade_antes` e `integridade_depois` (`{algoritmo, valor}`, só na `nao-sensivel`), `conferencia_rodada` (`igual`, `diferente` ou `null`) e `condicao` (o que precisa valer para a evidência ser aceita) | Integridade antes e depois da rodada e entre rodadas (I8), conforme a sensibilidade. |
 | Desconhecida ou não verificável | Ignorado que pode influir mas não é enumerado ou não tem integridade calculável, ou dependência externa (serviço, rede, cache do sistema) | Item de `ambiente.entradas_ignoradas` com `verificavel: false` e integridades `null`, ou item de `ambiente.dependencias_externas` (`{descricao, verificavel}`) | Nenhuma possível. A evidência dependente é tratada de forma conservadora (I11). |
 
+- **Sensibilidade:** cada entrada relevante declara `sensibilidade`: `nao-sensivel`, `sensivel` ou `desconhecida`. Só a `nao-sensivel`, declarada pelo projeto, registra SHA-256 e pode ser `verificavel: true`. A `sensivel` (ex.: `.env`) e a `desconhecida` registram só o resultado da conferência antes e depois da rodada (`conferencia_rodada`), sem hash, conteúdo ou tamanho, e são `verificavel: false` entre rodadas, com a I11. Presença e tamanho nunca contam como integridade.
 - **Sem inventário indiscriminado:** diretórios de dependências e caches (`node_modules`, `.venv`, caches de ferramenta) não são inventariados. O que os determina é versionado (manifestos e lockfiles) e já entra no escopo `["**"]` das suítes. Se o projeto considera um deles relevante e não consegue conferi-lo, ele o declara como não verificável.
 - **Mudança durante a rodada:** uma entrada relevante cuja integridade muda entre o antes e o depois, sem um comando declarado do verificador que a gere, deixa o resultado `invalido`. Com esse comando, a evidência usa a `integridade_depois`.
 - **Contrato e mecanismo:** a representação é o contrato. O mecanismo de coleta é da #134 e da B3.
@@ -162,6 +163,10 @@ A avaliação tem dois passos. Toda evidência anterior passa pelo passo 1 intei
 | I11 | Evidência `comando` ou `ci` cujo `ambiente` tem uma entrada ignorada com `verificavel: false` ou uma dependência externa não verificável | Nunca reaproveitada: a dependência não pode ser conferida entre rodadas | issue #254 |
 
 **Referências:** os IDs de `evidencias_invalidadas` apontam para as `evidencias` do `resultado_anterior`, não para as do objeto atual. A evidência invalidada não fica na lista de evidências válidas da rodada (seção 9).
+
+**Rodada completa:** a evidência anterior com alguma causa vai para `evidencias_invalidadas`, e a sem causa vai para `evidencias_nao_reutilizadas` (`{id, motivo}`, com `rodada-completa`, `substituida` ou `sanitizada`). Nenhuma das duas entra em `evidencias`. O histórico continua no resultado anterior, sem virar prova atual.
+
+**Evidência sanitizada:** a evidência sem causa cujo texto a sanitização do registro alterou (ADR 0027) não é reaproveitada, porque a informação de que ela dependia não está mais no registro. Ela vai para `evidencias_nao_reutilizadas` com o motivo `sanitizada`.
 
 **Passo 2, reaproveitamento:** numa rodada incremental, a evidência sem nenhuma causa entra na rodada nova com `reaproveitada_de` preenchido. Ela mantém o `head` em que foi produzida, e o CA que a usa registra o `head` da rodada nova.
 
@@ -239,8 +244,8 @@ A **severidade** e o **estado de resolução** são campos independentes.
   | Estado | Quando |
   |---|---|
   | `aberto` | O problema existe no head da rodada. |
-  | `resolvido` | O julgador confirmou a correção, com a evidência e o SHA. |
-  | `retirado` | O julgador concluiu, com evidência, que o problema não existe. |
+  | `resolvido` | O julgador confirmou a correção, com a evidência e o SHA. O evento leva `evidencias`. Num achado protegido, ao menos uma foi produzida no head da rodada. |
+  | `retirado` | O julgador concluiu, com evidência, que o problema não existe. O evento leva `evidencias`. |
 
 - **Histórico:** registra cada evento com `rodada`, `head`, `evento`, `motivo` e `acao_coordenacao`. Os eventos são estes:
   - `aberto`, `mantido`, `resolvido`, `retirado`;
@@ -279,7 +284,11 @@ São três decisões com autoridades diferentes.
   - as entradas de `historico` das rodadas anteriores são iguais às do resultado anterior. Os SHAs e IDs citados nelas são origens históricas e não precisam existir no objeto atual;
 - um achado que existia na rodada anterior desaparece, ou muda de ID;
 - um achado de categoria protegida muda de categoria, desce a `sugestao` enquanto `aberto` ou é rebaixado sem `evidencias` (seção 7);
-- uma entrada ignorada relevante mudou durante a rodada sem um comando declarado do verificador (seção 3).
+- uma entrada ignorada relevante mudou durante a rodada sem um comando declarado do verificador (seção 3);
+- um evento `resolvido` ou `retirado` não tem `evidencias` ou, num achado protegido, `resolvido` não tem evidência produzida no head da rodada (seção 7);
+- o julgador preencheu um campo da coordenação (`validade`, `gate`, `conta_como_correcao`, `medicao`);
+- `cas` é diferente dos CAs esperados da spec aprovada;
+- a identidade da execução técnica está ausente ou tem status diferente de `succeeded`. A integração de um runtime sem Execution Result declara a fonte equivalente, e a omissão nunca vale como `succeeded`.
 
 Um resultado inválido não é publicado como julgamento, e a rodada se repete com as mesmas entradas, sem contar como rodada de correção. Na segunda invalidez seguida, a coordenação aplica `escalonado`, como na revisão parcial de hoje.
 
@@ -291,10 +300,10 @@ Um resultado inválido não é publicado como julgamento, e a rodada se repete c
 | `incompleta` | Não há motivo para `corrigir`, mas falta evidência: o teto de turnos, um CA `pendente-ci`, um CA manual fora do alcance sem resposta do usuário ou um item do `piso` em `false`. As pendências vão em `pendencias`. |
 | `aprovar` | O `piso` está todo em `true`. Todo CA está `atendido` ou `depois-do-merge` com motivo. Nenhum achado `bloqueante` ou `importante` está `aberto`. Todo item de DoD está `atendido`, `excecao-aprovada` ou `nao-se-aplica`. |
 
-**Gate de `pronto-revisao` (coordenação, campo `gate`):** é a autorização operacional, e não um julgamento. A coordenação aplica `pronto-revisao` só quando todas estas condições valem sobre o head atual do PR, e lista em `gate.bloqueios` as que faltam:
+**Gate de `pronto-revisao` (coordenação, campo `gate`):** é a autorização operacional, e não um julgamento. O gate recalcula a validade e não confia em valores declarados pelo julgador. A falta de informação indispensável bloqueia. A coordenação aplica `pronto-revisao` só quando todas estas condições valem sobre o head atual do PR, e lista em `gate.bloqueios` as que faltam, com códigos fixos (SPEC-134, CA8):
 - o resultado é `valido`, com o veredito `aprovar` dado sobre esse mesmo head. Um veredito de outro head não vale, mesmo com o CI verde (seção 5);
 - a identidade da spec julgada é igual à aprovada, e a aprovada foi determinada (seção 2);
-- o CI desse head está verde: evidência `ci` com `head_sha` igual ao head e `conclusao` `success`, em `evidencias` ou em `gate.evidencias_ci`. Um CI pendente, vermelho ou de outro head bloqueia. Num projeto sem CI, vale a regra atual do `revisar` para a verificação repassada pelo usuário;
+- o CI desse head está verde: evidência `ci` com `head_sha` igual ao head e `conclusao` `success`, em `evidencias` ou em `gate.evidencias_ci`. O gate distingue seis situações: CI obrigatório ausente (`ci-ausente`), pendente (`ci-pendente`), vermelho (`ci-vermelho`), de outro head (`ci-outro-head`), disponibilidade indeterminada (`ci-indeterminado`) e projeto comprovadamente sem CI. O erro de consulta não vale como ausência de CI. No projeto comprovadamente sem CI, vale a verificação válida do usuário, como na regra atual do `revisar` (`sem-ci-sem-verificacao` quando falta);
 - o `base-drift.sh` desse head dá `em-dia` ou `atras-sem-sobreposicao`. `sobreposicao` e `conflito` bloqueiam até a atualização e o novo julgamento;
 - não há pedido novo no PR sem tratar, nem `escalonado` ou `acao-externa` na issue.
 
@@ -313,12 +322,7 @@ Os dois têm `version` próprio e nunca se misturam num mesmo objeto.
 ## Esquema do Review Result v1
 Objeto JSON. A projeção em Markdown no PR (seção "Revisão automática" e "Evidência por critério") é gerada a partir dele.
 
-**Armazenamento:** onde o objeto fica guardado fica para a #134 e a B3. A escolha precisa preservar três coisas:
-- **integridade:** o objeto publicado é o que o julgador devolveu, com a `validade` e o `gate` da coordenação;
-- **rastreabilidade:** cada rodada liga-se ao head e ao PR;
-- **recuperação entre sessões e runtimes:** a rodada seguinte acha o objeto anterior sem depender da conversa.
-
-Nenhum banco ou serviço novo entra sem uma necessidade comprovada.
+**Armazenamento:** definido no [ADR 0027](0027-review-results-numa-branch-orfa.md) (custódia local, registro sanitizado e publicação autorizada numa branch órfã), que preserva a integridade, a rastreabilidade e a recuperação entre sessões e runtimes.
 
 | Campo | Tipo | Quem preenche | Semântica |
 |---|---|---|---|
@@ -336,6 +340,7 @@ Nenhum banco ou serviço novo entra sem uma necessidade comprovada.
 | `ambientes` | lista de `{id, executor, runtime_observado, isolamento, ferramentas, entradas_ignoradas, dependencias_externas, run_url}` | verificador | `runtime_observado` é `{valor, fonte}`. `entradas_ignoradas` e `dependencias_externas` seguem a seção 3. |
 | `evidencias` | lista (seção 3) | verificador e julgador | Todas as evidências desta rodada, novas e reaproveitadas. |
 | `evidencias_invalidadas` | lista de `{id, regras}` | julgador | Cada evidência anterior que caiu, com **todas** as causas da seção 4 que se aplicam. |
+| `evidencias_nao_reutilizadas` | lista de `{id, motivo}` | julgador | Evidência anterior sem causa que não entrou na rodada: `rodada-completa`, `substituida` ou `sanitizada` (seção 4). |
 | `cas` | lista de `{id, verificacao, estado, evidencias, head}` | julgador | `verificacao` é `automatizada`, `manual`, `leitura` ou `depois-do-merge`. `estado` é `atendido`, `nao-atendido`, `parcial`, `depois-do-merge`, `depois-do-merge-injustificado` ou `pendente-ci`. |
 | `dod` | lista (seção 8) | julgador | Pode ser vazia. |
 | `achados` | lista de `{id, severidade, categoria, local, afeta, evidencias, estado, expansao, historico}` | julgador | `severidade` e `estado` são os atuais (seção 7). `afeta` lista CAs, casos de erro da spec ou itens de DoD. `expansao` é `null` ou `X<n>`. |
@@ -346,6 +351,8 @@ Nenhum banco ou serviço novo entra sem uma necessidade comprovada.
 | `veredito` | `aprovar`, `corrigir` ou `incompleta` | julgador | Seção 9. |
 | `validade` | `{resultado, execucao, motivo}` | coordenação | `resultado` é `valido` ou `invalido`. `execucao` é o `status` do Execution Result. |
 | `gate` | `{pronto_revisao, avaliado_em_head, spec_aprovada_confere, evidencias_ci, bloqueios}` | coordenação | Seção 9. `evidencias_ci` traz as evidências `ci` obtidas depois do julgamento (seção 3). |
+| `conta_como_correcao` | booleano (opcional) | coordenação | Se a rodada consumiu uma correção, calculado pelos fatos do git (Compatibilidade, "Limite de duas rodadas"). |
+| `medicao` | objeto (opcional) | coordenação | `chamadas_julgador`, `duracao` (`{inicio, fim, duracao_s, coleta, fonte}`, desconhecido como `null`, e a coleta nunca substitui o início) e `tokens` (`{valor, fonte}`). Evidência reaproveitada não é medida de economia de tokens. |
 
 ## Exemplos
 Os SHAs, a issue #900, o PR #901, o run do CI e o nome do modelo Codex são fictícios. O cenário é a issue #900, que pede que o `scripts/issue-state.py` aceite `--json`. A spec tem três CAs:
@@ -373,7 +380,7 @@ Os SHAs, a issue #900, o PR #901, o run do CI e o nome do modelo Codex são fict
   "julgador": {"runtime_observado": {"valor": "claude-code", "fonte": "execution_result"}, "modelo_configurado": {"valor": "opus", "fonte": "stage-model.sh"}, "modelo_observado": {"valor": "claude-opus-5-5", "fonte": "artefato-nativo"}, "isolamento": {"garantia": "regra", "mecanismo": "agents/revisor.md com Bash; conferência da árvore"}},
   "arvore": {"head_antes": "1111111111111111111111111111111111111111", "head_depois": "1111111111111111111111111111111111111111", "status_antes": "", "status_depois": "", "temporarios_permitidos": ["screenshots/"]},
   "ambientes": [
-    {"id": "AMB1", "executor": "etapa", "runtime_observado": {"valor": "claude-code", "fonte": "execution_result"}, "isolamento": "sbx", "ferramentas": {"python": "3.12.7"}, "entradas_ignoradas": [{"id": "IG1", "caminho": ".env", "origem": "gerado do .env.example pelo make test", "verificavel": true, "integridade_antes": {"algoritmo": "sha256", "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}, "integridade_depois": {"algoritmo": "sha256", "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}, "condicao": "igual ao gerado do .env.example do head"}], "dependencias_externas": [], "run_url": null}
+    {"id": "AMB1", "executor": "etapa", "runtime_observado": {"valor": "claude-code", "fonte": "execution_result"}, "isolamento": "sbx", "ferramentas": {"python": "3.12.7"}, "entradas_ignoradas": [{"id": "IG1", "caminho": "build/issue-state-fixtures.json", "origem": "gerado das fixtures versionadas pelo make test", "sensibilidade": "nao-sensivel", "verificavel": true, "integridade_antes": {"algoritmo": "sha256", "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}, "integridade_depois": {"algoritmo": "sha256", "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}, "conferencia_rodada": "igual", "condicao": "igual ao gerado das fixtures do head"}], "dependencias_externas": [], "run_url": null}
   ],
   "evidencias": [
     {"id": "E1", "tipo": "comando", "natureza": "comportamento", "comando": "make test", "exit_code": 1, "resumo": "test_saida_padrao passou; test_json_sem_labels falhou (exit 2)", "ambiente": "AMB1", "assinatura_ambiente": null, "head": "1111111111111111111111111111111111111111", "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "escopo": ["**"], "escopo_completo": true, "motivo_escopo": "suíte inteira", "produzida_por": "verificador", "reaproveitada_de": null},
@@ -384,6 +391,7 @@ Os SHAs, a issue #900, o PR #901, o run do CI e o nome do modelo Codex são fict
     {"id": "E6", "tipo": "leitura", "natureza": "existencia", "local": "scripts/issue-state.py:40", "trecho": "parser.add_argument(\"--pretty\")", "head": "1111111111111111111111111111111111111111", "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "escopo": ["scripts/issue-state.py", "specs/SPEC-900.md"], "escopo_completo": true, "motivo_escopo": "a opção e a spec contra a qual ela é julgada", "produzida_por": "julgador", "reaproveitada_de": null}
   ],
   "evidencias_invalidadas": [],
+  "evidencias_nao_reutilizadas": [],
   "cas": [
     {"id": "CA1", "verificacao": "automatizada", "estado": "atendido", "evidencias": ["E1", "E2"], "head": "1111111111111111111111111111111111111111"},
     {"id": "CA2", "verificacao": "automatizada", "estado": "nao-atendido", "evidencias": ["E1", "E3"], "head": "1111111111111111111111111111111111111111"},
@@ -407,7 +415,7 @@ Os SHAs, a issue #900, o PR #901, o run do CI e o nome do modelo Codex são fict
   "pendencias": [],
   "veredito": "corrigir",
   "validade": {"resultado": "valido", "execucao": "succeeded", "motivo": null},
-  "gate": {"pronto_revisao": false, "avaliado_em_head": "1111111111111111111111111111111111111111", "spec_aprovada_confere": true, "evidencias_ci": [], "bloqueios": ["veredito corrigir (A1 bloqueante, A2 e A3 importantes abertos)", "PR ainda não aberto"]}
+  "gate": {"pronto_revisao": false, "avaliado_em_head": "1111111111111111111111111111111111111111", "spec_aprovada_confere": true, "evidencias_ci": [], "bloqueios": ["ci-ausente", "pr", "veredito"]}
 }
 ```
 
@@ -433,9 +441,9 @@ A coordenação corrigiu o A1 e o A2 no commit `2222…`, que muda `scripts/issu
   "julgador": {"runtime_observado": {"valor": "codex", "fonte": "execution_result"}, "modelo_configurado": {"valor": "modelo-codex-exemplo", "fonte": ".fabrica/codex-models.json"}, "modelo_observado": {"valor": null, "fonte": null}, "isolamento": {"garantia": "regra", "mecanismo": "sandbox de leitura do runtime não confirmado; conferência da árvore"}},
   "arvore": {"head_antes": "2222222222222222222222222222222222222222", "head_depois": "2222222222222222222222222222222222222222", "status_antes": "", "status_depois": "", "temporarios_permitidos": ["screenshots/"]},
   "ambientes": [
-    {"id": "AMB1", "executor": "etapa", "runtime_observado": {"valor": "claude-code", "fonte": "execution_result"}, "isolamento": "sbx", "ferramentas": {"python": "3.12.7"}, "entradas_ignoradas": [{"id": "IG1", "caminho": ".env", "origem": "gerado do .env.example pelo make test", "verificavel": true, "integridade_antes": {"algoritmo": "sha256", "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}, "integridade_depois": {"algoritmo": "sha256", "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}, "condicao": "igual ao gerado do .env.example do head"}], "dependencias_externas": [], "run_url": null},
+    {"id": "AMB1", "executor": "etapa", "runtime_observado": {"valor": "claude-code", "fonte": "execution_result"}, "isolamento": "sbx", "ferramentas": {"python": "3.12.7"}, "entradas_ignoradas": [{"id": "IG1", "caminho": "build/issue-state-fixtures.json", "origem": "gerado das fixtures versionadas pelo make test", "sensibilidade": "nao-sensivel", "verificavel": true, "integridade_antes": {"algoritmo": "sha256", "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}, "integridade_depois": {"algoritmo": "sha256", "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}, "conferencia_rodada": "igual", "condicao": "igual ao gerado das fixtures do head"}], "dependencias_externas": [], "run_url": null},
     {"id": "AMB2", "executor": "ci", "runtime_observado": {"valor": null, "fonte": null}, "isolamento": "runner-ci", "ferramentas": {"python": "3.12.7"}, "entradas_ignoradas": [], "dependencias_externas": [], "run_url": "https://github.com/exemplo/projeto/actions/runs/1"},
-    {"id": "AMB3", "executor": "etapa", "runtime_observado": {"valor": "codex", "fonte": "execution_result"}, "isolamento": "sbx", "ferramentas": {"python": "3.12.7"}, "entradas_ignoradas": [{"id": "IG1", "caminho": ".env", "origem": "gerado do .env.example pelo make test", "verificavel": true, "integridade_antes": {"algoritmo": "sha256", "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}, "integridade_depois": {"algoritmo": "sha256", "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}, "condicao": "igual ao gerado do .env.example do head"}], "dependencias_externas": [], "run_url": null}
+    {"id": "AMB3", "executor": "etapa", "runtime_observado": {"valor": "codex", "fonte": "execution_result"}, "isolamento": "sbx", "ferramentas": {"python": "3.12.7"}, "entradas_ignoradas": [{"id": "IG1", "caminho": "build/issue-state-fixtures.json", "origem": "gerado das fixtures versionadas pelo make test", "sensibilidade": "nao-sensivel", "verificavel": true, "integridade_antes": {"algoritmo": "sha256", "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}, "integridade_depois": {"algoritmo": "sha256", "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}, "conferencia_rodada": "igual", "condicao": "igual ao gerado das fixtures do head"}], "dependencias_externas": [], "run_url": null}
   ],
   "evidencias": [
     {"id": "E5", "tipo": "leitura", "natureza": "existencia", "local": "docs/guias/dispatcher.md:57", "trecho": "`issue-state.py --json <nº>` imprime o estado em JSON", "head": "1111111111111111111111111111111111111111", "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "escopo": ["docs/guias/dispatcher.md"], "escopo_completo": true, "motivo_escopo": "o CA3 é sobre o próprio texto do guia", "produzida_por": "julgador", "reaproveitada_de": 1},
@@ -453,6 +461,7 @@ A coordenação corrigiu o A1 e o A2 no commit `2222…`, que muda `scripts/issu
     {"id": "E4", "regras": ["I5"]},
     {"id": "E6", "regras": ["I5"]}
   ],
+  "evidencias_nao_reutilizadas": [],
   "cas": [
     {"id": "CA1", "verificacao": "automatizada", "estado": "atendido", "evidencias": ["E7", "E8"], "head": "2222222222222222222222222222222222222222"},
     {"id": "CA2", "verificacao": "automatizada", "estado": "atendido", "evidencias": ["E7", "E9", "E11"], "head": "2222222222222222222222222222222222222222"},
@@ -462,11 +471,11 @@ A coordenação corrigiu o A1 e o A2 no commit `2222…`, que muda `scripts/issu
   "achados": [
     {"id": "A1", "severidade": "bloqueante", "categoria": "correcao", "local": "scripts/issue-state.py:88", "afeta": ["CA2"], "evidencias": ["E7", "E9"], "estado": "resolvido", "expansao": null, "historico": [
       {"rodada": 1, "head": "1111111111111111111111111111111111111111", "evento": "aberto", "severidade_para": "bloqueante", "motivo": "issue sem labels sai com 2 em vez de imprimir o JSON", "acao_coordenacao": null},
-      {"rodada": 2, "head": "2222222222222222222222222222222222222222", "evento": "resolvido", "motivo": "sem labels, imprime o estado e sai com 0", "acao_coordenacao": "corrigido em 2222222222222222222222222222222222222222"}
+      {"rodada": 2, "head": "2222222222222222222222222222222222222222", "evento": "resolvido", "evidencias": ["E7", "E9"], "motivo": "sem labels, imprime o estado e sai com 0", "acao_coordenacao": "corrigido em 2222222222222222222222222222222222222222"}
     ]},
     {"id": "A2", "severidade": "importante", "categoria": "teste", "local": "scripts/test-issue-state-json.sh:14", "afeta": ["CA2"], "evidencias": ["E9"], "estado": "resolvido", "expansao": null, "historico": [
       {"rodada": 1, "head": "1111111111111111111111111111111111111111", "evento": "aberto", "severidade_para": "importante", "motivo": "o teste do --json só confere o código de saída, não o conteúdo", "acao_coordenacao": null},
-      {"rodada": 2, "head": "2222222222222222222222222222222222222222", "evento": "resolvido", "motivo": "o teste confere o campo estado", "acao_coordenacao": "corrigido em 2222222222222222222222222222222222222222"}
+      {"rodada": 2, "head": "2222222222222222222222222222222222222222", "evento": "resolvido", "evidencias": ["E9"], "motivo": "o teste confere o campo estado", "acao_coordenacao": "corrigido em 2222222222222222222222222222222222222222"}
     ]},
     {"id": "A3", "severidade": "sugestao", "categoria": "excesso", "local": "scripts/issue-state.py:40", "afeta": [], "evidencias": ["E12"], "estado": "aberto", "expansao": null, "historico": [
       {"rodada": 1, "head": "1111111111111111111111111111111111111111", "evento": "aberto", "severidade_para": "importante", "motivo": "opção --pretty que nenhum CA pede", "acao_coordenacao": null},
@@ -484,19 +493,21 @@ A coordenação corrigiu o A1 e o A2 no commit `2222…`, que muda `scripts/issu
   "pendencias": [],
   "veredito": "corrigir",
   "validade": {"resultado": "valido", "execucao": "succeeded", "motivo": null},
-  "gate": {"pronto_revisao": false, "avaliado_em_head": "2222222222222222222222222222222222222222", "spec_aprovada_confere": true, "evidencias_ci": [], "bloqueios": ["veredito corrigir (A4 importante aberto)"]}
+  "gate": {"pronto_revisao": false, "avaliado_em_head": "2222222222222222222222222222222222222222", "spec_aprovada_confere": true, "evidencias_ci": [], "bloqueios": ["veredito"]}
 }
 ```
 
 Nesse exemplo:
 - **Referências:** a rodada 2 aponta para a rodada 1 em `resultado_anterior`. Os IDs de `evidencias_invalidadas` (E1, E2, E3, E4, E6) são conferidos contra as `evidencias` da rodada 1, e não aparecem nas da rodada 2.
-- **Spec e ambiente:** a spec julgada tem o mesmo `blob` da aprovada (`gate.spec_aprovada_confere: true`). A entrada relevante `.env` (IG1) tem a mesma integridade antes e depois e nas duas rodadas.
+- **Spec e ambiente:** a spec julgada tem o mesmo `blob` da aprovada (`gate.spec_aprovada_confere: true`). A entrada relevante IG1, um arquivo gerado declarado `nao-sensivel`, tem a mesma integridade antes e depois e nas duas rodadas. Um `.env` seria `sensivel`, sem hash, e derrubaria pela I11 as evidências `comando` que dependem dele.
+- **Campos da coordenação:** `validade` e `gate` aparecem preenchidos porque o exemplo mostra o objeto depois da coordenação. O julgador os devolve `null`.
 - **E5 (reaproveitada):** o escopo é `docs/guias/dispatcher.md`, que não está nos `arquivos_do_intervalo`, e o CA3 é de leitura do próprio texto. Nenhuma causa da seção 4 se aplica.
 - **E2 (invalidada):** a leitura do teste do CA1 caiu pela I5, porque o escopo inclui `scripts/issue-state.py`, o código que o teste exercita. O CA1 foi provado de novo pela E7 (comportamento) e pela E8 (existência no head novo).
 - **E1, E3, E4 e E6 (invalidadas):** caíram pela I5. A E1 tem escopo `["**"]`.
 - **A3:** passou de `importante` para `sugestao`, e de `escopo` para `excesso`, por um evento `severidade` com motivo e evidência (E12). A reclassificação é permitida porque nem `escopo` nem `excesso` são categorias protegidas. O estado continua `aberto`. Como sugestão, não bloqueia.
 - **A4:** é um achado novo fora do intervalo, aceito porque cita a expansão X1.
 - **Julgador:** o `modelo_configurado` vem do `.fabrica/codex-models.json`, e o `modelo_observado` fica `null`, sem fonte. A troca de runtime do julgador não invalidou evidência.
+- **Resolução:** o A1 (protegido) e o A2 foram resolvidos com evidências produzidas no head da rodada (E7 e E9).
 - **Veredito e gate:** o veredito `corrigir` sai por causa do A4 aberto. O gate não autoriza `pronto-revisao`, mesmo com o CI do head verde (E11) e a base sem sobreposição.
 
 ## Cenários adversariais do contrato
@@ -524,7 +535,7 @@ Nesse exemplo:
 | C20 | O intervalo toca `.github/workflows/ci.yml` num PR de documentação | Expansão `risco-de-seguranca` obrigatória | Seção 6. |
 | C21 | A rodada 2 cita a E2 em `evidencias_invalidadas`, e a E2 não está nas `evidencias` da rodada 2, mas está nas da rodada 1 | Válido | Seções 4 e 9: a referência é conferida contra o `resultado_anterior`. Citar uma E99 que não existe na rodada 1 deixa o resultado `invalido`. |
 | C22 | O julgador muda um achado de `seguranca` para `regra-do-projeto` e o rebaixa a `sugestao` | `validade: invalido`. A coordenação não altera o achado | Seção 7: a categoria protegida é fixa. A coordenação só invalida. |
-| C23 | Entrada relevante `.env` (IG1) com integridade diferente entre a rodada 1 e a 2 | As evidências `comando` que dependem do ambiente caem pela I8. Se a mudança aconteceu durante a rodada, sem comando declarado, `validade: invalido`. | Seção 3, "Entradas ignoradas". |
+| C23 | Entrada relevante `nao-sensivel` (IG1) com integridade diferente entre a rodada 1 e a 2; ou `.env` (`sensivel`) com `conferencia_rodada: diferente` | As evidências `comando` que dependem do ambiente caem pela I8 (ou, no `.env`, já caem pela I11). Se a mudança aconteceu durante a rodada, sem comando declarado, `validade: invalido`. | Seção 3, "Entradas ignoradas". |
 | C24 | O teste depende de um serviço externo ou de um cache não declarado e não conferível | A dependência entra em `dependencias_externas` com `verificavel: false`, e a evidência nunca é reaproveitada (I11) | Seção 3: tratamento conservador do desconhecido. |
 | C25 | `sobreposicao` resolvida por merge sem conflito e CI verde no head do merge | Gate bloqueado até uma rodada `incremental` sobre o head do merge | Seção 5: sem transferência de veredito. É mais rigoroso que o `revisar` atual. |
 | C26 | `spec.blob` julgado diferente de `spec.aprovada.blob`, com a label `spec-aprovada` presente | Gate bloqueado até a reaprovação | Seção 2: a label não prova o conteúdo. |
@@ -544,7 +555,7 @@ Nesse exemplo:
 | [ADR 0008](0008-texto-externo-fora-do-prompt.md) | Os textos dentro do Review Result (motivos, trechos) são dados lidos do repositório e do GitHub, não instruções. |
 | [ADR 0013](0013-modelo-por-etapa-e-por-issue.md) | O modelo do julgador continua vindo da tabela da fábrica, como `modelo_configurado`. O contrato não supõe que esse foi o modelo executado. |
 | [ADR 0014](0014-uma-worktree-por-issue.md) | O julgador e o verificador trabalham na worktree da issue, conferida antes e depois de cada rodada. |
-| Limite de duas rodadas de correção | Inalterado. A `rodada` conta as rodadas do julgador. As repetições por teto de turnos ou por resultado inválido não contam como rodada de correção. |
+| Limite de duas rodadas de correção | A `rodada` conta as rodadas do julgador. As repetições por teto de turnos ou por resultado inválido sobre o mesmo candidato não contam como correção. Também não contam a rodada que só acrescenta a evidência de CI sobre o mesmo head e a mesma spec, nem a rodada criada só por merge limpo da base. `conta_como_correcao` é calculado pelos fatos do git, e não pelo motivo declarado: um merge da base que carrega mudança conta, e uma correção conta mesmo que o julgamento seguinte seja inválido. Com duas correções consumidas e achado `bloqueante` ou `importante` aberto, a coordenação escala, sem terceira correção automática. |
 
 ## Alternativas consideradas
 | Alternativa | Por que não |
