@@ -5,7 +5,7 @@ import json
 import re
 import stat
 from dataclasses import asdict, dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -512,10 +512,8 @@ def adapt_comments(issue, rows, location, exceptions):
         matches = list(marker_lines(body))
         if stage == "revisar" and location == "issue_comments" and not header[1].startswith("acao"):
             continue
-        if stage in {"triagem", "spec"} and location == "issue_comments":
-            if stage == "spec":
-                issue.shortcut = False if issue.shortcut else issue.shortcut
-            elif re.search(r"^\*\*Atalho:\*\*\s+sim\b", body, re.M | re.I):
+        if stage == "triagem" and location == "issue_comments":
+            if re.search(r"^\*\*Atalho:\*\*\s+sim\b", body, re.M | re.I):
                 issue.shortcut = True
 
         external_id = integer(comment.get("id"), 1)
@@ -547,6 +545,8 @@ def adapt_comments(issue, rows, location, exceptions):
                 suffix = "paired" if len(old) == len(new) == 1 else opaque(key)[:16]
                 obs = marker_observation(f"{ref}:{name}:{suffix}", ref, name, form, fields,
                                          (ref, "start") in exceptions)
+                if external_id is None:
+                    obs.reasons.append("limited_comment_identity")
                 issue.observations.append(obs)
 
 
@@ -630,7 +630,9 @@ def adapt_usage(issue, record, payload, link):
     obs.attempt_evidence = True
     obs.runtime["observed"] = provenance("codex", "receipt")
     obs.profile.update(profile=source["profile"], cli_version=source["cli_version"])
-    obs.receipt = source["artifacts"]["observation.json"]["sha256"]
+    obs.receipt = opaque(source["artifacts"])
+    if obs.execution_id:
+        obs.aliases.add(f"execution:{obs.execution_id}")
     obs.reasons.extend(payload["reasons"])
     obs.measurement = payload["measurement"]
     for native, name in CODEX_COUNTERS.items():
@@ -737,6 +739,9 @@ def adapt_review(issue, record, payload, link):
     obs.identity = f"review:{series}:{round_}:{attempt}" if attempt else f"review:{series}:{round_}:ref:{alias}"
     if obs.execution_id:
         obs.aliases.add(f"execution:{obs.execution_id}")
+    run_id = identifier(link.get("run_id"), RUN_ID)
+    if run_id and obs.runtime["observed"]["value"] == "codex":
+        obs.aliases.add(f"run:codex:{run_id}")
     obs.round, obs.attempt, obs.attempt_evidence = round_, attempt, True
     obs.review_status = selection(link.get("review_status"), REVIEWS)
     obs.technical_status = selection(link.get("technical_status"), STATUSES)
@@ -814,8 +819,8 @@ def adapt_snapshot(issue, record, payload, link):
         if sample is not None:
             obs.identity = "snapshot:" + opaque(key["source_profile"], key["session_id"],
                                                 key["generation"], sample)
-    if obs.ref.endswith(":unidentified"):
-        obs.identity = f"snapshot:{opaque(obs.snapshot, payload.get('tokens'))}"
+    if obs.ref.endswith(":unidentified") and obs.identity == f"snapshot:{obs.ref}":
+        obs.identity = f"snapshot-unidentified:{opaque(obs.snapshot, payload.get('tokens'))}"
     usage = object_of(payload.get("tokens"))
     for native, name in SNAPSHOT_COUNTERS.items():
         measure_counter(obs, usage, native, name, f"cumulative:{key['source_profile']}", "partial")
@@ -870,11 +875,23 @@ TIMELINE_FIELDS = ("abertura_ao_merge", "antes_do_fluxo", "esperando_voce", "com
 def input_issues(doc):
     """Entrega ocorrências normalizadas. Nenhum leitor resolve referências da entrada."""
     for row in doc["issues"]:
+        unidentified = {}
         collection = object_of(row.get("collection"))
         timeline = row.get("timeline_metrics")
         if isinstance(timeline, dict):
+            intervals = timeline.get("agent_intervals")
+            checked = []
+            if isinstance(intervals, list):
+                for value in intervals:
+                    begin, end = (timestamp(object_of(value).get(key)) for key in ("start", "end"))
+                    if begin is None or end is None or begin >= end:
+                        checked = None
+                        break
+                    checked.append({"start": iso(begin), "end": iso(end)})
             timeline = {**{key: integer(timeline.get(key)) for key in TIMELINE_FIELDS},
-                        "reaberta": timeline.get("reaberta") is True}
+                        "reaberta": timeline.get("reaberta") is True,
+                        "agent_intervals": sorted(checked, key=lambda x: (x["start"], x["end"]))
+                        if isinstance(intervals, list) and checked is not None else None}
         else:
             timeline = None
         issue = Issue(
@@ -908,6 +925,16 @@ def input_issues(doc):
             except InputError as error:
                 issue.diagnostics.append({"code": str(error), "source": kind})
             else:
+                if obs.identity.startswith("snapshot-unidentified:"):
+                    count = unidentified.get(obs.identity, 0) + 1
+                    unidentified[obs.identity] = count
+                    obs.identity = f"{obs.identity}:{count}"
+                waiting = object_of(object_of(record.get("link")).get("waiting"))
+                if waiting and obs.stage and obs.scope != "session":
+                    start, end = map(timestamp, (waiting.get("start"), waiting.get("end")))
+                    value = elapsed_ms(start, end)
+                    obs.time.update(wait_start=iso(start), wait_end=iso(end))
+                    metric("wait_duration", value, "ms", "observed_wait", obs)
                 for reason in obs.reasons:
                     issue.diagnostics.append({"code": reason, "source": kind, "ref": obs.ref})
                 issue.observations.append(obs)

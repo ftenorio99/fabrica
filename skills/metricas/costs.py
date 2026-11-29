@@ -15,7 +15,11 @@ revisar no PR tem a linha de custo da própria etapa, e nenhuma linha diz
 import json
 import re
 import sys
+from collections import Counter, defaultdict
 from datetime import datetime
+from decimal import Decimal, localcontext
+
+import diagnostic_input as data
 
 COST_LINE = re.compile(r"^<!-- fabrica:custo (?P<fields>[^>]*?) -->\s*$", re.MULTILINE)
 COUNTERS = ("entrada", "saida", "cache_escrita", "cache_leitura")
@@ -85,5 +89,691 @@ def main():
     }))
 
 
-if __name__ == "__main__":
-    main()
+DEFAULT_TOKEN = ("legacy_token_sum", "tokens", "legacy_claude_marker", "stage_window")
+DEFAULT_DURATION = ("execution_duration", "ms", "wall_clock", "stage_window")
+STAGE_SCOPES = {"stage_window", "process", "primary_thread_snapshot", "review_judge",
+                "review_coordination"}
+
+
+def stable(value):
+    return json.dumps(value, ensure_ascii=True, sort_keys=True, default=str, separators=(",", ":"))
+
+
+def uniq(values):
+    return [value for _, value in sorted({stable(value): value for value in values}.items())]
+
+
+def nonnull(values):
+    return uniq(value for value in values if value is not None)
+
+
+def one(values):
+    unique = nonnull(values)
+    return unique[0] if len(unique) == 1 else None
+
+
+def stage_order(stage):
+    return (data.STAGES.index(stage), "") if stage in data.STAGES else (len(data.STAGES), stage or "")
+
+
+def combine_issue_inputs(rows):
+    grouped = defaultdict(list)
+    for row in rows:
+        grouped[row.key].append(row)
+    for key in sorted(grouped):
+        peers = grouped[key]
+        first = peers[0]
+        for name in ("project", "pr", "closed_at", "workflow", "basis", "milestone", "timeline", "active_stage"):
+            values = nonnull(getattr(row, name) for row in peers)
+            if len(values) > 1:
+                first.diagnostics.append({"code": "conflicting_issue_metadata", "source": "inventory",
+                                          "field": name})
+                first.inventory_complete = False
+                if name == "project":
+                    first.project = values[0]
+                elif name in ("workflow", "basis"):
+                    setattr(first, name, "unknown" if name == "workflow" else "workflow_history")
+                else:
+                    setattr(first, name, None)
+            elif values:
+                setattr(first, name, values[0])
+        first.inventory_complete &= all(row.inventory_complete for row in peers)
+        first.shortcut = any(row.shortcut for row in peers)
+        first.expected = uniq(value for row in peers for value in row.expected)
+        first.collection = {
+            name: min((row.collection[name] for row in peers),
+                      key=lambda value: ("unavailable", "partial", "complete").index(value))
+            for name in data.SOURCES
+        }
+        first.observations = [value for row in peers for value in row.observations]
+        first.diagnostics = [value for row in peers for value in row.diagnostics]
+        yield first
+
+
+def find_run_conflicts(issues):
+    locations = defaultdict(set)
+    for issue in issues:
+        for obs in issue.observations:
+            if obs.identity.startswith("run:"):
+                locations[(issue.key[0], obs.identity)].add((issue.number, obs.stage))
+    return {key for key, homes in locations.items() if len(homes) > 1}
+
+
+def group_observations(issue, run_conflicts):
+    """Resolve aliases somente quando há um único vínculo atestado."""
+    candidates = defaultdict(set)
+    for obs in issue.observations:
+        if obs.identity.startswith(("run:", "review:", "execution:")):
+            for alias in obs.aliases:
+                candidates[alias].add(obs.identity)
+    # Um alias de execução pode ser a ponte entre um run e a projeção do julgador.
+    destinations = {}
+    for alias, identities in candidates.items():
+        primary = {item for item in identities if item.startswith("run:")}
+        if len(primary) == 1 and len(identities - primary) <= 1:
+            target = next(iter(primary))
+            destinations.update({item: target for item in identities})
+            destinations[alias] = target
+        elif len(identities) == 1:
+            destinations[alias] = next(iter(identities))
+        else:
+            issue.diagnostics.append({"code": "conflicting_alias", "source": "inventory",
+                                      "ref": data.opaque(alias)[:24]})
+    grouped = defaultdict(list)
+    for obs in issue.observations:
+        identity = obs.identity if obs.scope == "session" else destinations.get(obs.identity, obs.identity)
+        grouped[identity].append(obs)
+
+    for identity, observations in sorted(grouped.items()):
+        conflict = one(obs.stage for obs in observations) is None and len(
+            nonnull(obs.stage for obs in observations)) > 1
+        conflict |= ((issue.key[0], identity) in run_conflicts
+                     or len(nonnull(obs.receipt for obs in observations)) > 1)
+        if conflict:
+            stages = sorted({obs.stage for obs in observations if obs.stage}, key=stage_order)
+            for stage in stages:
+                owners = [obs for obs in observations if obs.stage == stage]
+                yield merge_occurrence(issue, identity, owners, "identity_conflict")
+        else:
+            yield merge_occurrence(issue, identity, observations)
+
+
+def merge_identity(owners, attr, field):
+    values = [getattr(obs, attr).get(field, {}) for obs in owners]
+    names = nonnull(value.get("value") for value in values)
+    if attr == "model" and field == "observed" and any("mixed_models" in obs.reasons for obs in owners):
+        return data.provenance(), bool(names)
+    if len(names) != 1:
+        return data.provenance(), len(names) > 1
+    return {"value": names[0], "source": one(value.get("source") for value in values if value.get("value"))
+            or "corroborated"}, False
+
+
+def combine_measurements(owners, conflict):
+    by_key = defaultdict(list)
+    for obs in owners:
+        for value in obs.measures:
+            by_key[value.key].append(value)
+    measures = []
+    for key, facts in sorted(by_key.items()):
+        known = nonnull(fact.value for fact in facts)
+        value = known[0] if len(known) == 1 and not conflict else None
+        row = facts[0].output()
+        row["value"] = number_output(value)
+        row["sources"] = sorted({fact.source for fact in facts})
+        row["source"] = row["sources"][0] if len(row["sources"]) == 1 else "corroborated"
+        row["native_name"] = one(fact.native_name for fact in facts)
+        row["coverage"] = (
+            "complete" if any(fact.coverage == "complete" for fact in facts) else "partial"
+        ) if value is not None else "unavailable"
+        row["state"] = ("conflict" if conflict or len(known) > 1
+                        else "reported" if value is not None else
+                        one(fact.state for fact in facts) or "unattributed")
+        if row["state"] == "ambiguous_default" and any(fact.source in {"custo", "medicao-v1"} for fact in facts):
+            row["native_value"] = 0
+        measures.append(row)
+    return measures
+
+
+def add_legacy_sum(measures):
+    fields = [value for value in measures if value["semantics"] == "legacy_claude_marker"
+              and value["name"] in data.MARKER_COUNTERS.values()]
+    if not fields:
+        return
+    known = [value for value in fields if value["value"] is not None]
+    number = sum(value["value"] for value in known) if known else None
+    outside = number is not None and number > data.MAX_INTEGER
+    measures.append({
+        "name": "legacy_token_sum", "value": None if outside else number, "unit": "tokens",
+        "semantics": "legacy_claude_marker", "scope": "stage_window", "source": "derived_legacy",
+        "sources": sorted({value["source"] for value in known}), "native_name": None,
+        "coverage": "complete" if len(known) == 4 and all(value["coverage"] == "complete" for value in known)
+        else "partial" if known else "unavailable",
+        "state": "aggregate_out_of_range" if outside else "reported" if known else "missing",
+    })
+
+
+def merge_occurrence(issue, identity, owners, conflict=None):
+    runtime, model = {}, {}
+    reasons = {reason for obs in owners for reason in obs.reasons}
+    if conflict:
+        reasons.add(conflict)
+    for attr, target in (("runtime", runtime), ("model", model)):
+        for key in ("configured", "observed"):
+            target[key], divergent = merge_identity(owners, attr, key)
+            if divergent:
+                reasons.add(f"conflicting_{attr}_{key}")
+                if key == "observed":
+                    conflict = "identity_conflict"
+    scope = one(obs.scope for obs in owners)
+    provenance = sorted({obs.ref for obs in owners})
+    measurements = combine_measurements(owners, conflict)
+    add_legacy_sum(measurements)
+    if any(value["state"] == "conflict" for value in measurements):
+        reasons.add("conflicting_measurement")
+    if any(value["state"] == "aggregate_out_of_range" for value in measurements):
+        reasons.add("aggregate_out_of_range")
+    evidence = {**{key: one(obs.profile.get(key) for obs in owners)
+                  for key in {key for obs in owners for key in obs.profile}},
+                **{key: one(obs.workload.get(key) for obs in owners)
+                   for key in {key for obs in owners for key in obs.workload}}}
+    return {
+        "occurrence_id": identity, "stage": one(obs.stage for obs in owners), "scope": scope,
+        "execution_id": one(obs.execution_id for obs in owners), "run_id": one(obs.run_id for obs in owners),
+        "round": one(obs.round for obs in owners), "attempt": one(obs.attempt for obs in owners),
+        "attempt_evidence": any(obs.attempt_evidence for obs in owners) and not conflict,
+        "runtime": runtime, "model": model, "profile": evidence,
+        "technical_status": one(obs.technical_status for obs in owners),
+        "review_status": one(obs.review_status for obs in owners),
+        "time": {name: one(obs.time.get(name) for obs in owners)
+                 for name in ("start", "end", "collected_at", "wait_start", "wait_end")},
+        "measurements": measurements, "sources": provenance, "reasons": sorted(reasons),
+        "declared_measurement": one(obs.measurement for obs in owners),
+        "snapshot": one(obs.snapshot for obs in owners if obs.snapshot),
+        "review": uniq(obs.review for obs in owners if obs.review),
+        "_partition": one(obs.partition for obs in owners),
+        "_issue": issue.key,
+    }
+
+
+def placeholder(issue, identity, stage, expected=None):
+    obs = data.Observation(identity, "inventory", "inventory", stage, "stage_window",
+                           reasons=["missing_record"])
+    if expected:
+        for attr in ("runtime", "model"):
+            evidence = data.object_of(expected.get(attr))
+            setattr(obs, attr, {
+                field: data.provenance(data.identifier(data.object_of(evidence.get(field)).get("value")),
+                                       "inventory") if field == "configured" else data.provenance()
+                for field in ("configured", "observed")
+            })
+    return merge_occurrence(issue, identity, [obs])
+
+
+def build_inventory(issue, conflicts):
+    occurrences = list(group_observations(issue, conflicts))
+    evidence = {row["stage"] for row in occurrences if row["stage"]}
+    stages = set(evidence)
+    exhaustive = False
+    selection_ok = issue.collection["selection"] == "complete"
+    if issue.basis == "explicit_inventory":
+        entries = defaultdict(set)
+        for expected in issue.expected:
+            record = data.object_of(expected)
+            identity = data.identifier(record.get("id"))
+            stage = data.identifier(record.get("stage"))
+            if not identity or not stage or stage == "lancamento":
+                issue.diagnostics.append({"code": "invalid_expected_occurrence", "source": "inventory"})
+                continue
+            entries[identity].add(stage)
+        exhaustive = issue.inventory_complete and selection_ok and len(entries) == len(issue.expected)
+        # Aliases explícitos são resolvidos antes. As duas fontes devem concordar na etapa.
+        aliases = defaultdict(set)
+        for obs in issue.observations:
+            for alias in obs.aliases | {obs.identity}:
+                aliases[alias].add((obs.identity, obs.stage))
+        for identity, names in sorted(entries.items()):
+            for stage in sorted(names, key=stage_order):
+                stages.add(stage)
+                if len(names) != 1:
+                    exhaustive = False
+                    issue.diagnostics.append({"code": "identity_conflict", "source": "inventory",
+                                              "ref": data.opaque(identity)[:24]})
+                elif any(current["stage"] == stage and (
+                    current["occurrence_id"] == f"explicit:{identity}"
+                    or (current["occurrence_id"], stage) in aliases[f"explicit:{identity}"]
+                ) for current in occurrences):
+                    continue
+                occurrences.append(placeholder(issue, f"expected:{identity}:{stage}", stage))
+        # Ocorrências fora de um inventário declarado exaustivo demonstram que ele não fechou.
+        declared = {f"explicit:{identity}" for identity in entries}
+        known = {pair for alias in declared for pair in aliases[alias]}
+        if any(current["stage"] and not current["occurrence_id"].startswith("expected:")
+               and current["occurrence_id"] not in declared
+               and (current["occurrence_id"], current["stage"]) not in known
+               for current in occurrences):
+            exhaustive = False
+    elif issue.workflow in ("regular", "shortcut"):
+        if issue.closed_at:
+            stages.update(data.STAGES)
+        elif evidence or issue.active_stage:
+            latest = max((data.STAGES.index(stage) for stage in evidence | {issue.active_stage}
+                          if stage in data.STAGES), default=-1)
+            stages.update(data.STAGES[:latest + 1])
+    elif issue.workflow == "in_progress":
+        latest = max((data.STAGES.index(stage) for stage in evidence | {issue.active_stage}
+                      if stage in data.STAGES), default=-1)
+        stages.update(data.STAGES[:latest + 1])
+
+    if (issue.shortcut or issue.workflow == "shortcut") and "spec" not in evidence:
+        stages.discard("spec")
+    for stage in sorted(stages - {row["stage"] for row in occurrences}, key=stage_order):
+        occurrences.append(placeholder(issue, f"expected:{stage}", stage))
+    pending = [stage for stage in data.STAGES if stage not in stages and (
+        issue.workflow == "in_progress" or issue.closed_at is None and issue.workflow in ("regular", "shortcut")
+    ) and not (stage == "spec" and (issue.shortcut or issue.workflow == "shortcut"))]
+    return sorted(stages, key=stage_order), pending, sorted(
+        occurrences, key=lambda row: (stage_order(row["stage"]), row["occurrence_id"])
+    ), exhaustive
+
+
+def number_output(value):
+    return format(value, "f") if isinstance(value, Decimal) else value
+
+
+def measure_key(signal):
+    return tuple(signal[field] for field in ("name", "unit", "semantics", "scope"))
+
+
+def interval_of(row):
+    start, end = (data.timestamp(row["time"].get(key)) for key in ("start", "end"))
+    return (start, end) if start is not None and end is not None and end > start else None
+
+
+def nonoverlapping_intervals(rows):
+    intervals = [interval_of(row) for row in rows]
+    if any(interval is None for interval in intervals):
+        return False
+    ordered = sorted(intervals)
+    return all(first[1] <= second[0] for first, second in zip(ordered, ordered[1:]))
+
+
+def disjoint(contributions, key):
+    if len(contributions) < 2:
+        return True
+    rows = [row for row, _ in contributions]
+    partitions = [row["_partition"] for row in rows]
+    if all(partitions) and len({pair[0] for pair in partitions}) == 1:
+        return len({pair[1] for pair in partitions}) == len(partitions)
+    if key[3] in {"process", "primary_thread_snapshot"} and all(
+            row["run_id"] and row["runtime"]["observed"]["value"] == "codex" for row in rows):
+        return len({(row["_issue"][0], row["run_id"]) for row in rows}) == len(rows)
+    if key[3] == "stage_window":
+        return nonoverlapping_intervals(rows)
+    return False
+
+
+def decimal_ratio(numerator, denominator):
+    if not denominator:
+        return None
+    with localcontext() as context:
+        context.prec = 50
+        return format((Decimal(numerator) / Decimal(denominator)).quantize(Decimal("0.000001")), "f")
+
+
+def coverage(states, *, unit, exhaustive):
+    counts = Counter(state for _, state, _ in states)
+    expected = len(states)
+    return {
+        "unit": unit, "expected": expected, **{state: counts[state] for state in data.COVERAGE},
+        "inventory_complete": exhaustive, "rate": decimal_ratio(counts["complete"], expected) if exhaustive else None,
+        "gaps": [{"ref": identity, "reason": reason} for identity, state, reason in states if state != "complete"],
+    }
+
+
+def aggregate_metric(rows, key, *, exhaustive):
+    states = []
+    values = []
+    complete_values = []
+    partial = 0
+    overflow = False
+    for row in rows:
+        found = next((m for m in row["measurements"] if measure_key(m) == key), None)
+        covered = found["coverage"] if found else "unavailable"
+        reason = found["state"] if found else (one(row["reasons"]) or "missing_record")
+        if found and found["value"] is not None:
+            raw = found["value"]
+            number = Decimal(raw) if isinstance(raw, str) else raw
+            values.append((row, number))
+            if covered == "complete":
+                complete_values.append(number)
+            else:
+                partial += 1
+            reason = "partial_measurement" if covered == "partial" else None
+        if reason == "aggregate_out_of_range":
+            overflow = True
+        ref = f"{row['_issue'][0]}#{row['_issue'][1]}:{row['occurrence_id']}"
+        states.append((ref, covered, reason))
+
+    overlap = not disjoint(values, key)
+    monetary = key[2] in {"runtime_estimate", "calculated_estimate", "verified_charge", "unknown"}
+    with localcontext() as context:
+        context.prec = 50
+        total = sum(value for _, value in values) if values and not overlap and not overflow else None
+        maximum = data.MAX_MONEY if monetary else data.MAX_INTEGER
+        if total is not None and abs(total) > maximum:
+            overflow, total = True, None
+    observed = coverage(states, unit="occurrence", exhaustive=exhaustive)
+    all_complete = (exhaustive and observed["expected"] > 0 and observed["expected"] == observed["complete"])
+    status = "complete" if all_complete else "partial" if values or overflow else "unavailable"
+    if overlap:
+        status = "partial"
+    reasons = ["aggregate_out_of_range"] if overflow else []
+    if overlap:
+        reasons.append("uncertain_overlap")
+    stage_states = []
+    by_stage = defaultdict(list)
+    for row, state in zip(rows, states):
+        if row["stage"]:
+            by_stage[(row["_issue"], row["stage"])].append(state[1])
+    for (issue_key, stage), stage_coverage in sorted(by_stage.items(), key=lambda item: (
+            item[0][0], stage_order(item[0][1]))):
+        state = "complete" if all(value == "complete" for value in stage_coverage) else (
+            "unavailable" if all(value == "unavailable" for value in stage_coverage) else "partial"
+        )
+        stage_states.append((f"{issue_key[0]}#{issue_key[1]}:{stage}", state,
+                             None if state == "complete" else "stage_coverage_gap"))
+    return {
+        "series": key[0], "unit": key[1], "semantics": key[2], "scope": key[3],
+        "known_sum": number_output(total), "total": number_output(total) if all_complete else None,
+        "measurement": status, "partial_contributors": partial, "coverage": observed,
+        "stage_coverage": coverage(stage_states, unit="stage", exhaustive=exhaustive),
+        "distribution": distribution(complete_values, len(rows), partial), "reasons": reasons,
+    }
+
+
+def distribution(values, expected, partial):
+    ordered = sorted(values)
+    if not ordered:
+        return {"n": 0, "excluded": expected, "partial": partial, "min": None, "median": None, "max": None}
+    mid = len(ordered) // 2
+    with localcontext() as context:
+        context.prec = 50
+        median = ordered[mid] if len(ordered) % 2 else (Decimal(ordered[mid - 1]) + Decimal(ordered[mid])) / 2
+    if isinstance(median, Decimal) and all(type(value) is int for value in ordered) and median == int(median):
+        median = int(median)
+    return {"n": len(values), "excluded": expected - len(values), "partial": partial,
+            "min": number_output(ordered[0]), "median": number_output(median), "max": number_output(ordered[-1])}
+
+
+def cache_rate(aggregate):
+    names = ("input", "cached_input", "cache_write")
+    rates = []
+    for semantics in ("legacy_claude_marker", "claude_native_disjoint"):
+        for scope in ("stage_window", "process", "session"):
+            candidates = {value["series"]: value for value in aggregate
+                          if value["scope"] == scope and value["semantics"] == semantics
+                          and value["series"] in names and value["unit"] == "tokens"}
+            if set(candidates) != set(names):
+                continue
+            totals = [candidates[name]["known_sum"] for name in names]
+            valid = all(value["coverage"]["expected"] == value["coverage"]["complete"]
+                        for value in candidates.values()) and all(value is not None for value in totals)
+            rates.append({"scope": scope, "semantics": semantics,
+                          "value": decimal_ratio(totals[1], sum(totals)) if valid else None})
+    return rates
+
+
+def summary(rows, exhaustive):
+    rows = sorted(rows, key=lambda item: (item["_issue"], stage_order(item["stage"]), item["occurrence_id"]))
+    keys = {measure_key(m) for row in rows for m in row["measurements"]}
+    stages = [row for row in rows if row["stage"]]
+    if stages or not rows:
+        if not any(key[1] == "tokens" and key[3] in STAGE_SCOPES for key in keys):
+            keys.add(DEFAULT_TOKEN)
+        if not any(key[1] == "ms" and key[3] in STAGE_SCOPES for key in keys):
+            keys.add(DEFAULT_DURATION)
+    result = []
+    for key in sorted(keys):
+        if key[3] == "session":
+            # Snapshots cumulativos de sessão têm projeção própria, nunca somas de ocorrências.
+            candidates = [row for row in rows if row["scope"] == "session" and not row["snapshot"]]
+            if not candidates:
+                continue
+        elif key[3] in STAGE_SCOPES:
+            candidates = stages
+        else:
+            candidates = rows
+        result.append(aggregate_metric(candidates, key, exhaustive=exhaustive))
+    return {"series": result, "cache_read_rates": cache_rate(result)}
+
+
+def snapshot_order(rows):
+    if len(rows) == 1:
+        return rows
+    sequences = [row["snapshot"]["sequence"] for row in rows]
+    if all(value is not None for value in sequences) and len(set(sequences)) == len(rows):
+        return sorted(rows, key=lambda row: row["snapshot"]["sequence"])
+    times = [data.timestamp(row["snapshot"]["observed_at"]) for row in rows]
+    if all(times) and len(set(times)) == len(rows) and all(row["snapshot"]["clock_attested"] for row in rows):
+        return sorted(rows, key=lambda row: data.timestamp(row["snapshot"]["observed_at"]))
+    return None
+
+
+def snapshot_delta(before, after):
+    first, last = (data.timestamp(item["snapshot"]["observed_at"]) for item in (before, after))
+    old = {m["name"]: m["value"] for m in before["measurements"]}
+    new = {m["name"]: m["value"] for m in after["measurements"]}
+    reason = None
+    if any(old.get(name) is not None and value is not None and value < old[name] for name, value in new.items()):
+        reason = "counter_reset"
+    elif (not before["snapshot"]["generation"] or not first or not last or first >= last
+          or not all(row["snapshot"]["clock_attested"] for row in (before, after))
+          or not after["snapshot"]["continuous_from_previous"]):
+        reason = "unproven_continuity"
+    values = {name: value - old[name] if reason is None and value is not None and old.get(name) is not None else None
+              for name, value in sorted(new.items())}
+    return {"from": before["occurrence_id"], "to": after["occurrence_id"], "start": data.iso(first),
+            "end": data.iso(last), "scope": "session", "counters": values, "reason": reason}
+
+
+def snapshots_report(rows, cutoff=None):
+    by_session = defaultdict(list)
+    for occurrence in rows:
+        snapshot = occurrence["snapshot"]
+        if snapshot:
+            key = (snapshot["source_profile"], snapshot["session_id"], snapshot["generation"],
+                   occurrence["runtime"]["observed"]["value"])
+            by_session[key].append(occurrence)
+    result = []
+    for key, snapshots in sorted(by_session.items(), key=lambda item: stable(item[0])):
+        profile, identity, generation, runtime = key
+        ordered = snapshot_order(snapshots) if identity and (generation or len(snapshots) == 1) else None
+        if cutoff:
+            ordered = [row for row in ordered if (observed := data.timestamp(row["snapshot"]["observed_at"]))
+                       and observed <= cutoff] if ordered else ordered
+        latest = ordered[-1] if ordered else None
+        basis = "identified" if identity else "unidentified"
+        result.append({
+            "source_profile": profile, "session_id": identity, "generation": generation, "runtime": runtime,
+            "basis": basis, "scope": "session",
+            "scope_total": None, "latest_observation": latest["occurrence_id"] if latest else None,
+            "observed_at": latest["snapshot"]["observed_at"] if latest else None,
+            "counters": {m["name"]: m["value"] for m in latest["measurements"]} if latest else None,
+            "native_counters": {m["native_name"]: m["value"] for m in latest["measurements"]
+                                if m["native_name"]} if latest else None,
+            "observations": sorted(row["occurrence_id"] for row in snapshots),
+            "deltas": [snapshot_delta(before, after) for before, after in zip(ordered, ordered[1:])]
+            if ordered else [],
+            "reason": "missing_session_identity" if not identity else
+            "unproven_snapshot_order" if ordered is None else "no_eligible_snapshot" if not ordered else None,
+        })
+    # Combinar sessões requer prova de partição, compatibilidade e um limite observado.
+    for key in sorted({(item["source_profile"], item["runtime"]) for item in result}, key=stable):
+        cohort = [item for item in result if (item["source_profile"], item["runtime"]) == key]
+        if len(cohort) < 2:
+            continue
+        selected = {row["occurrence_id"]: row for row in rows if row["snapshot"]}
+        members = [selected[item["latest_observation"]] for item in cohort if item["latest_observation"]]
+        partitions = [row["_partition"] for row in members]
+        can_combine = (len(members) == len(cohort) and len({item["session_id"] for item in cohort}) == len(cohort)
+                       and all(partitions) and len({pair[0] for pair in partitions}) == 1
+                       and len({pair[1] for pair in partitions}) == len(partitions)
+                       and all(row["snapshot"]["clock_attested"] and row["snapshot"]["observed_at"] for row in members))
+        names = data.SNAPSHOT_COUNTERS.values()
+        levels = [{m["name"]: m["value"] for m in row["measurements"]} for row in members]
+        values, reasons = {}, []
+        for name in names:
+            numbers = [item.get(name) for item in levels]
+            value = sum(numbers) if can_combine and all(number is not None for number in numbers) else None
+            if value is not None and value > data.MAX_INTEGER:
+                value = None
+                reasons.append("aggregate_out_of_range")
+            values[name] = value
+        result.append({"scope": "session", "source_profile": key[0], "runtime": key[1],
+                       "basis": "combined_observations", "counters": values, "scope_total": None,
+                       "reason": ("uncertain_overlap" if not can_combine else
+                                  "aggregate_out_of_range" if reasons else None)})
+    return result
+
+
+def review_counts(rows, exhaustive):
+    facts = [fact for occurrence in rows for fact in occurrence["review"]]
+    transitions = defaultdict(set)
+    calls = defaultdict(set)
+    series = defaultdict(list)
+    for row in rows:
+        for fact in row["review"]:
+            series[fact["series"]].append(fact["history_complete"])
+            if fact["correction_ref"] and fact["counts_as_correction"] is not None:
+                transitions[(fact["series"], fact["correction_ref"])].add(fact["counts_as_correction"])
+            if row["round"] is not None and fact["calls"] is not None:
+                calls[(fact["series"], row["round"])].add(fact["calls"])
+    conflicts = [values for values in transitions.values() if len(values) != 1]
+    counts = sum(values == {True} for values in transitions.values())
+    history_complete = bool(series) and all(all(flags) for flags in series.values())
+    attributable = bool(facts and transitions)
+    all_classified = all(fact["counts_as_correction"] is not None for fact in facts)
+    verified_attempts = sum(row["attempt_evidence"] for row in rows if row["stage"])
+    stages = [row for row in rows if row["stage"]]
+    return {
+        "identified_attempts": verified_attempts,
+        "total_attempts": verified_attempts if exhaustive and stages and all(
+            row["attempt_evidence"] for row in stages) else None,
+        "documentary_occurrences": sum(not row["attempt_evidence"]
+                                      and any(ref.startswith(("issue_comments:", "pr_comments:"))
+                                              for ref in row["sources"]) for row in stages),
+        "confirmed_review_rounds": len({(fact["series"], row["round"]) for row in rows for fact in row["review"]
+                                       if row["round"] is not None}),
+        "review_calls_by_round": [{"series": name, "round": round_, "known_calls": one(values)}
+                                  for (name, round_), values in sorted(calls.items())],
+        "known_corrections": counts if attributable and len(conflicts) < len(transitions) else None,
+        "total_corrections": counts if exhaustive and history_complete and attributable
+        and all_classified and not conflicts else None,
+    }
+
+
+def coverage_status(occurrence):
+    token_measures = [m for m in occurrence["measurements"] if m["unit"] == "tokens"
+                      and m["state"] != "unsupported" and m["scope"] in STAGE_SCOPES]
+    if not any(m["value"] is not None for m in token_measures):
+        return "unavailable"
+    if (any(m["state"] != "reported" or m["coverage"] != "complete" for m in token_measures)
+            or occurrence["declared_measurement"] in ("partial", "unavailable")):
+        return "partial"
+    return "complete"
+
+
+def overall_coverage(occurrences, exhaustive):
+    by_stage = defaultdict(list)
+    states = []
+    for row in occurrences:
+        if not row["stage"]:
+            continue
+        state = coverage_status(row)
+        ref = f"{row['_issue'][0]}#{row['_issue'][1]}:{row['occurrence_id']}"
+        states.append((ref, state, one(row["reasons"]) or "token_coverage_gap"))
+        by_stage[(row["_issue"], row["stage"])].append(state)
+    stages = []
+    for key in sorted(by_stage, key=lambda item: (item[0], stage_order(item[1]))):
+        issue, stage = key
+        unique = set(by_stage[key])
+        state = next(iter(unique)) if len(unique) == 1 else "partial"
+        stages.append((f"{issue[0]}#{issue[1]}:{stage}", state, "token_coverage_gap"))
+    return {"occurrences": coverage(states, unit="occurrence", exhaustive=exhaustive),
+            "stages": coverage(stages, unit="stage", exhaustive=exhaustive)}
+
+
+def public_occurrence(row):
+    return {key: value for key, value in row.items() if not key.startswith("_")}
+
+
+def union_intervals(intervals):
+    intervals = sorted(intervals)
+    union = []
+    for left, right in intervals:
+        if union and left <= union[-1][1]:
+            union[-1] = union[-1][0], max(right, union[-1][1])
+        else:
+            union.append((left, right))
+    return union
+
+
+def queue_metrics(issue, occurrences, exhaustive):
+    metrics = issue.timeline
+    result = {"timeline_minutes": metrics, "queue_ms": None, "queue_reason": "timeline_unavailable"}
+    if not metrics or issue.collection["timeline"] != "complete":
+        return result
+    result["queue_reason"] = "incompatible_clock_or_scope"
+    agent = metrics.get("agent_intervals")
+    if not exhaustive or agent is None:
+        return result
+    work = []
+    for row in occurrences:
+        if row["stage"] is None:
+            continue
+        span = interval_of(row)
+        direct = [measurement for measurement in row["measurements"]
+                  if measure_key(measurement) == DEFAULT_DURATION and measurement["coverage"] == "complete"]
+        if span is None or len(direct) != 1 or data.elapsed_ms(*span) != direct[0]["value"]:
+            return result
+        work.append(span)
+    if not work:
+        return result
+    with_agent = union_intervals(tuple(data.timestamp(value[name]) for name in ("start", "end"))
+                                 for value in agent)
+    work = union_intervals(work)
+    if not all(any(start <= left <= right <= end for start, end in with_agent) for left, right in work):
+        return result
+    residual = sum(data.elapsed_ms(*span) for span in with_agent) - sum(data.elapsed_ms(*span) for span in work)
+    if residual < 0 or residual > data.MAX_INTEGER:
+        return result
+    return {"timeline_minutes": metrics, "queue_ms": residual, "queue_reason": None}
+
+
+def report_issue(issue, conflicts, cutoff=None):
+    stages, pending, rows, exhaustive = build_inventory(issue, conflicts)
+    result = summary(rows, exhaustive)
+    # Exibir somas das séries mesmo quando nenhuma representa o consumo integral.
+    total_series = [item for item in result["series"] if item["scope"] == "stage_window"
+                    and item["series"] in {"legacy_token_sum", "reported_total"}]
+    whole = total_series[0] if len(total_series) == 1 else None
+    collection_gaps = [{"code": "collection_" + state, "source": key}
+                       for key, state in issue.collection.items() if state != "complete"]
+    return {
+        "project": issue.project, "issue": issue.number, "pr": issue.pr, "closed_at": issue.closed_at,
+        "milestone": issue.milestone, "workflow": issue.workflow, "coverage_basis": issue.basis,
+        "collection": issue.collection, "expected_stages": stages, "pending_stages": pending,
+        "inventory_complete": exhaustive, "coverage": overall_coverage(rows, exhaustive),
+        "whole_issue_tokens": whole["total"] if whole else None, "whole_issue_token_basis": (
+            {"series": whole["series"], "scope": whole["scope"]} if whole else None),
+        "attempts_and_corrections": review_counts(rows, exhaustive),
+        "duration_and_wait": queue_metrics(issue, rows, exhaustive),
+        "occurrences": [public_occurrence(row) for row in rows],
+        "session_snapshots": snapshots_report(rows, cutoff),
+        "diagnostics": uniq(issue.diagnostics + collection_gaps + [
+            {"code": reason, "source": "occurrence", "ref": data.opaque(row["occurrence_id"])[:24]}
+            for row in rows for reason in row["reasons"]
+        ]),
+        **result,
+    }, rows

@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "issues": [
+    {
+      "project": {
+        "repo": "ftenorio99/fabrica"
+      },
+      "issue": 134,
+      "workflow": "unknown",
+      "collection": {
+        "artifacts": "complete"
+      },
+      "artifacts": [
+        {
+          "kind": "harness_report",
+          "ref": "operador-134-r1",
+          "payload": {
+            "name": "subagent_tokens",
+            "unit": "tokens",
+            "value": 188448,
+            "duration_s": 490
+          },
+          "link": {
+            "stage": "revisar",
+            "round": 1,
+            "scope": "review_judge",
+            "disjoint_group": "relatos-134",
+            "disjoint_id": "r1"
+          }
+        },
+        {
+          "kind": "harness_report",
+          "ref": "operador-134-r2",
+          "payload": {
+            "name": "subagent_tokens",
+            "unit": "tokens",
+            "value": 210419,
+            "duration_s": 169
+          },
+          "link": {
+            "stage": "revisar",
+            "round": 2,
+            "scope": "review_judge",
+            "disjoint_group": "relatos-134",
+            "disjoint_id": "r2"
+          }
+        },
+        {
+          "kind": "harness_report",
+          "ref": "operador-134-r3",
+          "payload": {
+            "name": "subagent_tokens",
+            "unit": "tokens",
+            "value": 110373,
+            "duration_s": 391,
+            "tools": 35
+          },
+          "link": {
+            "stage": "revisar",
+            "round": 3,
+            "scope": "review_judge",
+            "disjoint_group": "relatos-134",
+            "disjoint_id": "r3"
+          }
+        },
+        {
+          "kind": "harness_report",
+          "ref": "operador-134-r4",
+          "payload": {
+            "name": "subagent_tokens",
+            "unit": "tokens",
+            "value": 68427,
+            "duration_s": 358,
+            "tools": 14
+          },
+          "link": {
+            "stage": "revisar",
+            "round": 4,
+            "scope": "review_judge",
+            "disjoint_group": "relatos-134",
+            "disjoint_id": "r4"
+          }
+        },
+        {
+          "kind": "harness_report",
+          "ref": "sessao-principal-134",
+          "payload": {
+            "name": "session_total",
+            "unit": "tokens",
+            "value": null
+          },
+          "link": {
+            "scope": "session"
+          }
+        }
+      ]
+    }
+  ]
+}
