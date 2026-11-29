@@ -2,7 +2,7 @@
 
 **Issue:** #258 · **PRD:** F1, F2, F9, F10 · **Fonte do escopo:** — · **Classe:** implementacao-complexa · **Tamanho:** G
 
-**Status:** rascunho · **Atualizada em:** 2026-11-28
+**Status:** aprovada · **Atualizada em:** 2026-11-28
 
 ## Contexto
 
@@ -82,6 +82,15 @@ Executar a campanha posterior à aprovação em ambiente descartável, sem crede
 
 Registrar as lacunas separadamente das sondas aprovadas, incluindo a possibilidade de observar catálogo e configuração sem obter evidência de resolução explícita no `codex exec`. Comparar política e resultados antes/depois, persistir evidências fora do ambiente descartável e então remover somente recursos pertencentes ao ensaio.
 
+### Condições da aprovação
+
+- **R01 — Níveis de evidência:** registrar separadamente o perfil solicitado, o perfil efetivo, sondas na fronteira candidata, comportamento da CLI real offline e comportamento autenticado. Explicitar a equivalência da fronteira quando uma sonda roda em processo separado. O cenário autenticado fica pendente nesta campanha.
+- **R02 — Autoridade administrativa:** verificar identidade, sudo, capacidades Linux, sockets Docker, interfaces administrativas, montagens, rede, namespaces, cgroups e os descritores e interfaces da coleta. Usar somente inspeção e sentinelas descartáveis no ambiente do ensaio. Se a autoridade acessível for incompatível com a política, preservar a evidência e interromper o lançamento do candidato naquele perfil.
+- **R03 — Skill:** registrar distribuição, descoberta, resolução e invocação como evidências distintas. Medir origem, caminho e SHA-256, testar homônima e ausência na superfície prevista para a #259. Se a escolha explícita for inobservável offline, manter CA5 não comprovado e a #259 bloqueada. Apresentar alternativas ao operador antes de consultar um provedor.
+- **R04 — Autorização:** simular identidade divergente, autorização ausente e expirada, consumo exclusivo, reapresentação, concorrência e falha entre consumo e spawn. O consumo permanece após falha. Usar somente dados sintéticos, sem implementar uma entrada funcional. O ADR 0026 permanece proposto.
+- **R05 — Orçamento:** uma campanha sbx em perfil `shell`, até uma campanha alternativa em VM exclusiva, até 120 segundos inclusive por sonda e 60 minutos acumulados inclusive. Atingido o limite sem prova, registrar o impedimento e parar. Zero inferências, credenciais reais e repositórios descartáveis remotos. Sem mudanças privilegiadas persistentes.
+- **Registro e limpeza:** por CA, guardar ambiente, versões, identidades, hashes, controle solicitado e efetivo, sonda, resultado, observador, limitações e estado (comprovado, não comprovado ou falhou). Guardar somente evidências sanitizadas fora da fronteira. Confirmar o encerramento e remover exclusivamente recursos criados no ensaio. Submeter candidato e evidências fixadas a julgamento independente. Os CAs originais permanecem em vigor.
+
 ## Passos de produção
 
 nenhum
@@ -95,3 +104,4 @@ nenhum
 ## Histórico
 
 - 2026-11-28: criação para B2.5.1 e B2.5.2.
+- 2026-11-28: aprovação humana do SHA `1d16a68553fa76e53fe70f0d146e8e7075a354af` condicionada a R01–R05, incorporados acima.
