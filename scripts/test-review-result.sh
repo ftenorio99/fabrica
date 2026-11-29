@@ -130,7 +130,7 @@ check CA2 "execução que não terminou succeeded (C18)" "1 execucao" "$(rc rr v
 jm "$e1" '.execucao=null' "$tmp/t.json"
 check CA2 "execução ausente nunca vale como succeeded" "1 execucao" "$(rc rr validate --entrada "$tmp/t.json" "$tmp/j1.json") $(codigos)"
 jm "$e1" ".head=\"$S6\"" "$tmp/t.json"
-check CA2 "head diferente do fixado" sim "$(rc rr validate --entrada "$tmp/t.json" "$tmp/j1.json" >/dev/null; tem head-divergente "$tmp/out")"
+check CA2 "head diferente do fixado" sim "$(rc rr validate --entrada "$tmp/t.json" "$tmp/j1.json" >/dev/null; tem 'invalido: head ' "$tmp/out")"
 jm "$tmp/j1.json" '.arvore.status_depois="?? scripts/tmp_fix.py"' "$tmp/t.json"
 check CA2 "escrita na árvore durante a rodada (C9)" sim "$(rc rr validate "$tmp/t.json" >/dev/null; tem 'invalido: arvore' "$tmp/out")"
 jm "$e1" '.spec.blob="6666666666666666666666666666666666666666"' "$tmp/t.json"
@@ -161,6 +161,17 @@ jm "$tmp/j2.json" '.achados[3].expansao=null' "$tmp/t.json"
 check CA2 "achado novo fora do intervalo sem expansão (C16)" "1 expansao" "$(rc rr validate --anterior "$tmp/j1.json" "$tmp/t.json") $(codigos)"
 jm "$tmp/j2.json" '.resultado_anterior.rodada=7' "$tmp/t.json"
 check CA2 "resultado_anterior que não é o anterior" sim "$(rc rr validate --anterior "$tmp/j1.json" "$tmp/t.json" >/dev/null; tem ref-invalidada "$tmp/out")"
+
+c2i="$(nova_custodia)"
+rr store put --custodia "$c2i" --entrada "$e1" --bruto "$tmp/j1.json" >/dev/null 2>&1
+env2i="$(ls "$(exportar "$c2i")"/r001-*.json)"
+check CA2 "anterior em envelope válido" 0 "$(rc rr validate --entrada "$e2" --anterior "$env2i" "$tmp/j2.json")"
+jm "$env2i" '.estado="julgamento-invalido"' "$tmp/ant-inv.json"
+check CA2 "anterior marcado julgamento-invalido" "1 ref-reaproveitada" "$(rc rr validate --entrada "$e2" --anterior "$tmp/ant-inv.json" "$tmp/j2.json") $(codigos)"
+jm "$env2i" '.resultado.veredito="aprovar"' "$tmp/ant-inv.json"
+check CA2 "anterior adulterado e incoerente" "1 ref-reaproveitada" "$(rc rr validate --entrada "$e2" --anterior "$tmp/ant-inv.json" "$tmp/j2.json") $(codigos)"
+jm "$tmp/j1.json" '.veredito="aprovar"' "$tmp/ant-inv.json"
+check CA2 "anterior bruto incoerente" "1 ref-reaproveitada" "$(rc rr validate --entrada "$e2" --anterior "$tmp/ant-inv.json" "$tmp/j2.json") $(codigos)"
 
 echo "== CA3: achados protegidos"
 jm "$tmp/j2.json" 'del(.achados[0].historico[1].evidencias)' "$tmp/t.json"
@@ -403,7 +414,9 @@ check CA8 "CI pendente" "ci-pendente" "$(gm '.ci.runs[0].status="in_progress" | 
 check CA8 "CI vermelho" "ci-vermelho" "$(gm '.ci.runs[0].conclusao="failure"')"
 check CA8 "erro de consulta do CI não vale como ausência" "ci-indeterminado" "$(gm '.ci.situacao="indeterminado" | .ci.runs=[]')"
 check CA8 "sem CI comprovado, com verificação do head" "" "$(gm '.ci.situacao="sem-ci" | .ci.runs=[]')"
-check CA8 "informação do CI ausente bloqueia" "entrada-incompleta:ci" "$(gm '.ci=null')"
+check CA8 "informação do CI ausente bloqueia como indeterminada" "ci-indeterminado" "$(gm '.ci=null')"
+check CA8 "execução do review_input atual não confirmada" "execucao-nao-confirmada" "$(gm '.execucao.status="failed"')"
+check CA8 "execução ausente no review_input atual" "execucao-nao-confirmada" "$(gm '.execucao=null')"
 check CA8 "base com sobreposição" "base-sobreposicao" "$(gm '.base.drift="sobreposicao 1 scripts/issue-state.py"')"
 check CA8 "base em conflito (C12)" "base-conflito" "$(gm '.base.drift="conflito 1 scripts/issue-state.py"')"
 check CA8 "drift ilegível bloqueia" "entrada-incompleta:base.drift" "$(gm '.base.drift="talvez"')"
@@ -596,6 +609,15 @@ for url in "https://github.com/exemplo/projeto.git" "git@github.com:exemplo/proj
   check CA10 "remoto não local recusado: $url" 11 \
     "$(rc rr store put --custodia "$(nova_custodia)" --remoto "$url" --politica "$pol" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json")"
 done
+git init -q --bare "$tmp/oA.git"; git init -q --bare "$tmp/o%41.git"
+check CA10 "remoto com % no caminho é recusado (o git decodificaria para outro destino)" "11 0" \
+  "$(rc rr store put --custodia "$(nova_custodia)" --remoto "$tmp/o%41.git" --politica "$pol" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json") $(git --git-dir "$tmp/oA.git" rev-list --count fabrica-revisoes 2>/dev/null || echo 0)"
+cmix="$(nova_custodia)"; omix="$tmp/origem-mista.git"; git init -q --bare "$omix"
+rr store put --custodia "$cmix" --entrada "$tmp/ge1.json" --bruto "$tmp/q3-1.json" >/dev/null 2>&1
+check CA10 "registro local e espelho do remoto numeram cada um por si" "0 1 true" \
+  "$(rc rr store put --custodia "$cmix" --remoto "$omix" --politica "$pol" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json") $(jq -r '"\(.tentativa) \(.publicado)"' "$tmp/out")"
+check CA10 "repetir a publicação é idempotente nos dois registros" "0 true 1" \
+  "$(rc rr store put --custodia "$cmix" --remoto "$omix" --politica "$pol" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json") $(jq -r '"\(.idempotente) \(.tentativa)"' "$tmp/out")"
 ov="$tmp/origem-verdadeira.git"; git init -q --bare "$ov"
 oe="$tmp/origem-desvio.git"; git init -q --bare "$oe"
 printf '[url "file://%s"]\n\tinsteadOf = file://%s\n\tpushInsteadOf = file://%s\n' "$oe" "$ov" "$ov" >"$tmp/gitconfig-desvio"
@@ -646,7 +668,7 @@ bruto_nome="$(ls "$ce/fabrica/revisoes-brutos/issue-900/")"
 mv "$ce/fabrica/revisoes-brutos/issue-900/$bruto_nome" "$tmp/bruto-salvo"; echo outro >"$ce/fabrica/revisoes-brutos/issue-900/$bruto_nome"
 check CA11 "escrita exclusiva: bruto existente com outro conteúdo é conflito" 3 \
   "$(rc rr store put --custodia "$ce" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json")"
-reg="$(ls "$c11"/fabrica/revisoes/issue-900/serie-*/r001-*.json | head -1)"
+reg="$(ls "$c11"/fabrica/revisoes/issue-900/serie-*/local/r001-*.json | head -1)"
 [[ -f "$reg" ]] && echo '{}' >"$reg"
 check CA11 "registro local adulterado: corrompido" 4 "$(rc rr store latest --custodia "$c11" --issue 900 --serie "$serie")"
 # o padrão é montado em tempo de execução, para o arquivo não conter um token
@@ -658,7 +680,7 @@ check CA11 "padrão de segredo é recusado e nada é guardado" "5 0" \
 jm "$tmp/g1.json" '.evidencias[1].trecho="ver https://evil.example/x, https://github.com/exemplo/projeto/blob/main/a, 10.0.0.12, ops@empresa.com e /home/alguem/.ssh/id"' "$tmp/red.json"
 cred="$(nova_custodia)"
 rr store put --custodia "$cred" --entrada "$tmp/ge1.json" --bruto "$tmp/red.json" >/dev/null 2>&1
-regred="$(ls "$cred"/fabrica/revisoes/issue-900/serie-*/r001-*.json)"
+regred="$(ls "$cred"/fabrica/revisoes/issue-900/serie-*/local/r001-*.json)"
 check CA11 "redige URL externa, IP, e-mail e caminho absoluto" "nao nao nao nao" \
   "$(for x in evil.example 10.0.0.12 ops@empresa.com /home/alguem; do tem "$x" "$regred"; done | paste -sd' ' -)"
 check CA11 "mantém a URL do próprio repositório" sim "$(tem 'https://github.com/exemplo/projeto/blob/main/a' "$regred")"
@@ -666,7 +688,31 @@ check CA11 "o bruto continua íntegro na custódia" sim "$(tem 'ops@empresa.com'
 export SEGREDO_CANARIO_134="canario-$$-nao-pode-aparecer"
 check CA11 "variáveis de ambiente nunca entram no registro" nao "$(grep -rqF "$SEGREDO_CANARIO_134" "$cred/fabrica/revisoes" && echo sim || echo nao)"
 unset SEGREDO_CANARIO_134
-jm "$tmp/g1.json" '.achados[0].categoria="seguranca" | .achados[0].historico[0].motivo="injeção de comando em parse_labels via label"' "$tmp/segur.json"
+jm "$tmp/g1.json" '.nao_encontrado=["mande para fulano@empresa.com em https://evil.example/x e /home/fernando/segredo 10.0.0.5"] | .ambientes[0].run_url="https://ci.evil.example/run/1"' "$tmp/lista.json"
+clr="$(nova_custodia)"; rr store put --custodia "$clr" --entrada "$tmp/ge1.json" --bruto "$tmp/lista.json" >/dev/null 2>&1
+reglr="$(ls "$clr"/fabrica/revisoes/issue-900/serie-*/local/r001-*.json)"
+check CA11 "redige texto livre dentro de listas e run_url externo" "nao nao nao nao nao" \
+  "$(for x in fulano@empresa.com evil.example /home/fernando 10.0.0.5 ci.evil.example; do tem "$x" "$reglr"; done | paste -sd' ' -)"
+jm "$tmp/g1.json" ".evidencias[0].resumo=\"clone em https://x:${token_falso}@github.com/o/r\"" "$tmp/segurl.json"
+check CA11 "segredo dentro de URL é recusado com 5, não só redigido" 5 \
+  "$(rc rr store put --custodia "$(nova_custodia)" --entrada "$tmp/ge1.json" --bruto "$tmp/segurl.json")"
+jm "$tmp/ge1.json" ".execucao.id=\"$token_falso\"" "$tmp/segent.json"
+check CA11 "segredo na entrada é recusado com 5" 5 "$(rc rr store put --custodia "$(nova_custodia)" --entrada "$tmp/segent.json" --bruto "$tmp/g1.json")"
+jm "$tmp/g1.json" '.ambientes[0].entradas_ignoradas[0]|=(.caminho=".env")' "$tmp/auto.json"
+jm "$tmp/ge1.json" '.ambiente_atual.entradas_ignoradas[0]|=(.caminho=".env")' "$tmp/autoe.json"
+oauto="$tmp/origem-auto.git"; git init -q --bare "$oauto"
+rr store put --custodia "$(nova_custodia)" --remoto "$oauto" --politica "$pol" --entrada "$tmp/autoe.json" --bruto "$tmp/auto.json" >/dev/null 2>"$tmp/err"
+check CA11 "nao-sensivel autodeclarada fora da lista do projeto não publica hash" "nao desconhecida false" \
+  "$(git --git-dir "$oauto" log -p fabrica-revisoes | grep -q cccccccccccc && echo sim || echo nao) $(git --git-dir "$oauto" show "fabrica-revisoes:issue-900/serie-feat_2f900-issue-state-json/r001/t001-$H1.json" | jq -r '.resultado.ambientes[0].entradas_ignoradas[0]|"\(.sensibilidade) \(.verificavel)"')"
+csh="$(mktemp -d "$tmp/compartilhado-XXXXXX")"; git init -q --shared=group "$csh"; modo_antes="$(stat -c %a "$csh/.git")"
+(cd "$csh" && rr store put --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1)
+check CA11 "a raiz da custódia (diretório comum do git) não tem a permissão trocada" "$modo_antes" "$(stat -c %a "$csh/.git")"
+mkdir -m 755 "$tmp/pub"
+check CA11 "store get não troca a permissão do diretório do usuário" "755" \
+  "$(rr store get --custodia "$cred" --issue 900 --serie "$serie" --destino "$tmp/pub/out" >/dev/null 2>&1; stat -c %a "$tmp/pub")"
+check CA11 "destino de store get com acesso de outros é recusado" 6 \
+  "$(rc rr store get --custodia "$cred" --issue 900 --serie "$serie" --destino "$tmp/pub")"
+jm "$tmp/g1.json" '.achados[0].categoria="seguranca" | .achados[0].historico[0].motivo="injeção de comando em parse_labels via label" | .expansoes=[{"id":"X1","tipo":"risco-de-seguranca","motivo":"o label chega cru ao shell","origem":"scripts/issue-state.py","alvos":["scripts/dispatch.sh"]}]' "$tmp/segur.json"
 os11="$tmp/origem-seguranca.git"; git init -q --bare "$os11"
 csg="$(nova_custodia)"
 rr store put --custodia "$csg" --remoto "$os11" --politica "$pol" --entrada "$tmp/ge1.json" --bruto "$tmp/segur.json" >/dev/null 2>"$tmp/err"
@@ -676,11 +722,12 @@ check CA11 "texto do achado de segurança publicado como <restrito>" "<restrito>
 check CA11 "trechos citados pelo achado de segurança publicados como <restrito>" "<restrito> <restrito>" \
   "$(jq -r '[.resultado.evidencias[]|select(.id=="E1" or .id=="E3")|(.resumo // .trecho)]|join(" ")' "$pub")"
 check CA11 "a publicação restrita continua válida" "valido" "$(jq -r .estado "$pub")"
+check CA11 "a expansão de segurança é publicada como <restrito>" "<restrito>" "$(jq -r '.resultado.expansoes[0].motivo' "$pub")"
 jm "$tmp/g1.json" '.ambientes[0].entradas_ignoradas[0]|=(.caminho=".env"|.sensibilidade="sensivel")' "$tmp/sens.json"
 jm "$tmp/ge1.json" '.ambiente_atual.entradas_ignoradas[0]|=(.caminho=".env"|.sensibilidade="sensivel")' "$tmp/sense.json"
 csn="$(nova_custodia)"
 rr store put --custodia "$csn" --entrada "$tmp/sense.json" --bruto "$tmp/sens.json" >"$tmp/out" 2>"$tmp/err"
-regsn="$(ls "$csn"/fabrica/revisoes/issue-900/serie-*/r001-*.json)"
+regsn="$(ls "$csn"/fabrica/revisoes/issue-900/serie-*/local/r001-*.json)"
 check CA11 "entrada sensível com hash declarado vira julgamento-invalido" "julgamento-invalido" "$(jq -r .estado "$tmp/out")"
 check CA11 "nenhum hash ou tamanho de entrada sensível no registro" "nao false" \
   "$(tem cccccccccccccccc "$regsn") $(jq -r '.entrada.ambiente_atual.entradas_ignoradas[0].verificavel' "$regsn")"

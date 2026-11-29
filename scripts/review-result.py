@@ -44,6 +44,7 @@ EXIT_LIMITE_CORRECOES, EXIT_AMBIGUO, EXIT_NAO_AUTORIZADO = 9, 10, 11
 
 MAX_OBJETO = 4 * 1024 * 1024          # Review Result e review_input
 MAX_ENVELOPE = 9 * 1024 * 1024        # envelope = resultado + entrada + identidade
+MAX_BRUTO = 64 * 1024 * 1024          # bruto inteiro na custódia (hash e tamanho exatos)
 MAX_PROFUNDIDADE = 64
 MAX_ELEMENTOS = 100_000
 MAX_TEXTO = 2000
@@ -809,7 +810,7 @@ def _aprovada_confere(spec, aprovada):
             and spec.get("hash_conteudo") == aprovada.get("hash_conteudo"))
 
 
-def validar_coerencia(rr, entrada, anterior_rr, fase, erros):
+def validar_coerencia(rr, entrada, anterior_rr, fase, erros, conferir_anterior=True):
     """Regras da seção 9 do ADR 0024 (com o ajuste aprovado). Não altera nada."""
     head = rr["head"]
     evs = rr["evidencias"]
@@ -896,7 +897,8 @@ def validar_coerencia(rr, entrada, anterior_rr, fase, erros):
     _validar_protegidos(rr, anterior_rr, erros)
     if entrada is not None:
         _validar_contra_entrada(rr, entrada, erros)
-    _validar_contra_anterior(rr, anterior_rr, erros)
+    if conferir_anterior:
+        _validar_contra_anterior(rr, anterior_rr, erros)
 
 
 def _validar_protegidos(rr, anterior_rr, erros):
@@ -941,7 +943,7 @@ def _validar_contra_entrada(rr, ent, erros):
     if rr["rodada"] != ent["rodada"]:
         erros.add("head", f"rodada {rr['rodada']} × {ent['rodada']}")
     if rr["head"] != ent["head"] or rr["head_anterior"] != ent["head_anterior"]:
-        erros.add("head-divergente", "head ou head_anterior diferente da entrada")
+        erros.add("head", "head ou head_anterior diferente da entrada")
     if rr["arvore"] != ent["arvore"]:
         erros.add("arvore", "a árvore declarada difere da conferida pela coordenação")
     if rr["base"] != ent["base"]:
@@ -1035,12 +1037,12 @@ def _validar_contra_anterior(rr, ant, erros):
                     erros.add("expansao", f"{a['id']} novo fora do intervalo sem expansão")
 
 
-def validar_resultado(rr, entrada=None, anterior_rr=None, fase="julgador"):
+def validar_resultado(rr, entrada=None, anterior_rr=None, fase="julgador", conferir_anterior=True):
     erros = Erros()
     checar_esquema_resultado(rr, erros)
     if erros:
         return erros, False
-    validar_coerencia(rr, entrada, anterior_rr, fase, erros)
+    validar_coerencia(rr, entrada, anterior_rr, fase, erros, conferir_anterior)
     return erros, True
 
 
@@ -1060,13 +1062,14 @@ CAMPOS_ESTRUTURAIS = {"id", "tipo", "natureza", "head", "base_sha", "head_sha", 
                       "severidade", "categoria", "evento", "rodada", "verificacao",
                       "kind", "version", "modo", "blob", "hash_conteudo", "sha",
                       "merge_base", "head_antes", "head_depois", "valor", "algoritmo",
-                      "caminho", "local", "origem", "alvos", "arquivos_do_intervalo",
+                      "caminho", "local", "origem", "arquivos_do_intervalo",
                       "temporarios_permitidos", "regras", "motivo_id", "expansao",
                       "severidade_de", "severidade_para", "categoria_de", "categoria_para",
-                      "evidencias", "afeta", "sensibilidade", "executor", "isolamento",
+                      "evidencias", "sensibilidade", "executor", "isolamento",
                       "garantia", "veredito", "drift", "ref", "intervalo", "head_anterior",
                       "conclusao", "status", "repo", "serie", "cas_esperados", "labels",
-                      "motivo_rodada", "situacao", "run_url", "comentario_id"}
+                      "motivo_rodada", "situacao", "comentario_id", "motivos", "codigos",
+                      "alterados", "entradas_nao_sensiveis", "visibilidade"}
 
 
 def procurar_segredo(obj):
@@ -1115,7 +1118,18 @@ def sanitizar(obj, repo, prefixo, alterados, restritos=frozenset()):
                 out[k] = sanitizar(v, repo, ptr, alterados, restritos)
         return out
     if isinstance(obj, list):
-        return [sanitizar(v, repo, f"{prefixo}/{i}", alterados, restritos) for i, v in enumerate(obj)]
+        chave = prefixo.rsplit("/", 1)[-1]
+        out = []
+        for i, v in enumerate(obj):
+            ptr = f"{prefixo}/{i}"
+            if isinstance(v, str) and chave not in CAMPOS_ESTRUTURAIS:
+                novo = "<restrito>" if ptr in restritos else _redigir_texto(v, repo)
+                if novo != v:
+                    alterados.append(ptr)
+                out.append(novo)
+            else:
+                out.append(sanitizar(v, repo, ptr, alterados, restritos))
+        return out
     return obj
 
 
@@ -1133,6 +1147,11 @@ def _restritos_de_seguranca(rr):
             citadas |= set(a.get("evidencias") or [])
             for ev in a.get("historico") or []:
                 citadas |= set(ev.get("evidencias") or [])
+    expansoes = {a.get("expansao") for a in rr.get("achados") or []
+                 if isinstance(a, dict) and a.get("categoria") == "seguranca"}
+    for i, x in enumerate(rr.get("expansoes") or []):
+        if isinstance(x, dict) and (x.get("id") in expansoes or x.get("tipo") == "risco-de-seguranca"):
+            ptrs.add(f"/resultado/expansoes/{i}/motivo")
     for i, e in enumerate(rr.get("evidencias") or []):
         if isinstance(e, dict) and e.get("id") in citadas:
             for campo in ("trecho", "resumo", "saida", "comando", "erro", "teste", "motivo_escopo"):
@@ -1140,13 +1159,24 @@ def _restritos_de_seguranca(rr):
     return ptrs
 
 
-def remover_integridade_sensivel(obj, prefixo, alterados):
-    """Tira hash e tamanho das entradas ignoradas sensíveis ou desconhecidas."""
+def declaradas_nao_sensiveis(entrada):
+    pol = entrada.get("politica_publicacao") if isinstance(entrada, dict) else None
+    return list((pol or {}).get("entradas_nao_sensiveis") or [])
+
+
+def remover_integridade_sensivel(obj, prefixo, alterados, declaradas=()):
+    """Tira hash e tamanho das entradas ignoradas sensíveis ou desconhecidas.
+    Uma entrada só é `nao-sensivel` se o projeto a declarou assim (lista
+    `entradas_nao_sensiveis` da política); a autodeclaração vira `desconhecida`."""
     if isinstance(obj, dict):
         if "entradas_ignoradas" in obj and isinstance(obj["entradas_ignoradas"], list):
             for i, ig in enumerate(obj["entradas_ignoradas"]):
                 if not isinstance(ig, dict):
                     continue
+                if ig.get("sensibilidade") == "nao-sensivel" and not (
+                        isinstance(ig.get("caminho"), str) and declaradas and cruza(declaradas, [ig["caminho"]])):
+                    ig["sensibilidade"] = "desconhecida"
+                    alterados.append(f"{prefixo}/entradas_ignoradas/{i}/sensibilidade")
                 if ig.get("sensibilidade", "desconhecida") != "nao-sensivel":
                     for campo in ("integridade_antes", "integridade_depois"):
                         if ig.get(campo) is not None:
@@ -1159,10 +1189,10 @@ def remover_integridade_sensivel(obj, prefixo, alterados):
                         del ig[campo]
                         alterados.append(f"{prefixo}/entradas_ignoradas/{i}/{campo}")
         for k, v in obj.items():
-            remover_integridade_sensivel(v, f"{prefixo}/{k}", alterados)
+            remover_integridade_sensivel(v, f"{prefixo}/{k}", alterados, declaradas)
     elif isinstance(obj, list):
         for i, v in enumerate(obj):
-            remover_integridade_sensivel(v, f"{prefixo}/{i}", alterados)
+            remover_integridade_sensivel(v, f"{prefixo}/{i}", alterados, declaradas)
 
 
 # ---------------------------------------------------------------------------
@@ -1170,6 +1200,9 @@ def remover_integridade_sensivel(obj, prefixo, alterados):
 # ---------------------------------------------------------------------------
 
 def construir_envelope(bruto, entrada, anterior_rr, parcial, publicar):
+    # o segredo é procurado antes de qualquer redação, no bruto e na entrada
+    if SEGREDOS.search(bruto.decode("utf-8", "replace")) or procurar_segredo(entrada):
+        raise Falha(EXIT_LIMITE, "a tentativa contém um padrão de segredo; nada foi guardado")
     motivos, estado, resultado = [], None, None
     if parcial:
         estado, motivos = "parcial", ["teto-de-turnos"]
@@ -1200,7 +1233,7 @@ def construir_envelope(bruto, entrada, anterior_rr, parcial, publicar):
         "falha": None if resultado is not None else {"codigos": motivos, "tamanho_bruto": len(bruto)},
     }
     alterados = []
-    remover_integridade_sensivel(env, "", alterados)
+    remover_integridade_sensivel(env, "", alterados, declaradas_nao_sensiveis(entrada))
     # o texto livre dos achados de segurança e o que eles citam nunca é publicado
     restritos = _restritos_de_seguranca(env["resultado"]) if publicar else frozenset()
     env = sanitizar(env, entrada["projeto"]["repo"], "", alterados, restritos)
@@ -1407,6 +1440,8 @@ def contar_correcoes(repo, saida, entrada):
 
 
 def classificar(entrada, envelopes, repo, anterior_explicito=None):
+    entrada = json.loads(json.dumps(entrada))
+    remover_integridade_sensivel(entrada, "", [], declaradas_nao_sensiveis(entrada))
     saida, validos = revalidar_serie(envelopes)
     anterior = selecionar_anterior(saida, validos_antes(validos, entrada["rodada"]))
     if anterior_explicito is not None and anterior is not None and \
@@ -1570,6 +1605,8 @@ def avaliar_gate(env, entrada, envelopes, repo):
     execucao = hist_entrada.get("execucao") if isinstance(hist_entrada, dict) else None
     if not execucao or not execucao.get("fonte") or not execucao.get("id") or execucao.get("status") != "succeeded":
         bloqueios.add("execucao-nao-confirmada")
+    if not execucao_confirmada(entrada):
+        bloqueios.add("execucao-nao-confirmada")
     if env["projeto"] != entrada["projeto"]:
         bloqueios.add("projeto")
     if env["issue"] != entrada["issue"]:
@@ -1607,7 +1644,7 @@ def avaliar_gate(env, entrada, envelopes, repo):
     # CI (R06)
     ci = entrada["ci"]
     if ci is None:
-        falta("ci")
+        bloqueios.add("ci-indeterminado")
     else:
         sit = ci["situacao"]
         if sit == "indeterminado":
@@ -1788,7 +1825,9 @@ def _abrir_dir_seguro(raiz, partes):
     except OSError as e:
         raise Falha(EXIT_GIT, f"custódia insegura ou inexistente ({raiz}): {e.strerror}")
     try:
-        _conferir_dir(fd, raiz)
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode):
+            raise Falha(EXIT_GIT, f"custódia insegura: {raiz} não é um diretório")
         for p in partes:
             try:
                 os.mkdir(p, 0o700, dir_fd=fd)
@@ -1808,11 +1847,13 @@ def _abrir_dir_seguro(raiz, partes):
 
 
 def _conferir_dir(fd, nome):
+    """Diretório da custódia: do próprio usuário e sem acesso de grupo ou de
+    outros. A raiz (o diretório comum do git ou o pai do destino) não é tocada."""
     st = os.fstat(fd)
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
         raise Falha(EXIT_GIT, f"custódia insegura: {nome} não é um diretório do usuário")
     if st.st_mode & 0o077:
-        os.fchmod(fd, 0o700)
+        raise Falha(EXIT_GIT, f"custódia insegura: {nome} tem acesso de grupo ou de outros")
 
 
 def escrever_exclusivo(dir_fd, nome, dados):
@@ -1831,7 +1872,7 @@ def escrever_exclusivo(dir_fd, nome, dados):
         if atual == dados:
             return False
         raise Falha(EXIT_CONFLITO, f"{nome} já existe com outro conteúdo")
-    tmp = f".{nome}.{os.getpid()}.tmp"
+    tmp = f".{nome}.{os.getpid()}.{os.urandom(6).hex()}.tmp"
     fdw = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=dir_fd)
     try:
         with os.fdopen(fdw, "wb") as f:
@@ -1907,6 +1948,8 @@ def validar_remoto(url):
         raise Falha(EXIT_NAO_AUTORIZADO, f"remoto não autorizado nesta subentrega: {url!r} (só remoto local de teste)")
     if not caminho.startswith("/") or "\0" in caminho:
         raise Falha(EXIT_NAO_AUTORIZADO, "remoto local deve ser um caminho absoluto")
+    if "%" in caminho or "%" in os.path.realpath(caminho):
+        raise Falha(EXIT_NAO_AUTORIZADO, "remoto local com % no caminho é recusado (o git o decodificaria)")
     real = os.path.realpath(caminho)
     if not os.path.isdir(real):
         raise Falha(EXIT_INACESSIVEL, f"remoto inacessível: {caminho}")
@@ -1953,7 +1996,7 @@ def _ref_local(real):
 
 def buscar_remoto(trabalho, real):
     """Busca a branch. Devolve o tip ou None (ausente). Erro: inacessível."""
-    ls = subprocess.run(["git", "--git-dir", trabalho, "ls-remote", f"file://{real}",
+    ls = subprocess.run(["git", "--git-dir", trabalho, "ls-remote", real,
                          f"refs/heads/{BRANCH_REMOTA}"], stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE, env=env_git())
     if ls.returncode != 0:
@@ -1961,7 +2004,7 @@ def buscar_remoto(trabalho, real):
     if not ls.stdout.strip():
         return None
     ref = _ref_local(real)
-    fe = subprocess.run(["git", "--git-dir", trabalho, "fetch", "--quiet", "--no-tags", f"file://{real}",
+    fe = subprocess.run(["git", "--git-dir", trabalho, "fetch", "--quiet", "--no-tags", real,
                          f"+refs/heads/{BRANCH_REMOTA}:{ref}"], stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE, env=env_git())
     if fe.returncode != 0:
@@ -1981,7 +2024,7 @@ def _tip_visto(raiz, real):
 
 def _gravar_tip(fd, real, tip):
     nome = sha256_hex(real.encode()) + ".tip"
-    tmp = f".{nome}.{os.getpid()}"
+    tmp = f".{nome}.{os.getpid()}.{os.urandom(6).hex()}"
     fdw = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=fd)
     with os.fdopen(fdw, "w") as f:
         f.write(tip + "\n")
@@ -2089,7 +2132,7 @@ def publicar(raiz, url, env):
         commit = _commit_um_arquivo(trabalho, tip, caminho, dados, env)
         _falha_injetada("apos-commit")
         push = subprocess.run(["git", "--git-dir", trabalho, "push", "--quiet", "--porcelain",
-                               f"file://{real}", f"{commit}:refs/heads/{BRANCH_REMOTA}"],
+                               real, f"{commit}:refs/heads/{BRANCH_REMOTA}"],
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env_git())
         if push.returncode == 0:
             efetivo = subprocess.run(["git", "--git-dir", real, "rev-parse", f"refs/heads/{BRANCH_REMOTA}"],
@@ -2149,17 +2192,23 @@ def guardar_bruto(raiz, env, bruto):
         os.close(fd)
 
 
-def _dir_serie_local(raiz, issue, serie):
-    return _abrir_dir_seguro(raiz, ["fabrica", "revisoes", f"issue-{issue}", f"serie-{codificar_serie(serie)}"])
+def destino_local(real=None):
+    """Subpasta do registro local: `local` (sem publicação) ou o espelho de um
+    remoto, com a numeração dele. As duas numerações nunca se misturam."""
+    return "local" if real is None else f"origem-{sha256_hex(real.encode())[:16]}"
+
+
+def _dir_serie_local(raiz, issue, serie, destino="local"):
+    return _abrir_dir_seguro(raiz, ["fabrica", "revisoes", f"issue-{issue}", f"serie-{codificar_serie(serie)}", destino])
 
 
 def _nome_local(env):
     return f"r{env['rodada']:03d}-t{env['tentativa']:03d}-{env['head']}.json"
 
 
-def ler_locais(raiz, issue, serie):
+def ler_locais(raiz, issue, serie, destino="local"):
     """Envelopes do registro local da série, conferidos como os remotos."""
-    fd = _dir_serie_local(raiz, issue, serie)
+    fd = _dir_serie_local(raiz, issue, serie, destino)
     try:
         envs = []
         for nome in sorted(os.listdir(fd)):
@@ -2180,17 +2229,17 @@ def ler_locais(raiz, issue, serie):
         os.close(fd)
 
 
-def guardar_local(raiz, env):
+def guardar_local(raiz, env, destino="local"):
     """Registro sanitizado local. Sem tentativa (sem publicação), aloca a
     próxima da rodada com escrita exclusiva; conteúdo idêntico é idempotente."""
-    existentes = ler_locais(raiz, env["issue"], env["serie"])
+    existentes = ler_locais(raiz, env["issue"], env["serie"], destino)
     alvo = sha256_hex(canonico(dict(env, tentativa=0)))
     for e in existentes:
         if e["rodada"] == env["rodada"] and sha256_hex(canonico(dict(e, tentativa=0))) == alvo:
             return e
     if any(e["projeto"] != env["projeto"] for e in existentes):
         raise Falha(EXIT_CONFLITO, "a série local pertence a outro projeto")
-    fd = _dir_serie_local(raiz, env["issue"], env["serie"])
+    fd = _dir_serie_local(raiz, env["issue"], env["serie"], destino)
     try:
         if env["tentativa"]:
             escrever_exclusivo(fd, _nome_local(env), canonico(env))
@@ -2252,10 +2301,21 @@ def cmd_validate(a):
             ant = carregar_arquivo(a.anterior, MAX_ENVELOPE)
         except ErroJson as e:
             raise Falha(EXIT_CORROMPIDO, f"anterior: {e.codigo}")
-        anterior = ant["resultado"] if isinstance(ant, dict) and ant.get("kind") == "review_attempt" else ant
-        e2, ok = validar_resultado(anterior, None, None, "coordenacao")
-        if not ok:
-            raise Falha(EXIT_CORROMPIDO, f"anterior fora do esquema: {e2.codigos()}")
+        if isinstance(ant, dict) and ant.get("kind") == "review_attempt":
+            # envelope: vale o estado recalculado com a entrada histórica dele
+            # (sem o anterior do anterior, que o validate não recebe)
+            anterior = ant.get("resultado")
+            ok_ant = ant.get("estado") == "valido" and isinstance(anterior, dict)
+            if ok_ant:
+                e2, ok = validar_resultado(anterior, ant.get("entrada"), None, "julgador", conferir_anterior=False)
+                ok_ant = ok and not e2
+        else:
+            anterior = ant
+            e2, ok = validar_resultado(anterior, None, None, "coordenacao", conferir_anterior=False)
+            ok_ant = ok and not e2
+        if not ok_ant:
+            print("invalido: ref-reaproveitada o anterior informado não é um resultado válido")
+            return EXIT_INVALIDO
     erros, _ = validar_resultado(rr, entrada, anterior, a.fase)
     if erros:
         for c, d in erros.itens:
@@ -2341,16 +2401,19 @@ def cmd_store(a):
     if a.acao == "put":
         entrada = _ler_entrada(a.entrada)
         publicar_remoto = bool(a.remoto)
+        real = None
         if publicar_remoto:
-            validar_remoto(a.remoto)
+            real = validar_remoto(a.remoto)
             _politica(a.politica)
         elif a.politica:
             raise Falha(EXIT_USO, "--politica só faz sentido com --remoto")
         try:
             with open(a.bruto, "rb") as f:
-                bruto = f.read(MAX_OBJETO + 1)
+                bruto = f.read(MAX_BRUTO + 1)
         except OSError as e:
             raise Falha(EXIT_USO, f"não consegui ler o bruto: {e.strerror}")
+        if len(bruto) > MAX_BRUTO:
+            raise Falha(EXIT_LIMITE, f"bruto acima de {MAX_BRUTO} bytes; nada foi guardado")
         if publicar_remoto:
             _, _, _, arquivos = abrir_remoto(raiz, a.remoto)
             envs = envelopes_da_serie(arquivos, entrada["issue"], entrada["serie"])
@@ -2367,9 +2430,9 @@ def cmd_store(a):
             env = dict(env, tentativa=pub["tentativa"])
             res.update(pub)
             res["publicado"] = True
-        gravado = guardar_local(raiz, env)
+        gravado = guardar_local(raiz, env, destino_local(real))
         res["tentativa"] = gravado["tentativa"]
-        res["local"] = _nome_local(gravado)
+        res["local"] = f"{destino_local(real)}/{_nome_local(gravado)}"
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return EXIT_OK
     envs, tip = _historico_store(raiz, a)

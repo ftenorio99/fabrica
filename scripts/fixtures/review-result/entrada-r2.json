@@ -93,5 +93,11 @@
   "pedidos_pendentes": 0,
   "labels": [],
   "motivo_rodada": "correcao",
-  "politica_publicacao": null
+  "politica_publicacao": {
+    "publicar": false,
+    "visibilidade": "desconhecida",
+    "entradas_nao_sensiveis": [
+      "build/issue-state-fixtures.json"
+    ]
+  }
 }
