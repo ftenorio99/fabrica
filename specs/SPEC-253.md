@@ -2,7 +2,7 @@
 
 **Issue:** #253 · **PRD:** F9 (diagnóstico com as fontes atuais) · **Fonte do escopo:** — · **Classe:** implementacao-complexa · **Tamanho:** G
 
-**Status:** rascunho · **Atualizada em:** 2026-11-29
+**Status:** aprovada · **Atualizada em:** 2026-11-29
 
 ## Contexto
 
@@ -331,3 +331,4 @@ nenhum
 
 - 2026-11-29. Criação após triagem assistida no Codex CLI, a partir da baseline 0.68.0.
 - 2026-11-29. Revisão documental R01–R05 após aprovação conceitual do desenho em `d7204578bdd6428db69eeefe23d3ff16fd7db8ae` (blob `164cda254b74e18da2d71e0a07eece9637056e16`). CA1–CA11 preservados, com CA12–CA16 adicionais. Aguarda aprovação normativa.
+- 2026-11-29. Aprovação normativa de R01–R05 e CA1–CA16 no commit `0be81563bddc61eedeefefd5c1ec37d17531f1d3`, blob `2ffbde335bbd396f24ab494172ee52e38712f74b`. [Registro na issue](https://github.com/ftenorio99/fabrica/issues/253#issuecomment-7262275361)
