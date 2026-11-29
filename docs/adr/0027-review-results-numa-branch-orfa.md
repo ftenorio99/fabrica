@@ -1,48 +1,105 @@
-# ADR 0027: Review Results guardados numa branch órfã do projeto
+# ADR 0027: Review Results sob custódia local e publicação autorizada numa branch órfã
 
 **Status:** proposto · **Data:** 2026-11-29 · **Origem:** issue #134
 
 ## Contexto
-O [ADR 0024](0024-contrato-de-revisao-agnostico-de-runtime.md) define o Review Result v1 e deixa o armazenamento para a #134 e a B3. Ele exige três coisas:
+O [ADR 0024](0024-contrato-de-revisao-agnostico-de-runtime.md) define o Review Result v1 e deixa o armazenamento para a #134 e a B3. Ele exige:
 - **integridade:** o objeto guardado é o que o julgador devolveu, com a validade e o gate da coordenação;
 - **rastreabilidade:** cada rodada liga-se ao head e ao PR;
-- **recuperação:** a rodada seguinte acha o objeto anterior em outra sessão, em outra máquina ou no job do dispatcher, sem depender da conversa.
+- **recuperação:** a rodada seguinte acha o anterior em outra sessão, em outra máquina ou no dispatcher.
 
-Nenhum banco ou serviço novo entra sem necessidade comprovada.
+Nenhum banco ou serviço novo entra sem necessidade.
 
 Restrições que pesam:
-- A primeira rodada do revisor roda antes de o PR existir (`skills/revisar/SKILL.md`, passos 3 a 5).
+- A primeira rodada roda antes do PR.
 - O que entra na branch da issue muda o head revisado e vai para a `main` no squash.
-- O job do dispatcher só empurra para fora da `main` ([ADR 0021](0021-push-na-main-barrado-pelo-proxy-do-job.md)) e não tem credencial nova.
-- A fábrica já guarda os screenshots numa branch órfã ([ADR 0020](0020-screenshots-das-telas-numa-branch-orfa.md)), com gravação por comandos de baixo nível do git em `scripts/publish-screenshots.sh`.
+- O dispatcher só empurra para fora da `main` ([ADR 0021](0021-push-na-main-barrado-pelo-proxy-do-job.md)).
+- A fábrica já usa uma branch órfã para os screenshots ([ADR 0020](0020-screenshots-das-telas-numa-branch-orfa.md)).
+- O resultado de uma revisão pode conter informação sensível: vulnerabilidade ainda não corrigida, log, caminho interno, dado do usuário, configuração, serviço. Um padrão de segredo e um limite de tamanho não bastam para garantir que ela não sai.
 
 ## Decisão
-Cada tentativa de rodada é um arquivo JSON imutável na branch órfã `fabrica-revisoes` do repositório do projeto.
-- **Caminho:** `issue-<nº>/r<rodada, 3 dígitos>-t<tentativa>-<head, 12 caracteres>.json`.
-- **Formato:** JSON canônico (chaves ordenadas, UTF-8, `\n` final).
-- **Integridade:** o SHA-256 dos bytes vai na mensagem do commit (`review-result: issue <n> rodada <k> tentativa <t> head <sha> sha256 <hash>`) e, quando o fluxo publicar no PR, num ponteiro dentro do comentário `fabrica:revisar`. Na leitura, um hash divergente torna o anterior corrompido, e a coordenação escala em vez de seguir.
-- **Escrita:** um commit por arquivo, com índice temporário, sem tocar a branch atual, o índice nem a cópia de trabalho, e push sem force. A recusa *non-fast-forward* é o compare-and-swap: a gravação refaz sobre o `origin` novo, até 3 vezes. Um caminho existente nunca é sobrescrito:
-  - o mesmo conteúdo é idempotente;
-  - conteúdo diferente é conflito.
-- **Tentativas parciais e inválidas:** são guardadas com `validade.resultado: invalido` e nunca são escolhidas como anterior.
-- **Recuperação:** `git fetch origin fabrica-revisoes`. O anterior é a maior rodada da issue com uma tentativa `valido`. Sem nenhuma, a rodada é completa.
-- **Histórico:** só acrescenta. A fábrica não edita nem apaga arquivos da branch.
-- **Segredos:** a gravação recusa padrões de segredo e trechos longos. Variáveis de ambiente nunca entram, e das entradas ignoradas entra só a integridade, nunca o conteúdo.
-- **Acesso:** o script `scripts/review-result.py` (`store put|get|latest|list`) é o único que lê e escreve a branch.
+**Três camadas, separadas:**
+1. **Custódia local de brutos:**
+   - guarda a saída bruta do julgador, os logs e as saídas de comando;
+   - fica em `<git common dir>/fabrica/revisoes-brutos/`, com permissão 0700/0600;
+   - nunca é enviada. No runner descartável do dispatcher, ela termina com o job.
+2. **Registro estruturado e sanitizado:** um envelope `review_attempt` por tentativa, guardado localmente em `<git common dir>/fabrica/revisoes/`. A sanitização:
+   - recusa padrões de segredo;
+   - aplica os limites do contrato;
+   - redige e-mails, IPs, URLs fora do próprio repositório e caminhos absolutos fora da worktree;
+   - nunca inclui variáveis de ambiente.
+3. **Publicação remota autorizada:** o mesmo envelope vai para a branch órfã `fabrica-revisoes` do `origin` **só** com uma política explícita do projeto (`publicar: true`) e a visibilidade `private` determinada pela coordenação.
+   - Um repositório público, ou de visibilidade desconhecida, recusa por padrão.
+   - O texto livre dos achados `seguranca` e os trechos que eles citam são publicados como `<restrito>`.
+   - Até a #262, o script só aceita um remoto local de teste.
+
+**Envelope `review_attempt`:**
+- **Campos:** `kind`, `version`, `projeto` (`repo` e `repo_id`), `issue`, `pr`, `serie` (a branch), `rodada`, `tentativa`, `head` (completo), `estado`, `motivos`, `sha256_bruto` e, conforme o estado, `resultado` ou `falha`.
+- **Estados:**
+
+  | `estado` | Quando | Conteúdo |
+  |---|---|---|
+  | `valido` | O Review Result passa na estrutura e na coerência | o Review Result sanitizado |
+  | `julgamento-invalido` | Estrutura válida, coerência violada | o Review Result sanitizado, para auditoria |
+  | `parcial` | O teto de turnos foi atingido | registro de falha |
+  | `malformado` | JSON inválido ou fora do esquema | registro de falha |
+  | `versao-desconhecida` | `version` ou `kind` desconhecidos | registro de falha |
+
+- **O que o envelope não é:**
+  - não muda o Review Result v1;
+  - o `estado` gravado é informativo: quem lê recalcula a validade, e só um envelope recalculado como `valido` serve de anterior ou fornece evidência reutilizável;
+  - o bruto malformado nunca vira Review Result.
+
+**Identidade e caminho:**
+- O caminho é `issue-<nº>/serie-<branch normalizada>/r<NNN>/t<NNN>-<head completo>.json`, em JSON canônico (chaves ordenadas, UTF-8, `\n` final).
+- O SHA-256 dos bytes vai na mensagem do commit (`review-result: issue <n> serie <s> rodada <k> tentativa <t> head <sha> sha256 <hash>`).
+- Caminho e conteúdo com identidade divergente dão `corrompido`.
+- O head completo no caminho elimina a colisão por prefixo.
+
+**Escrita e concorrência:**
+- Cada tentativa é um commit com um único arquivo novo, feito com índice temporário. A branch atual, o índice e a cópia de trabalho não mudam.
+- O push é sem force.
+- O número da tentativa é o maior número da rodada no `origin` recém-lido, mais 1.
+- **Repetição:** só na recusa *non-fast-forward* com o `origin` comprovadamente avançado num novo `fetch`, até 3 vezes. Erro de rede, de autenticação ou de hook falha sem repetir.
+- **Idempotência:** conteúdo idêntico já presente na rodada não cria tentativa nova.
+- **Conflito:** um caminho existente com conteúdo diferente é conflito e nunca é sobrescrito.
+
+**Recuperação:**
+- `git fetch origin fabrica-revisoes`.
+- O anterior é a maior rodada da série com um envelope recalculado como `valido`.
+- Dois `valido` diferentes na mesma rodada são `ambiguo` e escalam; iguais, vale o menor número de tentativa.
+- O histórico pode estar:
+  - `ausente` (sem branch ou série): rodada completa;
+  - `inacessivel` (o `fetch` falhou): para sem decidir;
+  - `corrompido` (hash, JSON ou identidade divergente): escala;
+  - reescrito (o último tip visto, registrado na custódia local, não é ancestral do remoto): escala.
+
+**Imutabilidade:** o push sem force impede a fábrica de reescrever a branch, mas não impede quem tem escrita de forçá-la. A fábrica não promete imutabilidade absoluta. Ela detecta a reescrita e a corrupção e recomenda proteger a branch contra force push.
+
+**Entradas ignoradas sensíveis:** `.env` e outras de sensibilidade `sensivel` ou `desconhecida` não têm hash, conteúdo nem tamanho em nenhum registro.
+- A conferência antes e depois da rodada usa um hash só em memória e na custódia local, e o registro guarda apenas `igual` ou `diferente`.
+- Entre sessões, elas são `verificavel: false`, e as evidências que dependem delas caem pela I11.
+- Só as entradas declaradas `nao-sensivel` pelo projeto têm SHA-256.
+- Não há gerenciamento de chaves.
+
+**Acesso:** o `scripts/review-result.py` (`store put|get|latest|list`) é o único que lê e escreve as camadas.
 
 ## Alternativas consideradas
 | Alternativa | Por que não |
 |---|---|
-| Arquivo na branch da issue | Muda o head revisado, criando um ciclo de invalidação, e entra na `main` pelo squash. |
-| Só o comentário `fabrica:revisar` do PR | Não existe na primeira rodada. Tem limite de tamanho, qualquer edição o muda sem rastro de versão, e a leitura depende da API de comentários. |
-| Artefato do GitHub Actions | Expira, não existe numa sessão local e exige o `run_id` para ser achado. |
-| Pasta local (`.git/fabrica/`) | Não chega ao job do dispatcher nem a outra máquina. |
-| Banco, serviço ou bucket | Conta, credencial e operação novas, sem necessidade comprovada. |
-| Um arquivo mutável por issue | Perderia o histórico das tentativas e exigiria travas para editar. |
+| Publicar sempre na branch órfã, com redação | A redação não garante a ausência de informação sensível, e num repositório público tudo fica exposto. |
+| Arquivo na branch da issue | Muda o head revisado e entra na `main` pelo squash. |
+| Só o comentário `fabrica:revisar` | Não existe na primeira rodada, tem limite de tamanho e é editável sem versão. |
+| Artefato do GitHub Actions | Expira e não existe numa sessão local. |
+| Só a custódia local | Não chega ao dispatcher nem a outra máquina. Fica como o modo padrão quando a publicação não é autorizada, com a recuperação limitada à máquina. |
+| Prefixo do head no caminho | Exigiria tratar colisões. O head completo é curto o bastante. |
+| Presença e tamanho para entradas sensíveis | Não provam integridade. |
+| HMAC ou cifra das entradas sensíveis | Exigiria gerenciamento de chaves. |
+| Banco, serviço ou bucket | Credencial e operação novas, sem necessidade comprovada. |
 
 ## Consequências
-- A rodada seguinte, o `/fabrica:status` e a #253 leem o histórico das revisões sem a conversa e em qualquer runtime que tenha `git`.
-- A branch `fabrica-revisoes` cresce a cada tentativa. A limpeza das issues fechadas fica para depois, como na `fabrica-telas`.
-- Num repositório público, os resultados são públicos como o código. Eles só trazem dados tirados do próprio repositório, e a recusa de segredos é obrigatória.
-- A integridade detecta corrupção e troca acidental. Quem tem escrita no repositório pode reescrever o arquivo e o ponteiro, e esse risco é aceito no mesmo nível da branch da issue.
-- O ponteiro no comentário `fabrica:revisar` muda o formato desse comentário. Isso entra no `skills/status/estados.md` na subentrega que ligar o fluxo (134b).
+- Sem política de publicação, a recuperação entre sessões só funciona na mesma máquina. No dispatcher, toda rodada sem histórico local é completa. Isso é seguro, mas sem economia.
+- Com a política, a rodada seguinte, o `/fabrica:status` e a #253 leem o histórico sem a conversa e em qualquer runtime com `git`.
+- A `fabrica-revisoes` cresce a cada tentativa. A limpeza fica para depois, como na `fabrica-telas`.
+- Entradas sensíveis reduzem o reaproveitamento, porque a I11 derruba as evidências que dependem delas.
+- O ponteiro no comentário `fabrica:revisar` e a política do projeto entram na #262, com o `skills/status/estados.md` e o manual.
