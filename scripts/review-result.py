@@ -5,16 +5,19 @@ Valida, classifica, guarda, recupera, projeta e avalia o gate de um Review
 Result sem nenhum julgamento de modelo. Só usa a biblioteca padrão.
 
 Subcomandos:
-  validate  <resultado> [--entrada <review_input>] [--anterior <envelope>] [--fase julgador|coordenacao]
+  validate  <resultado> [--entrada <review_input>] [--anterior <envelope>] [--fase julgador|coordenacao] [--classificacao <saída do classify>]
   interval  --anterior <sha> --head <sha> [--repo <dir>]
   classify  --entrada <review_input> --historico <pasta> [--anterior <envelope>] [--repo <dir>]
-  gate      --resultado <envelope> --entrada <review_input> --historico <pasta> [--repo <dir>]
+  gate      --snapshot <pasta> --custodia <dir> --resultado <envelope> --entrada <review_input> [--repo <dir>]
+  gate      --catalogo
+  gate      --historico <pasta> --resultado <envelope> --entrada <review_input> [--repo <dir>]  (legado da #134: sempre historico-nao-verificado)
   render    <envelope|resultado>
   stats     <envelope> [--historico <pasta>] [--inicio <ts>] [--fim <ts>] [--coleta <ts>] [--tokens <n> --fonte-tokens <s>]
   store put     --entrada <review_input> --bruto <arquivo> [--parcial] [--remoto <url> --politica <arquivo>] [--custodia <dir>]
   store latest  --issue <n> --serie <branch> [--remoto <url>] [--custodia <dir>]
   store get     --issue <n> --serie <branch> --destino <pasta> [--remoto <url>] [--custodia <dir>]
   store list    --issue <n> --serie <branch> [--remoto <url>] [--custodia <dir>]
+  store snapshot --issue <n> --serie <branch> --saida <pasta> [--remoto <url>] [--custodia <dir>]
 
 Sem --remoto, o store usa só o registro local da custódia (<git common dir>/fabrica).
 Com --remoto, nesta subentrega, só aceita um repositório bare local (file:// ou caminho).
@@ -24,7 +27,8 @@ Os dados entram por arquivo JSON, nunca como texto de argumento (ADR 0008).
 Saídas: 0 ok ou valido; 1 invalido; 2 uso; 3 conflito; 4 corrompido;
 5 segredo ou limite; 6 erro do git, de rede, de autenticação, de hook ou da
 custódia; 7 inacessivel; 8 histórico remoto reescrito; 9 limite-correcoes;
-10 ambiguo; 11 publicação não autorizada.
+10 ambiguo; 11 publicação não autorizada; 12 pendente (reserva aberta);
+13 desatualizado; 14 sem-ancora (as duas últimas, só do `store snapshot`).
 """
 
 import argparse
@@ -41,6 +45,7 @@ import unicodedata
 EXIT_OK, EXIT_INVALIDO, EXIT_USO, EXIT_CONFLITO, EXIT_CORROMPIDO = 0, 1, 2, 3, 4
 EXIT_LIMITE, EXIT_GIT, EXIT_INACESSIVEL, EXIT_REESCRITO = 5, 6, 7, 8
 EXIT_LIMITE_CORRECOES, EXIT_AMBIGUO, EXIT_NAO_AUTORIZADO = 9, 10, 11
+EXIT_PENDENTE, EXIT_DESATUALIZADO, EXIT_SEM_ANCORA = 12, 13, 14
 
 MAX_OBJETO = 4 * 1024 * 1024          # Review Result e review_input
 MAX_ENVELOPE = 9 * 1024 * 1024        # envelope = resultado + entrada + identidade
@@ -220,8 +225,8 @@ class S:
         return ("enum", frozenset(valores), nulo)
 
     @staticmethod
-    def lista(item):
-        return ("lista", item)
+    def lista(item, nulo=False):
+        return ("lista", item, nulo)
 
     @staticmethod
     def obj(campos, opcionais=None, nulo=False):
@@ -246,7 +251,7 @@ class S:
 
 def checar(valor, regra, onde, erros):
     tipo = regra[0]
-    nulo = regra[-1] if tipo in ("texto", "ident", "sha", "int", "bool", "enum", "obj", "caminho") else False
+    nulo = regra[-1] if tipo in ("texto", "ident", "sha", "int", "bool", "enum", "obj", "caminho", "lista") else False
     if tipo == "qualquer":
         return
     if valor is None:
@@ -494,6 +499,27 @@ RESULTADO = S.obj(
 CI_RUN = S.obj({"run_url": S.texto(), "head_sha": S.sha(),
                 "status": S.enum("queued", "in_progress", "completed"),
                 "conclusao": S.texto(nulo=True)})
+# Ciclo de correções (D14): `id` 1 é o ciclo inicial, sem abertura; os seguintes
+# só existem por uma solicitação humana válida, registrada em `abertura`.
+CICLO = S.obj({"id": S.inteiro(1, 999),
+               "abertura": S.obj({"comentario_id": S.inteiro(1, 2**53), "autor": S.texto(),
+                                  "criado_em": S.texto(),
+                                  "sha256_corpo": S.ident(r"^[0-9a-f]{64}$")}, nulo=True),
+               "fonte": S.enum("inicial", "solicitacao-humana")}, nulo=True)
+# Linhas `**Review Result:**` dos comentários `fabrica:revisar` (D12).
+PONTEIROS = S.lista(S.obj({"caminho": S.texto(), "sha256": S.ident(r"^[0-9a-f]{64}$")}), nulo=True)
+# Aprovação da spec lida da timeline (D16). Cada campo `null` é uma leitura que falhou.
+APROVACAO = S.obj({"evento": S.obj({"id": S.inteiro(1, 2**63, nulo=True), "ator": S.texto(),
+                                    "criado_em": S.texto()}, nulo=True),
+                   "aprovador_permissao": S.enum("admin", "maintain", "write", "triage", "read",
+                                                 "none", nulo=True),
+                   "pedido": S.obj({"comentario_id": S.inteiro(1, 2**53), "criado_em": S.texto(),
+                                    "atualizado_em": S.texto(), "commit": S.sha(nulo=True),
+                                    "blob": S.sha(nulo=True)}, nulo=True),
+                   "blob_existe": S.booleano(nulo=True),
+                   "revogada": S.booleano(nulo=True),
+                   "substituida": S.booleano(nulo=True)}, nulo=True)
+LABELS_FECHADAS = ("escalonado", "acao-externa", "precisa-info", "spec-aprovada")
 ENTRADA = S.obj(
     {"kind": S.enum("review_input"), "version": S.qualquer(),
      "projeto": S.obj({"repo": S.ident(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"),
@@ -521,10 +547,15 @@ ENTRADA = S.obj(
                   "runs": S.lista(CI_RUN)}, nulo=True),
      "verificacoes_usuario": S.qualquer(),
      "pedidos_pendentes": S.inteiro(0, 10**6, nulo=True),
-     "labels": S.lista(S.enum("escalonado", "acao-externa")),
+     "labels": S.lista(S.texto(), nulo=True),
      "motivo_rodada": S.enum("correcao", "ci-pendente", "base", "repeticao-invalido",
                              "repeticao-teto", "primeira"),
-     "politica_publicacao": S.qualquer()})
+     "politica_publicacao": S.qualquer()},
+    # Campos aditivos da 262.1 (D10 da SPEC-262): opcionais no esquema, para os
+    # envelopes históricos da #134 continuarem válidos, e exigidos pelo gate.
+    # Quem os preenche é a coordenação (262.2); aqui só se descreve o formato.
+    {"ciclo": CICLO, "ponteiros_publicados": PONTEIROS, "aprovacao": APROVACAO,
+     "nonce": S.ident(r"^[0-9a-f]{32}$", nulo=True)})
 
 ESTADO_RECUSADO = "recusado-confidencialidade"
 ESTADOS_TENTATIVA = ("valido", "julgamento-invalido", "parcial", "malformado", "versao-desconhecida")
@@ -583,6 +614,12 @@ def checar_esquema_entrada(ent, erros):
         erros.add("versao", f"kind {ent.get('kind')!r} e version {ent.get('version')!r}")
         return
     checar(ent, ENTRADA, "entrada", erros)
+    labels = ent.get("labels")
+    if isinstance(labels, list):
+        for i, lb in enumerate(labels):
+            if lb not in LABELS_FECHADAS:
+                # nenhum código do gate sai do texto da entrada (CA8)
+                erros.add("tipo", f"entrada.labels[{i}]: rótulo fora do conjunto fechado")
     vu = ent.get("verificacoes_usuario")
     if not isinstance(vu, list):
         erros.add("tipo", "entrada.verificacoes_usuario: esperava lista")
@@ -1404,15 +1441,7 @@ def carregar_historico(pasta):
             envs.append(carregar_envelope(dados))
         except ErroJson as e:
             raise Falha(EXIT_CORROMPIDO, f"{nome}: {e.codigo} {e.detalhe}")
-    series = {(e["projeto"]["repo_id"], e["issue"], e["serie"]) for e in envs}
-    if len(series) > 1:
-        raise Falha(EXIT_CORROMPIDO, "o histórico mistura séries diferentes")
-    prs = {e["pr"] for e in envs if e["pr"] is not None}
-    if len(prs) > 1:
-        raise Falha(EXIT_CORROMPIDO, "a série tem mais de um PR")
-    chaves = [(e["rodada"], e["tentativa"]) for e in envs]
-    if len(set(chaves)) != len(chaves):
-        raise Falha(EXIT_CORROMPIDO, "tentativas repetidas no histórico")
+    _conferir_serie(envs)
     return envs
 
 
@@ -1479,24 +1508,6 @@ def fatos_da_transicao(repo, a, b, base_sha):
         conta = conta or c
         conflito = conflito or cf
     return conta, conflito, True
-
-
-def contar_correcoes(repo, saida, entrada):
-    """Conta as transições de head entre todas as tentativas guardadas, em
-    qualquer estado, e a transição para o head atual (D1)."""
-    heads = []
-    for env, _, _ in saida:
-        if not heads or heads[-1] != env["head"]:
-            heads.append(env["head"])
-    consumidas, nao_demonstradas = 0, 0
-    for a, b in zip(heads, heads[1:]):
-        conta, _, dem = fatos_da_transicao(repo, a, b, entrada["base"]["sha"])
-        consumidas += int(conta)
-        nao_demonstradas += int(not dem)
-    atual = None
-    if heads:
-        atual = fatos_da_transicao(repo, heads[-1], entrada["head"], entrada["base"]["sha"])
-    return consumidas, atual, nao_demonstradas
 
 
 def classificar(entrada, envelopes, repo, anterior_explicito=None):
@@ -1645,99 +1656,435 @@ def classificar(entrada, envelopes, repo, anterior_explicito=None):
 # Gate (CA8)
 # ---------------------------------------------------------------------------
 
+
 VERDE = {"success", "skipped", "neutral"}
+CATALOGO_VERSAO = 1
+CATALOGO_GRUPOS = (
+    ("resultado-e-execucao", ("resultado-invalido", "execucao-nao-confirmada", "veredito", "modo-nao-suportado")),
+    ("rodada-e-historico", ("rodada", "tentativa", "rodada-superada", "tentativa-superada",
+                            "tentativa-pendente", "resultado-nao-registrado", "historico-nao-verificado",
+                            "historico-inacessivel", "historico-corrompido", "historico-reescrito",
+                            "historico-ambiguo", "historico-lacuna", "historico-desatualizado",
+                            "historico-sem-ancora")),
+    ("identidade", ("projeto", "issue", "serie", "pr", "head", "base")),
+    ("spec", ("spec-nao-aprovada", "spec-indeterminada", "spec-diverge", "cas-incompletos")),
+    ("evidencia", ("evidencia-incompativel",)),
+    ("ci", ("ci-ausente", "ci-pendente", "ci-vermelho", "ci-outro-head", "ci-indeterminado",
+            "sem-ci-sem-verificacao")),
+    ("base", ("base-sobreposicao", "base-conflito")),
+    ("fluxo", ("piso", "dod", "pedido-pendente", "escalonado", "acao-externa", "precisa-info",
+               "limite-correcoes", "entrada-incoerente")),
+)
+# Campos da entrada que não mudam entre o julgamento e o gate (o resto da
+# observação é fresca: base.sha, base.drift, ci, verificacoes_usuario,
+# pedidos_pendentes, labels, politica_publicacao e ponteiros_publicados).
+CAMPOS_DIVERGENTES = ("cas_esperados", "execucao", "arvore", "ambiente_atual", "dod_blob",
+                      "motivo_rodada", "ciclo")
+CAMPOS_INCOMPLETOS = ("base.drift", "pedidos_pendentes", "ciclo", "labels")
+CATALOGO_CODIGOS = frozenset(
+    [c for _, cs in CATALOGO_GRUPOS for c in cs]
+    + [f"entrada-divergente:{c}" for c in CAMPOS_DIVERGENTES]
+    + [f"entrada-incompleta:{c}" for c in CAMPOS_INCOMPLETOS])
+IMPLICACOES = (("rodada", ("resultado-invalido",)),
+               ("resultado-nao-registrado", ("resultado-invalido",)),
+               ("historico-*", ("resultado-invalido",)))
+# Códigos de bloqueio fora do catálogo que a composição descartou (só os testes leem)
+FORA_DO_CATALOGO = []
 
 
-def avaliar_gate(env, entrada, envelopes, repo):
-    bloqueios = set()
+def catalogo():
+    return {"versao": CATALOGO_VERSAO,
+            "grupos": [{"grupo": g, "codigos": list(cs)} for g, cs in CATALOGO_GRUPOS],
+            "parametrizados": {"entrada-divergente": list(CAMPOS_DIVERGENTES),
+                               "entrada-incompleta": list(CAMPOS_INCOMPLETOS)},
+            "implicacoes": [{"codigo": c, "implica": list(i)} for c, i in IMPLICACOES]}
 
-    def falta(campo):
-        bloqueios.add(f"entrada-incompleta:{campo}")
 
-    # identidade da rodada julgada (D12): o envelope tem de ser da rodada que a
-    # coordenação espera; a autorização nunca passa de uma rodada para outra
+def compor_bloqueios(codigos):
+    """Composição final: implicações fixas e fechamento no catálogo. Um código
+    fora do catálogo nunca sai (falha fechada: vira resultado-invalido)."""
+    saida = set()
+    for c in codigos:
+        if c in CATALOGO_CODIGOS:
+            saida.add(c)
+        else:
+            FORA_DO_CATALOGO.append(c)
+            saida.add("resultado-invalido")
+    if any(c.startswith("historico-") or c in ("rodada", "resultado-nao-registrado") for c in saida):
+        saida.add("resultado-invalido")
+    return sorted(saida)
+
+
+def _sha_env(env):
+    return sha256_hex(canonico(env))
+
+
+def _chave(env):
+    return (env["rodada"], env["tentativa"])
+
+
+def _entrada_comparavel(entrada, hist_e):
+    """A entrada atual passada pela mesma sanitização do envelope, para comparar
+    com a `entrada` gravada nele."""
+    ent = json.loads(json.dumps(entrada))
+    remover_integridade_sensivel(ent, "", [], declaradas_nao_sensiveis(hist_e))
+    return sanitizar(ent, hist_e.get("projeto", {}).get("repo") or entrada["projeto"]["repo"], "", [])
+
+
+def _ciclo_de(env):
+    ent = env.get("entrada") if isinstance(env, dict) else None
+    ciclo = ent.get("ciclo") if isinstance(ent, dict) else None
+    if isinstance(ciclo, dict) and isinstance(ciclo.get("id"), int):
+        return ciclo
+    return {"id": 1, "abertura": None, "fonte": "inicial"}
+
+
+def _ciclo_incoerente(ciclo, anteriores):
+    """Motivo da incoerência do ciclo declarado contra o histórico (D14), ou None.
+    O gate confere a forma e a coerência com o histórico: só a coordenação
+    (262.2) tem como provar a solicitação humana."""
+    if ciclo["fonte"] == "inicial" and (ciclo["id"] != 1 or ciclo["abertura"] is not None):
+        return "ciclo inicial com id diferente de 1 ou com abertura"
+    if ciclo["fonte"] == "solicitacao-humana" and (ciclo["id"] < 2 or ciclo["abertura"] is None):
+        return "ciclo aberto sem solicitação válida registrada"
+    ciclos = [_ciclo_de(e) for e in anteriores]
+    ids = [c["id"] for c in ciclos]
+    if ids != sorted(ids):
+        return "o histórico tem ciclo que diminui"
+    maior = ids[-1] if ids else 1
+    if not ids and ciclo["id"] != 1:
+        return "ciclo sem correspondência no histórico vazio"
+    if ciclo["id"] < maior:
+        return "o ciclo diminuiu"
+    if ciclo["id"] > maior + 1:
+        return "o ciclo pula números"
+    usados = [c["abertura"] for c in ciclos if c["abertura"]]
+    if ciclo["id"] == maior:
+        atual = next((c["abertura"] for c in ciclos if c["id"] == maior), None) if ids else None
+        if ids and atual != ciclo["abertura"]:
+            return "a abertura do ciclo difere da registrada no histórico"
+    else:
+        ab = ciclo["abertura"]
+        if ab is None:
+            return "ciclo novo sem solicitação registrada"
+        if any(u["comentario_id"] == ab["comentario_id"] or u["sha256_corpo"] == ab["sha256_corpo"]
+               for u in usados):
+            return "solicitação já usada por outro ciclo ou com corpo repetido"
+    return None
+
+
+def contar_correcoes_ciclos(repo, saida, entrada):
+    """Transições de head entre todas as tentativas (D1 da SPEC-134), por ciclo
+    (D14 da SPEC-262): cada transição pertence ao ciclo da primeira tentativa
+    do head novo. Devolve (total, por_ciclo, atual, nao_demonstradas)."""
+    heads = []
+    for env, _, _ in saida:
+        if not heads or heads[-1][0] != env["head"]:
+            heads.append((env["head"], _ciclo_de(env)["id"]))
+    total, nao_dem, por_ciclo = 0, 0, {}
+    for (a, _), (b, cid) in zip(heads, heads[1:]):
+        conta, _, dem = fatos_da_transicao(repo, a, b, entrada["base"]["sha"])
+        total += int(conta)
+        por_ciclo[cid] = por_ciclo.get(cid, 0) + int(conta)
+        nao_dem += int(not dem)
+    atual = None
+    if heads:
+        atual = fatos_da_transicao(repo, heads[-1][0], entrada["head"], entrada["base"]["sha"])
+    return total, por_ciclo, atual, nao_dem
+
+
+def contar_correcoes(repo, saida, entrada):
+    """Conta as transições de head entre todas as tentativas guardadas, em
+    qualquer estado, e a transição para o head atual (D1)."""
+    total, _, atual, nao_dem = contar_correcoes_ciclos(repo, saida, entrada)
+    return total, atual, nao_dem
+
+
+def _expectativa_da_classificacao(rr, classif):
+    """Listas de evidências invalidadas e não reutilizadas que o `classify`
+    exige do resultado, dado o modo dele. Ignora as evidências de tentativas
+    inválidas (informativas)."""
+    inval, naoreut = {}, {}
+    for ev in classif.get("evidencias") or []:
+        classe = ev.get("classe")
+        if classe == "de-resultado-invalido":
+            continue
+        if classe == "invalidada":
+            inval[ev["id"]] = sorted(set(ev.get("regras") or []), key=lambda r: int(r[1:]))
+        elif classe == "reutilizavel":
+            if rr.get("modo") == "completa":
+                naoreut[ev["id"]] = "rodada-completa"
+        else:
+            naoreut[ev["id"]] = ev.get("motivo")
+    return inval, naoreut
+
+
+def conferir_classificacao(rr, classif):
+    """Confere a evidência do resultado contra a saída do `classify` (CA7).
+    Devolve a lista de divergências; vazia quando coerente."""
+    if not isinstance(classif, dict) or not isinstance(classif.get("evidencias"), list):
+        return ["a classificação não é a saída do classify"]
+    div = []
+    inval, naoreut = _expectativa_da_classificacao(rr, classif)
+    atuais = {i["id"]: sorted(set(i["regras"]), key=lambda r: int(r[1:])) for i in rr["evidencias_invalidadas"]}
+    if atuais != inval:
+        div.append("evidencias_invalidadas diferem das invalidadas pelo classify")
+    atuais_n = {i["id"]: i["motivo"] for i in rr["evidencias_nao_reutilizadas"]}
+    if atuais_n != naoreut:
+        div.append("evidencias_nao_reutilizadas diferem das do classify")
+    if rr["modo"] == "completa" and any(e.get("reaproveitada_de") is not None for e in rr["evidencias"]):
+        div.append("evidência reaproveitada numa rodada completa")
+    proibidas = set(inval) | set(naoreut)
+    citadas = set()
+    for c in rr["cas"]:
+        citadas |= set(c["evidencias"])
+    for d in rr["dod"]:
+        citadas |= set(d["evidencias"])
+    for a in rr["achados"]:
+        citadas |= set(a["evidencias"])
+        for h in a["historico"]:
+            if h["rodada"] == rr["rodada"]:
+                citadas |= set(h.get("evidencias") or [])
+    if citadas & proibidas:
+        div.append("prova atual cita evidência anterior invalidada ou não reutilizável")
+    return div
+
+
+def _historico_antes(serie_envs, env):
+    return [e for e in serie_envs if _chave(e) < _chave(env)]
+
+
+def _codigos_classificacao(env, serie_envs, repo):
+    """Recalcula o `classify` da tentativa (entrada histórica e o histórico
+    anterior a ela; é o mesmo `classificar` do store, sem segunda
+    implementação) e devolve os códigos do gate."""
+    cod = set()
+    try:
+        classif, _ = classificar(env["entrada"], _historico_antes(serie_envs, env), repo)
+    except Falha as f:
+        if f.codigo == EXIT_AMBIGUO:
+            cod.add("historico-ambiguo")
+        elif f.codigo == EXIT_CONFLITO:
+            cod.add("historico-lacuna")
+        else:
+            cod.add("resultado-invalido")
+        return cod
+    if classif.get("entrada_incoerente"):
+        cod.add("entrada-incoerente")
+        return cod
+    if classif.get("modo") == "bloqueado":
+        # a rodada julgada seria a terceira correção do ciclo: o orçamento do gate decide
+        return cod
+    if conferir_classificacao(env["resultado"], classif):
+        cod.add("evidencia-incompativel")
+    return cod
+
+
+RE_TS = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+PERMISSOES_APROVADOR = ("admin", "maintain", "write")
+
+
+def _codigos_spec(rr, entrada, hist_e, labels):
+    """Aprovação normativa (D16), só a avaliação determinística. A label nunca
+    basta, a branch candidata nunca é fonte, e registro insuficiente bloqueia.
+    A permissão de escrita só diz que o login pode escrever; não prova que ele
+    seja uma pessoa."""
+    aprovada = entrada["spec_aprovada"]
+    if aprovada is None or not aprovada.get("fonte"):
+        return {"spec-indeterminada"}
+    ap = entrada.get("aprovacao")
+    spec_julgada = rr["spec"] if rr is not None else (hist_e or {}).get("spec")
+    spec_atual = dict(entrada["spec"])
+    spec_atual.pop("aprovada", None)
+    diverge = False
+    if isinstance(spec_julgada, dict):
+        julg = dict(spec_julgada)
+        julg.pop("aprovada", None)
+        if _identidade_spec(julg) != _identidade_spec(spec_atual):
+            diverge = True
+        if rr is not None and not _aprovada_confere(rr["spec"], aprovada):
+            diverge = True
+    if not _aprovada_confere(spec_atual, aprovada):
+        diverge = True
+    # D16: cada conferência que falha por falta de registro dá spec-indeterminada
+    if not isinstance(ap, dict):
+        return {"spec-indeterminada"} | ({"spec-diverge"} if diverge else set())
+    ev, ped = ap.get("evento"), ap.get("pedido")
+    indet = False
+    if not isinstance(ev, dict) or not RE_TS.match(ev.get("criado_em") or "") or not ev.get("ator"):
+        indet = True
+    if ap.get("aprovador_permissao") not in PERMISSOES_APROVADOR:
+        indet = True
+    if not isinstance(ped, dict) or not RE_TS.match(ped.get("criado_em") or "") \
+            or not RE_TS.match(ped.get("atualizado_em") or ""):
+        indet = True
+    if not indet:
+        # pedido anterior ao evento e sem edição posterior a ele
+        if not ped["criado_em"] < ev["criado_em"] or not ped["atualizado_em"] < ev["criado_em"]:
+            indet = True
+        if aprovada["blob"] is None and entrada["spec"].get("tipo") == "completa":
+            indet = True
+        if entrada["spec"].get("tipo") == "completa":
+            if ped.get("commit") is None:
+                indet = True
+            if ped.get("blob") != aprovada.get("blob"):
+                diverge = True  # o blob do pedido é o aprovado; o declarado difere dele
+        elif ped.get("comentario_id") != aprovada.get("comentario_id"):
+            indet = True
+    if ap.get("blob_existe") is not True and entrada["spec"].get("tipo") == "completa":
+        indet = True
+    cod = set()
+    if indet:
+        cod.add("spec-indeterminada")
+    if ap.get("revogada") is None or ap.get("substituida") is None:
+        cod.add("spec-indeterminada")
+    elif ap["revogada"] or ap["substituida"]:
+        cod.add("spec-nao-aprovada")
+    if labels is not None and "spec-aprovada" not in labels:
+        cod.add("spec-nao-aprovada")
+    if diverge:
+        cod.add("spec-diverge")
+    return cod
+
+
+def _por_rodada_ambiguo(saida):
+    """Dois válidos diferentes na mesma rodada são ambíguos (qualquer rodada)."""
+    por = {}
+    for e, est, _ in saida:
+        if est == "valido":
+            por.setdefault(e["rodada"], set()).add(sha256_hex(canonico(dict(e, tentativa=0))))
+    return any(len(v) > 1 for v in por.values())
+
+
+def avaliar_gate(env, entrada, envelopes, repo, verificacao=None):
+    """Decisão do gate. `verificacao` é o resultado da verificação do snapshot
+    ({"codigos": {...}, "abandonadas": [(rodada, tentativa)]}); sem ela (o
+    `--historico` antigo), o histórico é `nao-verificado`."""
+    if verificacao is None:
+        verificacao = {"codigos": {"historico-nao-verificado"}, "abandonadas": []}
+    b = set(verificacao["codigos"])
+    falta = lambda campo: b.add(f"entrada-incompleta:{campo}")
+    hist_e = env.get("entrada") if isinstance(env.get("entrada"), dict) else None
+    rr = env.get("resultado")
+
+    # --- continuidade e posição do envelope na série ---------------------------
+    alvo = _sha_env(env)
+    no_historico = any(_sha_env(e) == alvo for e in envelopes)
+    mesma_chave = [e for e in envelopes if _chave(e) == _chave(env) and _sha_env(e) != alvo]
+    serie_envs = list(envelopes) if (no_historico or mesma_chave) else list(envelopes) + [env]
+    if not no_historico:
+        b.add("resultado-nao-registrado")
+    if mesma_chave:
+        b.add("historico-ambiguo")
+    if lacuna_de_rodadas(serie_envs, env["rodada"]) or lacuna_de_rodadas(envelopes, entrada["rodada"]):
+        b.add("historico-lacuna")
+    saida, validos = revalidar_serie(serie_envs)
+    if _por_rodada_ambiguo(saida):
+        b.add("historico-ambiguo")
+    # só a última tentativa autoriza (I1): rodada e tentativa superadas
+    chaves = [_chave(e) for e in serie_envs] + [_chave(env)] + [tuple(c) for c in verificacao["abandonadas"]]
+    maxima = max(chaves)
+    if env["rodada"] < maxima[0]:
+        b.add("rodada-superada")
+    elif env["rodada"] == maxima[0] and env["tentativa"] < maxima[1]:
+        b.add("tentativa-superada")
+
+    # --- identidade (I2, I3, I9, I10) ------------------------------------------
     if env["rodada"] != entrada["rodada"]:
-        bloqueios.update(("rodada", "resultado-invalido"))
-    # continuidade a partir da identidade do envelope: o histórico mais o
-    # próprio envelope, quando ele ainda não está lá, sem buraco até a rodada dele
-    alvo_env = sha256_hex(canonico(env))
-    no_historico = any(sha256_hex(canonico(e)) == alvo_env for e in envelopes)
-    serie_julgada = list(envelopes) if no_historico else list(envelopes) + [env]
-    if lacuna_de_rodadas(serie_julgada, env["rodada"]) or lacuna_de_rodadas(envelopes, entrada["rodada"]):
-        bloqueios.add("historico-lacuna")
-    saida, validos = revalidar_serie(envelopes)
-    chave = (env["rodada"], env["tentativa"])
+        b.add("rodada")
+    if entrada["tentativa"] is None or env["tentativa"] != entrada["tentativa"]:
+        b.add("tentativa")
+    if env["projeto"] != entrada["projeto"]:
+        b.add("projeto")
+    if env["issue"] != entrada["issue"]:
+        b.add("issue")
+    if env["serie"] != entrada["serie"]:
+        b.add("serie")
+    if entrada["pr"] is None:
+        b.add("pr")
+    elif env["pr"] not in (None, entrada["pr"]):
+        b.add("pr")
+    if env["head"] != entrada["head"]:
+        b.add("head")
+    if hist_e is not None:
+        base_julgada = hist_e.get("base") or {}
+        if base_julgada.get("ref") != entrada["base"]["ref"] or \
+                base_julgada.get("merge_base") != entrada["base"]["merge_base"]:
+            b.add("base")
+        comp = _entrada_comparavel(entrada, hist_e)
+        for campo in CAMPOS_DIVERGENTES:
+            if canonico(hist_e.get(campo)) != canonico(comp.get(campo)):
+                b.add(f"entrada-divergente:{campo}")
+    else:
+        b.add("base")
+
+    # --- validade recalculada (I7) ---------------------------------------------
     estado_atual = None
     for e, est, _ in saida:
-        if (e["rodada"], e["tentativa"]) == chave and sha256_hex(canonico(e)) == sha256_hex(canonico(env)):
+        if _chave(e) == _chave(env) and _sha_env(e) == alvo:
             estado_atual = est
     if estado_atual is None:
-        # a tentativa não está no histórico: revalida contra o anterior dela
         try:
             ant = selecionar_anterior(saida, validos_antes(validos, env["rodada"]))
         except Falha:
             ant = None
-            bloqueios.add("resultado-invalido")
+            b.add("historico-ambiguo")
         estado_atual, _ = _recalcular(env, ant)
-    rr = env.get("resultado")
-    if estado_atual != "valido" or rr is None:
-        bloqueios.add("resultado-invalido")
-    hist_entrada = env.get("entrada") or {}
-    execucao = hist_entrada.get("execucao") if isinstance(hist_entrada, dict) else None
-    if not execucao or not execucao.get("fonte") or not execucao.get("id") or execucao.get("status") != "succeeded":
-        bloqueios.add("execucao-nao-confirmada")
-    if not execucao_confirmada(entrada):
-        bloqueios.add("execucao-nao-confirmada")
-    if env["projeto"] != entrada["projeto"]:
-        bloqueios.add("projeto")
-    if env["issue"] != entrada["issue"]:
-        bloqueios.add("issue")
-    if entrada["pr"] is None:
-        bloqueios.add("pr")
-    elif env["pr"] not in (None, entrada["pr"]):
-        bloqueios.add("pr")
-    if env["head"] != entrada["head"]:
-        bloqueios.add("head")
-    base_julgada = (env.get("entrada") or {}).get("base") or {}
-    if base_julgada.get("ref") != entrada["base"]["ref"] or \
-            base_julgada.get("merge_base") != entrada["base"]["merge_base"]:
-        bloqueios.add("base")
+    valido = estado_atual == "valido" and rr is not None
+    if not valido:
+        b.add("resultado-invalido")
+
+    # --- execução (I8) ---------------------------------------------------------
+    exec_hist = (hist_e or {}).get("execucao")
+    if not execucao_confirmada(hist_e) or not execucao_confirmada(entrada):
+        b.add("execucao-nao-confirmada")
+    elif (exec_hist["fonte"], exec_hist["id"]) != (entrada["execucao"]["fonte"], entrada["execucao"]["id"]):
+        b.add("execucao-nao-confirmada")
+
+    # --- resultado: veredito, modo, piso, DoD, CAs (I12, I13, I18) -------------
+    labels = entrada["labels"]
     if rr is not None:
         if rr["veredito"] != "aprovar" or rr["head"] != entrada["head"]:
-            bloqueios.add("veredito")
+            b.add("veredito")
+        if rr["modo"] != "completa":
+            b.add("modo-nao-suportado")
         if not all(rr["piso"].values()):
-            bloqueios.add("piso")
+            b.add("piso")
         if any(d["estado"] not in ("atendido", "excecao-aprovada", "nao-se-aplica") for d in rr["dod"]):
-            bloqueios.add("dod")
+            b.add("dod")
         if sorted(_ids(rr["cas"])) != sorted(entrada["cas_esperados"]):
-            bloqueios.add("cas-incompletos")
-        aprovada = entrada["spec_aprovada"]
-        if aprovada is None or not aprovada.get("fonte"):
-            bloqueios.add("spec-indeterminada")
-        else:
-            spec_atual = dict(entrada["spec"])
-            spec_atual.pop("aprovada", None)
-            if not _aprovada_confere(rr["spec"], aprovada) or \
-                    _identidade_spec(rr["spec"]) != _identidade_spec(spec_atual):
-                bloqueios.add("spec-diverge")
+            b.add("cas-incompletos")
     else:
-        bloqueios.add("veredito")
-    # CI (R06)
+        b.add("veredito")
+    b |= _codigos_spec(rr, entrada, hist_e, labels)
+
+    # --- classificação e coerência do ciclo (I14, I20) -------------------------
+    if valido and hist_e is not None:
+        b |= _codigos_classificacao(env, serie_envs, repo)
+    ciclo = entrada.get("ciclo")
+    if ciclo is None:
+        falta("ciclo")
+    else:
+        motivo = _ciclo_incoerente(ciclo, _historico_antes(serie_envs, env))
+        if motivo:
+            b.add("entrada-incoerente")
+
+    # --- restrições operacionais (I15 a I18) -----------------------------------
     ci = entrada["ci"]
     if ci is None:
-        bloqueios.add("ci-indeterminado")
+        b.add("ci-indeterminado")
     else:
         sit = ci["situacao"]
         if sit == "indeterminado":
-            bloqueios.add("ci-indeterminado")
+            b.add("ci-indeterminado")
         elif sit == "obrigatorio":
             do_head = [r for r in ci["runs"] if r["head_sha"] == entrada["head"]]
             if not do_head:
-                bloqueios.add("ci-outro-head" if ci["runs"] else "ci-ausente")
+                b.add("ci-outro-head" if ci["runs"] else "ci-ausente")
             elif any(r["status"] != "completed" for r in do_head):
-                bloqueios.add("ci-pendente")
+                b.add("ci-pendente")
             elif any(r["conclusao"] not in VERDE for r in do_head):
-                bloqueios.add("ci-vermelho")
+                b.add("ci-vermelho")
         elif sit == "sem-ci":
             # projeto comprovadamente sem CI: como no fluxo atual, só o CA que
             # esperava o CI precisa da verificação do usuário no head
@@ -1745,33 +2092,45 @@ def avaliar_gate(env, entrada, envelopes, repo):
             usuario = [v for v in entrada["verificacoes_usuario"]
                        if v.get("tipo") == "usuario" and v.get("head") == entrada["head"]]
             if pendente and not usuario:
-                bloqueios.add("sem-ci-sem-verificacao")
+                b.add("sem-ci-sem-verificacao")
     drift = entrada["base"]["drift"]
     tipo_drift = drift.split()[0] if drift.split() else ""
     if tipo_drift == "sobreposicao":
-        bloqueios.add("base-sobreposicao")
+        b.add("base-sobreposicao")
     elif tipo_drift == "conflito":
-        bloqueios.add("base-conflito")
+        b.add("base-conflito")
     elif tipo_drift not in ("em-dia", "atras-sem-sobreposicao"):
         falta("base.drift")
     if entrada["pedidos_pendentes"] is None:
         falta("pedidos_pendentes")
     elif entrada["pedidos_pendentes"] > 0:
-        bloqueios.add("pedido-pendente")
-    for lb in entrada["labels"]:
-        bloqueios.add(lb)
-    # correções já consumidas pelas transições entre as tentativas guardadas;
-    # um head atual diferente do julgado já bloqueia por "head"
-    consumidas, _, _ = contar_correcoes(repo, saida, entrada)
+        b.add("pedido-pendente")
+    if labels is None:
+        falta("labels")
+    else:
+        for lb in ("escalonado", "acao-externa", "precisa-info"):
+            if lb in labels:
+                b.add(lb)
+
+    # --- orçamento: total da issue e do ciclo, separados (I19) -----------------
+    total, por_ciclo, _, _ = contar_correcoes_ciclos(repo, saida, entrada)
+    cid = ciclo["id"] if ciclo is not None else _ciclo_de(env)["id"]
+    no_ciclo = por_ciclo.get(cid, 0)
     escalonar = False
     abertos = rr is not None and any(a["estado"] == "aberto" and a["severidade"] in ("bloqueante", "importante")
                                      for a in rr["achados"])
-    if consumidas >= MAX_CORRECOES and (abertos or rr is None or estado_atual != "valido"):
-        bloqueios.add("limite-correcoes")
+    if no_ciclo >= MAX_CORRECOES and (abertos or rr is None or estado_atual != "valido"):
+        b.add("limite-correcoes")
         escalonar = True
+
+    bloqueios = compor_bloqueios(b)
     return {"pronto_revisao": not bloqueios, "avaliado_em_head": entrada["head"],
-            "bloqueios": sorted(bloqueios), "escalonar": escalonar,
-            "correcoes_consumidas": consumidas}
+            "rodada": env["rodada"], "tentativa": env["tentativa"],
+            "bloqueios": bloqueios, "escalonar": escalonar,
+            "correcoes_total_issue": total, "correcoes_ciclo": no_ciclo,
+            "ciclo": {"id": cid, "fonte": ciclo["fonte"] if ciclo is not None else None},
+            "catalogo_versao": CATALOGO_VERSAO}
+
 
 
 # ---------------------------------------------------------------------------
@@ -2340,6 +2699,417 @@ def guardar_local(raiz, env, destino="local"):
 
 
 # ---------------------------------------------------------------------------
+# Snapshot verificado, âncora local e reservas (D12 e D13 da SPEC-262)
+#
+# O manifesto e os hashes internos provam só a coerência interna de um
+# snapshot. A atualidade se ancora na âncora local (marca d'água por série,
+# gravada só pelo store), nos ponteiros publicados e no tip remoto. A proteção
+# vale contra corrupção, truncamento acidental, corrida e uma coordenação que
+# erra; não vale contra um processo do mesmo UID que reescreve, de forma
+# coordenada, a custódia, a âncora e os comentários (limite declarado).
+# ---------------------------------------------------------------------------
+
+ESTADOS_SNAPSHOT = ("ok", "ok-sem-ancora-previa", "ausente-comprovado", "inacessivel", "corrompido",
+                    "reescrito", "ambiguo", "lacuna", "pendente", "desatualizado", "sem-ancora")
+SNAPSHOT_AUTORIZAVEIS = ("ok", "ok-sem-ancora-previa", "ausente-comprovado")
+CODIGO_DO_ESTADO = {"inacessivel": "historico-inacessivel", "corrompido": "historico-corrompido",
+                    "reescrito": "historico-reescrito", "ambiguo": "historico-ambiguo",
+                    "lacuna": "historico-lacuna", "pendente": "tentativa-pendente",
+                    "desatualizado": "historico-desatualizado", "sem-ancora": "historico-sem-ancora"}
+SAIDA_DO_ESTADO = {"ok": EXIT_OK, "ok-sem-ancora-previa": EXIT_OK, "ausente-comprovado": EXIT_OK,
+                   "inacessivel": EXIT_INACESSIVEL, "corrompido": EXIT_CORROMPIDO,
+                   "reescrito": EXIT_REESCRITO, "ambiguo": EXIT_AMBIGUO, "lacuna": EXIT_CONFLITO,
+                   "pendente": EXIT_PENDENTE, "desatualizado": EXIT_DESATUALIZADO,
+                   "sem-ancora": EXIT_SEM_ANCORA}
+# prioridade quando mais de um estado se aplica (o mais grave primeiro)
+PRIORIDADE_ESTADO = ("inacessivel", "reescrito", "corrompido", "desatualizado", "ambiguo", "lacuna",
+                     "pendente", "sem-ancora")
+ESTADOS_RESERVA = ("reservada", "lancada", "concluida", "persistindo", "persistida", "fechada", "abandonada")
+RESERVA_ABERTA = ("reservada", "lancada", "concluida", "persistindo", "persistida")
+# Formato mínimo do arquivo de reserva que o snapshot reconhece. Quem grava e
+# transita os estados é o `store reserve` (262.2); aqui só se lê.
+RESERVA = S.obj({"kind": S.enum("review_reserva"), "version": S.qualquer(),
+                 "nonce": S.ident(r"^[0-9a-f]{32}$"),
+                 "issue": S.inteiro(1, 10**9), "serie": S.texto(),
+                 "rodada": S.inteiro(1, 999), "tentativa": S.inteiro(1, 999),
+                 "estado": S.enum(*ESTADOS_RESERVA),
+                 "envelope_sha256": S.ident(r"^[0-9a-f]{64}$", nulo=True)})
+NOME_ARQUIVO = re.compile(r"^r([0-9]{3})-t([0-9]{3})-([0-9a-f]{40}|[0-9a-f]{64})\.json$")
+RE_PONTEIRO = re.compile(r"(?:^|/)(?:r([0-9]{3})-t([0-9]{3})-|r([0-9]{3})/t([0-9]{3})-)([0-9a-f]{40}|[0-9a-f]{64})\.json$")
+MANIFESTO = "manifesto.json"
+
+
+def _sha_conjunto(pares):
+    """SHA-256 do conjunto: lista ordenada de [rodada, tentativa, sha256 do arquivo]."""
+    return sha256_hex(canonico(sorted([list(p) for p in pares])))
+
+
+def _gravar_atomico(fd, nome, dados):
+    """Substituição atômica: temporário exclusivo e rename."""
+    tmp = f".{nome}.{os.getpid()}.{os.urandom(6).hex()}.tmp"
+    fdw = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=fd)
+    try:
+        with os.fdopen(fdw, "wb") as f:
+            f.write(dados)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, nome, src_dir_fd=fd, dst_dir_fd=fd)
+    except BaseException:
+        try:
+            os.unlink(tmp, dir_fd=fd)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def _nome_ancora(issue, serie, destino):
+    base = f"ancora-{issue}-{codificar_serie(serie)}"
+    return f"{base}.json" if destino == "local" else f"{base}-{destino}.json"
+
+
+def _nome_registro_snapshot(issue, serie, destino):
+    return f"snapshot-{issue}-{codificar_serie(serie)}-{destino}.json"
+
+
+def ler_ancora(raiz, issue, serie, destino="local"):
+    """(âncora, bytes) ou (None, None). Âncora ilegível ou fora do formato: corrompido."""
+    fd = _abrir_dir_seguro(raiz, ["fabrica", "revisoes"])
+    try:
+        dados = ler_relativo(fd, _nome_ancora(issue, serie, destino), MAX_OBJETO)
+    finally:
+        os.close(fd)
+    if dados is None:
+        return None, None
+    try:
+        anc = carregar_bytes(dados, MAX_OBJETO)
+        ok = (isinstance(anc, dict) and anc.get("kind") == "review_ancora" and anc.get("version") == 1
+              and anc.get("issue") == issue and anc.get("serie") == serie
+              and isinstance(anc.get("maior"), dict) and isinstance(anc.get("tentativas"), list)
+              and all(isinstance(t, list) and len(t) == 3 and isinstance(t[0], int) and isinstance(t[1], int)
+                      and isinstance(t[2], str) for t in anc["tentativas"])
+              and anc.get("sha256_conjunto") == _sha_conjunto([tuple(t) for t in anc["tentativas"]]))
+    except ErroJson:
+        ok = False
+    if not ok:
+        raise Falha(EXIT_CORROMPIDO, "âncora ilegível ou fora do formato")
+    return anc, dados
+
+
+def _montar_ancora(issue, serie, destino, atuais, anterior, tip):
+    """Âncora = união das tentativas já vistas e das presentes: uma tentativa
+    ancorada nunca sai dela, e a marca d'água nunca diminui."""
+    tent = {(r, t): sha for r, t, sha in (anterior["tentativas"] if anterior else [])}
+    for chave, sha in atuais.items():
+        if tent.setdefault(chave, sha) != sha:
+            raise Falha(EXIT_CORROMPIDO, f"a tentativa r{chave[0]}t{chave[1]} ancorada tem outro conteúdo")
+    pares = sorted((r, t, sha) for (r, t), sha in tent.items())
+    maior = max(tent) if tent else None
+    return {"kind": "review_ancora", "version": 1, "issue": issue, "serie": serie, "fonte": destino,
+            "maior": {"rodada": maior[0], "tentativa": maior[1]} if maior else None,
+            "envelopes": len(pares), "tentativas": [list(p) for p in pares],
+            "sha256_conjunto": _sha_conjunto(pares),
+            "tip": tip if tip is not None else (anterior or {}).get("tip")}
+
+
+def atualizar_ancora(raiz, issue, serie, destino, envs, tip=None):
+    """Grava a âncora da série (só o store escreve; substituição atômica)."""
+    anterior, _ = ler_ancora(raiz, issue, serie, destino)
+    atuais = {_chave(e): sha256_hex(canonico(e)) for e in envs}
+    nova = _montar_ancora(issue, serie, destino, atuais, anterior, tip)
+    fd = _abrir_dir_seguro(raiz, ["fabrica", "revisoes"])
+    try:
+        _gravar_atomico(fd, _nome_ancora(issue, serie, destino), canonico(nova))
+    finally:
+        os.close(fd)
+    return nova
+
+
+def ler_reservas(raiz, issue, serie):
+    """Reservas da série. Arquivo fora do formato: corrompido."""
+    fd = _abrir_dir_seguro(raiz, ["fabrica", "revisoes", f"issue-{issue}", f"serie-{codificar_serie(serie)}",
+                                  "reservas"])
+    try:
+        saida = []
+        for nome in sorted(os.listdir(fd)):
+            if not nome.endswith(".json") or nome.startswith("."):
+                continue
+            dados = ler_relativo(fd, nome, MAX_OBJETO)
+            erros = Erros()
+            try:
+                res = carregar_bytes(dados, MAX_OBJETO)
+                checar(res, RESERVA, "reserva", erros)
+            except ErroJson:
+                erros.add("json", "reserva ilegível")
+            if erros or res.get("version") != 1 or res["nonce"] + ".json" != nome \
+                    or res["issue"] != issue or res["serie"] != serie:
+                raise Falha(EXIT_CORROMPIDO, f"reserva fora do formato: {nome}")
+            saida.append(res)
+        return saida
+    finally:
+        os.close(fd)
+
+
+def _conferir_serie(envs):
+    """Consistência interna da série lida (várias séries, PRs ou chaves repetidas)."""
+    series = {(e["projeto"]["repo_id"], e["issue"], e["serie"]) for e in envs}
+    if len(series) > 1:
+        raise Falha(EXIT_CORROMPIDO, "o histórico mistura séries diferentes")
+    prs = {e["pr"] for e in envs if e["pr"] is not None}
+    if len(prs) > 1:
+        raise Falha(EXIT_CORROMPIDO, "a série tem mais de um PR")
+    chaves = [_chave(e) for e in envs]
+    if len(set(chaves)) != len(chaves):
+        raise Falha(EXIT_CORROMPIDO, "tentativas repetidas no histórico")
+
+
+def _abrir_remoto_snapshot(raiz, url, tip_ancorado):
+    """Como `abrir_remoto`, mas devolve o estado em vez de falhar quando o tip
+    voltou para um ancestral (rollback: desatualizado) ou foi reescrito."""
+    real = validar_remoto(url)
+    trabalho = _repo_trabalho(raiz)
+    fd, visto = _tip_visto(raiz, real)
+    try:
+        tip = buscar_remoto(trabalho, real)
+        estado = None
+        for ref in sorted({r for r in (visto, tip_ancorado) if r}):
+            if tip is None:
+                estado = "reescrito"
+            elif ref != tip:
+                if git_existe(trabalho, ref) and git_ancestral(trabalho, tip, ref) is True:
+                    estado = estado or "desatualizado"
+                elif not git_existe(trabalho, ref) or git_ancestral(trabalho, ref, tip) is not True:
+                    estado = "reescrito"
+        arquivos = verificar_cadeia(trabalho, tip)
+        if tip and estado is None:
+            _gravar_tip(fd, real, tip)
+    finally:
+        os.close(fd)
+    return real, tip, arquivos, estado
+
+
+def produzir_snapshot(raiz, issue, serie, remoto, saida):
+    """`store snapshot`: lê o histórico da série (registro local ou remoto), confere
+    contra a âncora e as reservas, grava os envelopes e o manifesto em `saida` e
+    registra na custódia qual execução produziu o snapshot vigente. Devolve o manifesto."""
+    destino, tip, real, estados, motivos, envs = "local", None, None, set(), [], []
+    anc, anc_bytes = None, None
+    try:
+        if remoto:
+            real = validar_remoto(remoto)
+            destino = destino_local(real)
+        anc, anc_bytes = ler_ancora(raiz, issue, serie, destino)
+        if remoto:
+            real, tip, arquivos, est_remoto = _abrir_remoto_snapshot(raiz, remoto, (anc or {}).get("tip"))
+            if est_remoto:
+                estados.add(est_remoto)
+                motivos.append(f"remoto-{est_remoto}")
+            envs = envelopes_da_serie(arquivos, issue, serie)
+        else:
+            envs = ler_locais(raiz, issue, serie)
+        _conferir_serie(envs)
+    except Falha as f:
+        if f.codigo == EXIT_NAO_AUTORIZADO:
+            raise
+        estados.add({EXIT_CORROMPIDO: "corrompido", EXIT_REESCRITO: "reescrito"}.get(f.codigo, "inacessivel"))
+        motivos.append(f"leitura-{f.codigo}")
+        envs = []
+    atuais = {_chave(e): sha256_hex(canonico(e)) for e in envs}
+    pendente_abandonadas = []
+    if not estados:
+        if anc is not None:
+            ancorado = {(r, t): sha for r, t, sha in anc["tentativas"]}
+            maior_anc = (anc["maior"]["rodada"], anc["maior"]["tentativa"]) if anc["maior"] else None
+            for chave, sha in ancorado.items():
+                if atuais.get(chave) != sha:
+                    estados.add("corrompido")
+                    motivos.append(f"ancorada-ausente-ou-diferente-r{chave[0]}t{chave[1]}")
+            for chave in atuais:
+                if chave not in ancorado and maior_anc and chave <= maior_anc:
+                    estados.add("corrompido")
+                    motivos.append(f"fora-da-ancora-r{chave[0]}t{chave[1]}")
+            if _sha_conjunto([(r, t, s) for (r, t), s in atuais.items()]) != anc["sha256_conjunto"] \
+                    and "corrompido" not in estados and not (set(atuais) - set(ancorado)):
+                estados.add("corrompido")
+                motivos.append("sha256-do-conjunto-diverge")
+        saida_envs, validos = revalidar_serie(envs)
+        if _por_rodada_ambiguo(saida_envs):
+            estados.add("ambiguo")
+        if lacuna_de_rodadas(envs):
+            estados.add("lacuna")
+        try:
+            reservas = ler_reservas(raiz, issue, serie)
+        except Falha:
+            estados.add("corrompido")
+            motivos.append("reserva-fora-do-formato")
+            reservas = []
+        if any(r["estado"] in RESERVA_ABERTA for r in reservas):
+            estados.add("pendente")
+        pendente_abandonadas = sorted((r["rodada"], r["tentativa"]) for r in reservas if r["estado"] == "abandonada")
+        if anc is None and envs:
+            if remoto and not estados:
+                anc = atualizar_ancora(raiz, issue, serie, destino, envs, tip)
+                anc_bytes = canonico(anc)
+                estados.add("ok-sem-ancora-previa")
+            else:
+                estados.add("sem-ancora")
+    estado = next((e for e in PRIORIDADE_ESTADO if e in estados), None)
+    if estado is None:
+        estado = "ok-sem-ancora-previa" if "ok-sem-ancora-previa" in estados else (
+            "ausente-comprovado" if not envs and anc is None else "ok")
+    # saída: pasta nova, só do dono
+    pai = os.path.dirname(os.path.abspath(saida)) or "/"
+    nome_saida = os.path.basename(os.path.abspath(saida))
+    fd = _abrir_dir_seguro(pai, [nome_saida])
+    try:
+        if os.listdir(fd):
+            raise Falha(EXIT_CONFLITO, "a pasta do snapshot já tem arquivos")
+        arquivos = {}
+        for e in sorted(envs, key=_chave):
+            dados = canonico(e)
+            escrever_exclusivo(fd, _nome_local(e), dados)
+            arquivos[_nome_local(e)] = sha256_hex(dados)
+        marca = max((_chave(e) for e in envs), default=None)
+        manifesto = {
+            "kind": "review_snapshot", "version": 1, "estado": estado, "motivos": sorted(set(motivos)),
+            "execucao": {"id": os.urandom(16).hex(), "produtor": "review-result.py store snapshot"},
+            "custodia": {"sha256": sha256_hex(os.path.realpath(raiz).encode())},
+            "issue": issue, "serie": serie, "fonte": destino, "tip": tip,
+            "remoto": {"url_sha256": sha256_hex(real.encode())} if real else None,
+            "marca_dagua": {"rodada": marca[0], "tentativa": marca[1]} if marca else None,
+            "arquivos": arquivos,
+            "sha256_conjunto": _sha_conjunto([(e["rodada"], e["tentativa"], arquivos[_nome_local(e)]) for e in envs]),
+            "ancora_vista": ({"sha256": sha256_hex(anc_bytes), "maior": anc["maior"], "tip": anc.get("tip")}
+                             if anc is not None else None),
+            "abandonadas": [list(c) for c in pendente_abandonadas]}
+        dados_m = canonico(manifesto)
+        escrever_exclusivo(fd, MANIFESTO, dados_m)
+    finally:
+        os.close(fd)
+    fdr = _abrir_dir_seguro(raiz, ["fabrica", "revisoes"])
+    try:
+        _gravar_atomico(fdr, _nome_registro_snapshot(issue, serie, destino),
+                        canonico({"id": manifesto["execucao"]["id"], "sha256_manifesto": sha256_hex(dados_m)}))
+    finally:
+        os.close(fdr)
+    return manifesto
+
+
+def verificar_snapshot(pasta, custodia, entrada_ponteiros):
+    """Verificação do snapshot pelo gate (integridade e atualidade). Nunca lança:
+    todo erro de leitura vira código (P7). Devolve (verificacao, envelopes)."""
+    cod, envs, abandonadas = set(), [], []
+
+    def nao_verificado():
+        return {"codigos": cod | {"historico-nao-verificado"}, "abandonadas": abandonadas}, envs
+
+    try:
+        nomes = sorted(os.listdir(pasta))
+    except OSError:
+        return {"codigos": {"historico-inacessivel"}, "abandonadas": []}, []
+    # envelopes legíveis (mesmo com o snapshot suspeito, as outras etapas usam o que há)
+    brutos = {}
+    for nome in nomes:
+        if NOME_ARQUIVO.match(nome):
+            try:
+                with open(os.path.join(pasta, nome), "rb") as f:
+                    brutos[nome] = f.read(MAX_ENVELOPE + 1)
+                envs.append(carregar_envelope(brutos[nome]))
+            except (OSError, ErroJson):
+                cod.add("historico-corrompido")
+                brutos.setdefault(nome, b"")
+    try:
+        _conferir_serie(envs)
+    except Falha:
+        cod.add("historico-corrompido")
+    manifesto = None
+    if MANIFESTO not in nomes:
+        return nao_verificado()
+    try:
+        with open(os.path.join(pasta, MANIFESTO), "rb") as f:
+            dados_m = f.read(MAX_OBJETO + 1)
+        manifesto = carregar_bytes(dados_m, MAX_OBJETO)
+        ok = (isinstance(manifesto, dict) and manifesto.get("kind") == "review_snapshot"
+              and manifesto.get("version") == 1 and manifesto.get("estado") in ESTADOS_SNAPSHOT
+              and isinstance(manifesto.get("arquivos"), dict) and isinstance(manifesto.get("issue"), int)
+              and isinstance(manifesto.get("serie"), str) and isinstance(manifesto.get("execucao"), dict)
+              and isinstance(manifesto.get("custodia"), dict) and isinstance(manifesto["execucao"].get("id"), str))
+    except (OSError, ErroJson):
+        ok = False
+    if not ok:
+        cod.add("historico-corrompido")
+        return nao_verificado()
+    issue, serie, destino = manifesto["issue"], manifesto["serie"], manifesto.get("fonte") or "local"
+    # a custódia indicada é a do snapshot, e ele é o vigente dela (outra execução não vale)
+    try:
+        raiz = raiz_custodia(custodia)
+        if manifesto["custodia"].get("sha256") != sha256_hex(os.path.realpath(raiz).encode()):
+            return nao_verificado()
+        fdr = _abrir_dir_seguro(raiz, ["fabrica", "revisoes"])
+        try:
+            reg = ler_relativo(fdr, _nome_registro_snapshot(issue, serie, destino), MAX_OBJETO)
+        finally:
+            os.close(fdr)
+        reg = carregar_bytes(reg, MAX_OBJETO) if reg is not None else None
+    except (Falha, ErroJson, OSError):
+        return nao_verificado()
+    if not isinstance(reg, dict) or reg.get("id") != manifesto["execucao"]["id"]:
+        return nao_verificado()
+    if reg.get("sha256_manifesto") != sha256_hex(dados_m):
+        cod.add("historico-corrompido")
+    # manifesto contra os arquivos
+    esperado = manifesto["arquivos"]
+    if set(esperado) != set(brutos) or any(sha256_hex(brutos[n]) != h for n, h in esperado.items()):
+        cod.add("historico-corrompido")
+    extras = [n for n in nomes if n != MANIFESTO and not NOME_ARQUIVO.match(n)]
+    if extras:
+        cod.add("historico-corrompido")
+    pares = [(e["rodada"], e["tentativa"], esperado.get(_nome_local(e))) for e in envs]
+    if _sha_conjunto(pares) != manifesto.get("sha256_conjunto"):
+        cod.add("historico-corrompido")
+    abandonadas = [tuple(c) for c in manifesto.get("abandonadas") or []]
+    if manifesto["estado"] in CODIGO_DO_ESTADO:
+        cod.add(CODIGO_DO_ESTADO[manifesto["estado"]])
+    # a âncora atual contra a que o snapshot viu
+    try:
+        anc, anc_bytes = ler_ancora(raiz, issue, serie, destino)
+    except Falha:
+        cod.add("historico-corrompido")
+        anc = None
+        anc_bytes = None
+    vista = manifesto.get("ancora_vista")
+    marca = manifesto.get("marca_dagua")
+    if vista is None and anc is not None:
+        cod.add("historico-desatualizado" if manifesto["estado"] in ("ausente-comprovado", "sem-ancora")
+                else "historico-corrompido")
+    elif vista is not None and anc is None:
+        cod.add("historico-sem-ancora")
+    elif vista is not None and anc is not None and sha256_hex(anc_bytes) != vista.get("sha256"):
+        maior_atual = (anc["maior"]["rodada"], anc["maior"]["tentativa"]) if anc["maior"] else (0, 0)
+        maior_snap = (marca["rodada"], marca["tentativa"]) if marca else (0, 0)
+        if maior_atual >= maior_snap and anc["envelopes"] >= (len(envs)):
+            cod.add("historico-desatualizado")
+        else:
+            cod.add("historico-corrompido")
+    # ponteiros publicados (D12): todo ponteiro da série precisa estar no snapshot com o mesmo SHA-256
+    if entrada_ponteiros is None:
+        cod.add("historico-nao-verificado")
+    else:
+        for p in entrada_ponteiros:
+            m = RE_PONTEIRO.search(p["caminho"])
+            if not m:
+                cod.add("historico-nao-verificado")
+                continue
+            r = int(m.group(1) or m.group(3))
+            t = int(m.group(2) or m.group(4))
+            achado = [h for n, h in esperado.items() if (NOME_ARQUIVO.match(n).group(1),
+                      NOME_ARQUIVO.match(n).group(2)) == (f"{r:03d}", f"{t:03d}")]
+            if not achado or achado[0] != p["sha256"]:
+                cod.add("historico-sem-ancora" if manifesto["estado"] == "ausente-comprovado"
+                        else "historico-corrompido")
+    return {"codigos": cod, "abandonadas": abandonadas}, envs
+
+
+# ---------------------------------------------------------------------------
 # Linha de comando
 # ---------------------------------------------------------------------------
 
@@ -2397,7 +3167,14 @@ def cmd_validate(a):
         if not ok_ant:
             print("invalido: ref-reaproveitada o anterior informado não é um resultado válido")
             return EXIT_INVALIDO
-    erros, _ = validar_resultado(rr, entrada, anterior, a.fase)
+    erros, estrutural = validar_resultado(rr, entrada, anterior, a.fase)
+    if a.classificacao and estrutural:
+        try:
+            classif = carregar_arquivo(a.classificacao, MAX_OBJETO)
+        except ErroJson as e:
+            raise Falha(EXIT_INVALIDO, f"classificacao: {e.codigo} {e.detalhe}")
+        for d in conferir_classificacao(rr, classif):
+            erros.add("classificacao", d)
     if erros:
         for c, d in erros.itens:
             print(f"invalido: {c} {d}")
@@ -2423,10 +3200,32 @@ def cmd_classify(a):
 
 
 def cmd_gate(a):
+    if a.catalogo:
+        print(json.dumps(catalogo(), ensure_ascii=False, indent=2))
+        return EXIT_OK
+    if not (a.resultado and a.entrada) or bool(a.snapshot) == bool(a.historico) \
+            or (a.snapshot and not a.custodia):
+        say("gate exige --resultado, --entrada e (--snapshot com --custodia | --historico), ou --catalogo")
+        return EXIT_USO
     env = _ler_envelope_arquivo(a.resultado)
     entrada = _ler_entrada(a.entrada)
-    envs = carregar_historico(a.historico)
-    print(json.dumps(avaliar_gate(env, entrada, envs, a.repo), ensure_ascii=False, indent=2))
+    try:
+        if a.snapshot:
+            verif, envs = verificar_snapshot(a.snapshot, a.custodia, entrada.get("ponteiros_publicados"))
+        else:
+            verif = None
+            try:
+                envs = carregar_historico(a.historico)
+            except Falha as f:
+                # erro de leitura do histórico antigo vira código (P7): nada autoriza
+                envs = []
+                verif = {"codigos": {"historico-nao-verificado", {EXIT_INACESSIVEL: "historico-inacessivel"}.get(
+                    f.codigo, "historico-corrompido")}, "abandonadas": []}
+        res = avaliar_gate(env, entrada, envs, a.repo, verif)
+    except Exception as e:  # noqa: BLE001  falha fechada: nunca uma exceção sem tratamento
+        say(f"erro interno do gate ({type(e).__name__}); não autorizado")
+        return EXIT_GIT
+    print(json.dumps(res, ensure_ascii=False, indent=2))
     return EXIT_OK
 
 
@@ -2495,6 +3294,9 @@ def _guardar_recusado(raiz, entrada, remoto, real, lacuna):
                 res.update({"publicado": True, "tentativa": pub["tentativa"],
                             "idempotente": pub["idempotente"], "commit": pub["commit"]})
             gravado = guardar_local(raiz, rec, destino_local(real))
+            atualizar_ancora(raiz, rec["issue"], rec["serie"], destino_local(real),
+                             ler_locais(raiz, rec["issue"], rec["serie"], destino_local(real)),
+                             res.get("commit"))
             res.update({"registrado": True, "tentativa": gravado["tentativa"],
                         "local": f"{destino_local(real)}/{_nome_local(gravado)}"})
         except Falha as f:
@@ -2551,10 +3353,19 @@ def cmd_store(a):
             res.update(pub)
             res["publicado"] = True
         gravado = guardar_local(raiz, env, destino_local(real))
+        atualizar_ancora(raiz, env["issue"], env["serie"], destino_local(real),
+                         ler_locais(raiz, env["issue"], env["serie"], destino_local(real)),
+                         res.get("commit"))
         res["tentativa"] = gravado["tentativa"]
         res["local"] = f"{destino_local(real)}/{_nome_local(gravado)}"
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return EXIT_OK
+    if a.acao == "snapshot":
+        man = produzir_snapshot(raiz, a.issue, a.serie, a.remoto, a.saida)
+        print(json.dumps({"estado": man["estado"], "motivos": man["motivos"], "marca_dagua": man["marca_dagua"],
+                          "tip": man["tip"], "envelopes": len(man["arquivos"]),
+                          "execucao": man["execucao"]["id"]}, ensure_ascii=False, indent=2))
+        return SAIDA_DO_ESTADO[man["estado"]]
     envs, tip = _historico_store(raiz, a)
     if a.acao == "latest":
         if not envs:
@@ -2596,6 +3407,7 @@ def main(argv=None):
     v.add_argument("--entrada")
     v.add_argument("--anterior")
     v.add_argument("--fase", choices=("julgador", "coordenacao"), default="julgador")
+    v.add_argument("--classificacao")
     i = sub.add_parser("interval")
     i.add_argument("--anterior", required=True)
     i.add_argument("--head", required=True)
@@ -2606,9 +3418,12 @@ def main(argv=None):
     c.add_argument("--anterior")
     c.add_argument("--repo", default=".")
     g = sub.add_parser("gate")
-    g.add_argument("--resultado", required=True)
-    g.add_argument("--entrada", required=True)
-    g.add_argument("--historico", required=True)
+    g.add_argument("--resultado")
+    g.add_argument("--entrada")
+    g.add_argument("--snapshot")
+    g.add_argument("--custodia")
+    g.add_argument("--historico")
+    g.add_argument("--catalogo", action="store_true")
     g.add_argument("--repo", default=".")
     r = sub.add_parser("render")
     r.add_argument("arquivo")
@@ -2621,7 +3436,7 @@ def main(argv=None):
     s.add_argument("--tokens", type=int)
     s.add_argument("--fonte-tokens")
     st = sub.add_parser("store")
-    st.add_argument("acao", choices=("put", "get", "latest", "list"))
+    st.add_argument("acao", choices=("put", "get", "latest", "list", "snapshot"))
     st.add_argument("--entrada")
     st.add_argument("--bruto")
     st.add_argument("--parcial", action="store_true")
@@ -2631,6 +3446,7 @@ def main(argv=None):
     st.add_argument("--issue", type=int)
     st.add_argument("--serie")
     st.add_argument("--destino")
+    st.add_argument("--saida")
     try:
         a = p.parse_args(argv)
     except SystemExit as e:
@@ -2640,7 +3456,10 @@ def main(argv=None):
             say("store put exige --entrada e --bruto")
             return EXIT_USO
         if a.acao != "put" and not (a.issue and a.serie):
-            say("store latest|get|list exigem --issue e --serie")
+            say("store latest|get|list|snapshot exigem --issue e --serie")
+            return EXIT_USO
+        if a.acao == "snapshot" and not a.saida:
+            say("store snapshot exige --saida")
             return EXIT_USO
         if a.acao == "get" and not a.destino:
             say("store get exige --destino")

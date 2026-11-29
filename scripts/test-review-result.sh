@@ -386,16 +386,37 @@ check CA7 "o novo válido passa a ser o anterior" "2 5" \
   "$(rr store latest --custodia "$c7" --issue 900 --serie "$serie" | jq -r '"\(.rodada) \(.tentativa)"')"
 
 echo "== CA8: gate"
-jm "$tmp/g2.json" 'del(.achados[3]) | .veredito="aprovar"' "$tmp/g2a.json"
+# A fábrica só julga em rodadas completas (modo incremental é da #263): a R2 que aprova é a do
+# ADR sem o achado A4, em modo completo (E5 deixa de ser reaproveitada e vira não reutilizada).
+H2_="$H2" jm "$tmp/g2.json" 'del(.achados[3]) | .veredito="aprovar" | .modo="completa" | .motivo_modo="rodada completa (SPEC-262)"
+  | (.evidencias[]|select(.id=="E5")) as $e | .evidencias|=map(select(.id!="E5"))
+  | .evidencias+=[$e|.id="E13"|.reaproveitada_de=null|.head=$ENV.H2_]
+  | .cas|=map(if .id=="CA3" then .evidencias=["E13"] else . end)
+  | .evidencias_nao_reutilizadas=[{"id":"E5","motivo":"rodada-completa"}]' "$tmp/g2a.json"
 c8="$(nova_custodia)"
 rr store put --custodia "$c8" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
 check CA8 "resultado que aprova é guardado como válido" "valido" \
   "$(rr store put --custodia "$c8" --entrada "$tmp/ge2.json" --bruto "$tmp/g2a.json" 2>/dev/null | jq -r .estado)"
 h8="$(exportar "$c8")"
 env8="$(ls "$h8"/r002-t001-*.json)"
-gate() { rr gate --repo "$p" --historico "$2" --resultado "$3" --entrada "$1" 2>"$tmp/err" | jq -r '.bloqueios|join(",")'; }
+# O núcleo da decisão sem a etapa do snapshot: a pasta de histórico é tratada como verificada (o
+# `--historico` antigo sempre acrescenta historico-nao-verificado; a etapa do snapshot tem testes
+# próprios mais abaixo). A entrada do gate leva a tentativa alocada; as fixtures legadas a omitem.
+gate_json() { # gate_json <entrada> <pasta> <envelope>
+  python3 - "$script" "$p" "$1" "$2" "$3" <<'PY' 2>"$tmp/err"
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("rrmod", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+repo, ent, pasta, envf = sys.argv[2:6]
+env = m._ler_envelope_arquivo(envf); entrada = m._ler_entrada(ent); envs = m.carregar_historico(pasta)
+if entrada["tentativa"] is None:
+    entrada["tentativa"] = env["tentativa"]
+print(json.dumps(m.avaliar_gate(env, entrada, envs, repo, {"codigos": set(), "abandonadas": []})))
+PY
+}
+gate() { gate_json "$1" "$2" "$3" | jq -r '.bloqueios|join(",")'; }
 check CA8 "tudo certo: pronto_revisao" "true" \
-  "$(rr gate --repo "$p" --historico "$h8" --resultado "$env8" --entrada "$tmp/ge2.json" | jq -r .pronto_revisao)"
+  "$(gate_json "$tmp/ge2.json" "$h8" "$env8" | jq -r .pronto_revisao)"
 gm() { jm "$tmp/ge2.json" "$1" "$tmp/gx.json"; gate "$tmp/gx.json" "$h8" "$env8"; }
 check CA8 "merge-base diferente do julgado" "base" "$(gm ".base.merge_base=\"$S6\"")"
 check CA8 "projeto diferente" "projeto" "$(gm '.projeto.repo_id=999')"
@@ -407,7 +428,7 @@ check CA8 "spec julgada diferente da aprovada (C26)" "spec-diverge" "$(gm ".spec
 check CA8 "spec atual diferente da julgada" "spec-diverge" "$(gm ".spec.blob=\"$S6\"")"
 check CA8 "aprovação indeterminada (C28)" "spec-indeterminada" "$(gm '.spec_aprovada=null')"
 check CA8 "aprovação sem fonte" "spec-indeterminada" "$(gm '.spec_aprovada.fonte=null')"
-check CA8 "CAs esperados mudaram" "cas-incompletos" "$(gm '.cas_esperados+=["CA4"]')"
+check CA8 "CAs esperados mudaram" "cas-incompletos,entrada-divergente:cas_esperados" "$(gm '.cas_esperados+=["CA4"]')"
 check CA8 "CI obrigatório ausente" "ci-ausente" "$(gm '.ci.runs=[]')"
 check CA8 "CI de outro head (C11)" "ci-outro-head" "$(gm ".ci.runs[0].head_sha=\"$H1\"")"
 check CA8 "CI pendente" "ci-pendente" "$(gm '.ci.runs[0].status="in_progress" | .ci.runs[0].conclusao=null')"
@@ -415,17 +436,17 @@ check CA8 "CI vermelho" "ci-vermelho" "$(gm '.ci.runs[0].conclusao="failure"')"
 check CA8 "erro de consulta do CI não vale como ausência" "ci-indeterminado" "$(gm '.ci.situacao="indeterminado" | .ci.runs=[]')"
 check CA8 "sem CI comprovado, com verificação do head" "" "$(gm '.ci.situacao="sem-ci" | .ci.runs=[]')"
 check CA8 "informação do CI ausente bloqueia como indeterminada" "ci-indeterminado" "$(gm '.ci=null')"
-check CA8 "execução do review_input atual não confirmada" "execucao-nao-confirmada" "$(gm '.execucao.status="failed"')"
-check CA8 "execução ausente no review_input atual" "execucao-nao-confirmada" "$(gm '.execucao=null')"
+check CA8 "execução do review_input atual não confirmada" "entrada-divergente:execucao,execucao-nao-confirmada" "$(gm '.execucao.status="failed"')"
+check CA8 "execução ausente no review_input atual" "entrada-divergente:execucao,execucao-nao-confirmada" "$(gm '.execucao=null')"
 check CA8 "base com sobreposição" "base-sobreposicao" "$(gm '.base.drift="sobreposicao 1 scripts/issue-state.py"')"
 check CA8 "base em conflito (C12)" "base-conflito" "$(gm '.base.drift="conflito 1 scripts/issue-state.py"')"
 check CA8 "drift ilegível bloqueia" "entrada-incompleta:base.drift" "$(gm '.base.drift="talvez"')"
 check CA8 "pedido pendente no PR" "pedido-pendente" "$(gm '.pedidos_pendentes=1')"
 check CA8 "pedidos desconhecidos bloqueiam" "entrada-incompleta:pedidos_pendentes" "$(gm '.pedidos_pendentes=null')"
-check CA8 "escalonado" "escalonado" "$(gm '.labels=["escalonado"]')"
-check CA8 "ação externa" "acao-externa" "$(gm '.labels=["acao-externa"]')"
+check CA8 "escalonado" "escalonado" "$(gm '.labels=["spec-aprovada","escalonado"]')"
+check CA8 "ação externa" "acao-externa" "$(gm '.labels=["spec-aprovada","acao-externa"]')"
 jm "$env8" '.resultado.gate={"pronto_revisao":true,"avaliado_em_head":.head,"spec_aprovada_confere":true,"evidencias_ci":[],"bloqueios":[]}' "$tmp/falso.json"
-check CA8 "gate autodeclarado pelo julgador não vale" "resultado-invalido" "$(gate "$tmp/ge2.json" "$h8" "$tmp/falso.json")"
+check CA8 "gate autodeclarado pelo julgador não vale (envelope adulterado, fora do registro)" "historico-ambiguo,resultado-invalido,resultado-nao-registrado" "$(gate "$tmp/ge2.json" "$h8" "$tmp/falso.json")"
 jm "$env8" '.estado="valido" | .resultado.cas[0].estado="nao-atendido"' "$tmp/falso.json"
 check CA8 "envelope adulterado é recalculado" sim "$(gate "$tmp/ge2.json" "$h8" "$tmp/falso.json" | grep -q resultado-invalido && echo sim)"
 env81="$(ls "$h8"/r001-t001-*.json)"
@@ -445,9 +466,9 @@ c8b="$(nova_custodia)"
 jm "$tmp/ge1.json" '.execucao.status="failed"' "$tmp/gx.json"
 rr store put --custodia "$c8b" --entrada "$tmp/gx.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
 h8b="$(exportar "$c8b")"
-check CA8 "execução não confirmada" "execucao-nao-confirmada,pr,resultado-invalido,veredito" \
+check CA8 "execução não confirmada" "entrada-divergente:execucao,execucao-nao-confirmada,pr,resultado-invalido,veredito" \
   "$(gate "$tmp/ge1.json" "$h8b" "$(ls "$h8b"/r001-*.json)" | tr ',' '\n' | grep -v '^ci-' | paste -sd, -)"
-check CA8 "rodada 1 do exemplo: ci-ausente, pr e veredito (ajuste 3 e 9)" "ci-ausente,pr,veredito" \
+check CA8 "rodada 1 do exemplo, com a R2 já no histórico: ci-ausente, pr, rodada superada e veredito (ajuste 3 e 9)" "ci-ausente,pr,rodada-superada,veredito" \
   "$(gate "$tmp/ge1.json" "$h8" "$env81")"
 
 echo "== CA9: contagem de correções por fatos do git"
@@ -496,7 +517,7 @@ check CA9 "a contagem usa todas as tentativas, inclusive as inválidas (D1)" "pa
 ultimo9="$(ls "$hx"/r004-*.json)"
 jm "$(ent9 4 "$MD" correcao)" '.' "$tmp/gx.json"
 check CA9 "o gate escala com duas correções e sem resultado válido" "true true" \
-  "$(rr gate --repo "$p" --historico "$hx" --resultado "$ultimo9" --entrada "$tmp/gx.json" | jq -r '"\(.bloqueios|index("limite-correcoes")!=null) \(.escalonar)"')"
+  "$(gate_json "$tmp/gx.json" "$hx" "$ultimo9" | jq -r '"\(.bloqueios|index("limite-correcoes")!=null) \(.escalonar)"')"
 
 echo "== CA10: persistência, recuperação e concorrência contra origin bare"
 o="$tmp/origem.git"; git init -q --bare "$o"
@@ -676,7 +697,7 @@ token_falso="ghp""_$(printf 'A%.0s' {1..30})"
 jm "$tmp/g1.json" ".evidencias[0].resumo=\"token $token_falso vazou\"" "$tmp/seg.json"
 cg="$(nova_custodia)"
 check CA11 "padrão de segredo é recusado: nenhum bruto, só o registro mínimo, sem o token" "5 0 1 nao" \
-  "$(rc rr store put --custodia "$cg" --entrada "$tmp/ge1.json" --bruto "$tmp/seg.json") $(find "$cg" -type f -path '*revisoes-brutos*' | wc -l | tr -d ' ') $(find "$cg" -type f -path '*revisoes/*' | wc -l | tr -d ' ') $(grep -rqF "$token_falso" "$cg" "$tmp/out" "$tmp/err" && echo sim || echo nao)"
+  "$(rc rr store put --custodia "$cg" --entrada "$tmp/ge1.json" --bruto "$tmp/seg.json") $(find "$cg" -type f -path '*revisoes-brutos*' | wc -l | tr -d ' ') $(find "$cg" -type f -path '*revisoes/issue-*' | wc -l | tr -d ' ') $(grep -rqF "$token_falso" "$cg" "$tmp/out" "$tmp/err" && echo sim || echo nao)"
 jm "$tmp/g1.json" '.evidencias[1].trecho="ver https://evil.example/x, https://github.com/exemplo/projeto/blob/main/a, 10.0.0.12, ops@empresa.com e /home/alguem/.ssh/id"' "$tmp/red.json"
 cred="$(nova_custodia)"
 rr store put --custodia "$cred" --entrada "$tmp/ge1.json" --bruto "$tmp/red.json" >/dev/null 2>&1
@@ -767,7 +788,14 @@ check CA12 "envelope sem resultado vira linha de falha" sim \
 echo "== CA13: medição"
 env13="$(ls "$h8"/r002-t001-*.json)"
 rr stats "$env13" --historico "$h8" >"$tmp/st.json"
-check CA13 "contagens derivadas" "1 5 0" "$(jq -r '"\(.evidencias_reaproveitadas) \(.invalidadas_por_regra.I5) \(.nao_reutilizadas)"' "$tmp/st.json")"
+check CA13 "contagens derivadas (R2 completa)" "0 5 1" "$(jq -r '"\(.evidencias_reaproveitadas) \(.invalidadas_por_regra.I5) \(.nao_reutilizadas)"' "$tmp/st.json")"
+# A R2 incremental do ADR (com evidência reaproveitada) continua coberta, como na #134.
+c13="$(nova_custodia)"
+rr store put --custodia "$c13" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+rr store put --custodia "$c13" --entrada "$tmp/ge2.json" --bruto "$tmp/g2.json" >/dev/null 2>&1
+h13="$(exportar "$c13")"
+rr stats "$(ls "$h13"/r002-t001-*.json)" --historico "$h13" >"$tmp/st13.json"
+check CA13 "contagens derivadas (R2 incremental do ADR)" "1 5 0" "$(jq -r '"\(.evidencias_reaproveitadas) \(.invalidadas_por_regra.I5) \(.nao_reutilizadas)"' "$tmp/st13.json")"
 check CA13 "duração desconhecida fica null" "null null null" "$(jq -r '"\(.duracao.inicio) \(.duracao.duracao_s) \(.duracao.fonte)"' "$tmp/st.json")"
 rr stats "$env13" --coleta 2026-11-29T15:00:00Z >"$tmp/st.json"
 check CA13 "a hora da coleta não vira o início" "null null 2026-11-29T15:00:00Z" "$(jq -r '"\(.duracao.inicio) \(.duracao.duracao_s) \(.duracao.coleta)"' "$tmp/st.json")"
@@ -831,7 +859,7 @@ check CA7 "V03 o registro mínimo é listado e nunca vira válido" "valido recus
 check CA7 "V03 stats conta a chamada do julgador da rodada recusada" "1" \
   "$(rr stats "$(ls "$hv3"/r002-*.json)" --historico "$hv3" | jq -r .chamadas_julgador)"
 check CA8 "V03 gate do registro mínimo bloqueia" "true" \
-  "$(rr gate --repo "$p" --historico "$hv3" --resultado "$(ls "$hv3"/r002-*.json)" --entrada "$(ev3 2 "$X" correcao exec-r2a)" | jq -r '.bloqueios|index("resultado-invalido")!=null')"
+  "$(gate_json "$(ev3 2 "$X" correcao exec-r2a)" "$hv3" "$(ls "$hv3"/r002-*.json)" | jq -r '.bloqueios|index("resultado-invalido")!=null')"
 # repetição no mesmo head recusado
 cr="$(nova_custodia)"
 rr store put --custodia "$cr" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
@@ -871,14 +899,14 @@ check CA11 "V03 segredo numa identidade: recusa sem registro e sem eco" "5 false
 cl="$(nova_custodia)"
 rr store put --custodia "$cl" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
 check CA9 "V03 rodada 3 sem a rodada 2 guardada é recusada" "3 1" \
-  "$(rc rr store put --custodia "$cl" --entrada "$tmp/v3-e3.json" --bruto "$tmp/v3-g3.json") $(find "$cl" -type f -path '*revisoes/*' | wc -l | tr -d ' ')"
+  "$(rc rr store put --custodia "$cl" --entrada "$tmp/v3-e3.json" --bruto "$tmp/v3-g3.json") $(find "$cl" -type f -path '*revisoes/issue-*' | wc -l | tr -d ' ')"
 check CA9 "V03 segredo numa lacuna: 5 sem registro" "5 false lacuna" \
   "$(rc rr store put --custodia "$cl" --entrada "$(ev3 3 "$Y" correcao exec-l)" --bruto "$tmp/seg.json") $(jq -r '"\(.registrado) \(.motivo_nao_registrado)"' "$tmp/out")"
 check CA9 "V03 classify de rodada que pula outra é recusado" 3 "$(classifica "$(exportar "$cl")" "$(ev3 3 "$Y" correcao exec-l)")"
 hb="$(exportar "$ca" "$ov3")"; rm -f "$hb"/r002-*.json
 check CA9 "V03 histórico com buraco: classify recusa" 3 "$(classifica "$hb" "$(ev3 4 "$Y" ci-pendente exec-r4)")"
 check CA8 "V03 histórico com buraco: gate bloqueia" "true" \
-  "$(rr gate --repo "$p" --historico "$hb" --resultado "$(ls "$hb"/r003-*.json)" --entrada "$tmp/v3-e3.json" 2>/dev/null | jq -r '.bloqueios|index("historico-lacuna")!=null')"
+  "$(gate_json "$tmp/v3-e3.json" "$hb" "$(ls "$hb"/r003-*.json)" 2>/dev/null | jq -r '.bloqueios|index("historico-lacuna")!=null')"
 # falha durante a persistência do registro mínimo
 of="$tmp/origem-v03-falha.git"; git init -q --bare "$of"; cf="$(nova_custodia)"
 putf() { rr store put --custodia "$cf" --remoto "$of" --politica "$pol" "$@" >"$tmp/out" 2>"$tmp/err"; echo $?; }
@@ -921,10 +949,10 @@ classifica "$hd" "$tmp/ge2.json" >/dev/null
 check CA5 "D10 CI de outro head com ambiente divergente acumula I2 e I8" "sim sim" \
   "$(classe E7 | grep -q I2 && echo sim) $(classe E7 | grep -q I8 && echo sim)"
 check CA8 "D10 CI novo do head atual continua valendo no gate" "true" \
-  "$(rr gate --repo "$p" --historico "$h8" --resultado "$env8" --entrada "$tmp/ge2.json" | jq -r '.pronto_revisao and ((.bloqueios|map(select(startswith("ci")))|length)==0)')"
+  "$(gate_json "$tmp/ge2.json" "$h8" "$env8" | jq -r '.pronto_revisao and ((.bloqueios|map(select(startswith("ci")))|length)==0)')"
 
 echo "== Gate (D12): identidade da rodada julgada e continuidade a partir do envelope"
-G() { rr gate --repo "$p" --historico "$1" --resultado "$2" --entrada "$3" 2>/dev/null | jq -r '.bloqueios|join(",")'; }
+G() { gate_json "$3" "$1" "$2" 2>/dev/null | jq -r '.bloqueios|join(",")'; }
 tem_cod() { [[ ",$1," == *",$2,"* ]] && echo sim || echo nao; }
 sub_hist() { # sub_hist <origem> <globs...> -> pasta só com esses envelopes
   local d; d="$(mktemp -d "$tmp/sub-XXXXXX")"; local g; for g in "${@:2}"; do cp "$1"/$g "$d"/; done; echo "$d"; }
@@ -954,16 +982,16 @@ jm "$tmp/gi-e3c.json" '.rodada=4' "$tmp/gi-e3r4.json"
 h1only="$(sub_hist "$h8" 'r001-*.json')"
 # matriz de identidade e continuidade (veredito aprovar nos casos R3 de A e B)
 c1="$(G "$h1only" "$env8" "$tmp/ge2.json")"
-check CA8 "gate 1: histórico R1, envelope R2, entrada R2: continuidade válida e pronto" "nao nao true" \
-  "$(tem_cod "$c1" historico-lacuna) $(tem_cod "$c1" rodada) $(rr gate --repo "$p" --historico "$h1only" --resultado "$env8" --entrada "$tmp/ge2.json" | jq -r .pronto_revisao)"
+check CA8 "gate 1: histórico R1, envelope R2 fora do registro, entrada R2: continuidade válida, mas não registrado" "nao nao false" \
+  "$(tem_cod "$c1" historico-lacuna) $(tem_cod "$c1" rodada) $(gate_json "$tmp/ge2.json" "$h1only" "$env8" | jq -r .pronto_revisao)"
 c2="$(G "$(sub_hist "$HA" 'r001-*.json')" "$envA3" "$tmp/gi-e3r2.json")"
 check CA8 "gate 2: histórico R1, envelope R3 que aprova, entrada R2: inválido, rodada e lacuna, sem depender do veredito" \
   "sim sim sim nao" "$(tem_cod "$c2" resultado-invalido) $(tem_cod "$c2" rodada) $(tem_cod "$c2" historico-lacuna) $(tem_cod "$c2" veredito)"
 c3="$(G "$(sub_hist "$HA" 'r001-*.json')" "$envA3" "$tmp/v3-e3.json")"
 check CA8 "gate 3: histórico R1, envelope R3 que aprova, entrada R3: lacuna" "sim nao" "$(tem_cod "$c3" historico-lacuna) $(tem_cod "$c3" veredito)"
-check CA8 "gate 4: histórico R1 e R2 recusada, envelope R3, entrada R3: continuidade válida" "|" \
+check CA8 "gate 4: histórico R1 e R2 recusada, envelope R3, entrada R3: continuidade válida (fora do registro só bloqueia por isso)" "resultado-invalido,resultado-nao-registrado|" \
   "$(G "$(sub_hist "$HA" 'r001-*.json' 'r002-*.json')" "$envA3" "$tmp/v3-e3.json")|$(G "$HA" "$envA3" "$tmp/v3-e3.json")"
-check CA8 "gate 5: histórico R1 e R2 inválida (parcial), envelope R3, entrada R3: continuidade válida" "|" \
+check CA8 "gate 5: histórico R1 e R2 inválida (parcial), envelope R3, entrada R3: continuidade válida (fora do registro só bloqueia por isso)" "resultado-invalido,resultado-nao-registrado|" \
   "$(G "$(sub_hist "$HB" 'r001-*.json' 'r002-*.json')" "$envB3" "$tmp/v3-e3.json")|$(G "$HB" "$envB3" "$tmp/v3-e3.json")"
 c6="$(G "$(sub_hist "$HC" 'r001-*.json' 'r002-*.json')" "$envC3" "$tmp/gi-e3r4.json")"
 check CA8 "gate 6: histórico R1 e R2 válida, envelope R3, entrada R4: identidade inválida" "sim sim" \
@@ -976,6 +1004,396 @@ check CA2 "validate: resultado da R3 com entrada R2 é recusado pela identidade"
 gs="$(nova_custodia)"; rr store put --custodia "$gs" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
 check CA10 "store: R3 com histórico só da R1 é recusada" 3 \
   "$(rc rr store put --custodia "$gs" --entrada "$tmp/v3-e3.json" --bruto "$tmp/gi-g3a.json")"
+
+echo "== SPEC-262 (262.1): o gate como decisão determinística"
+# O gate lê o histórico por um snapshot do `store snapshot` (manifesto, âncora e ponteiros). Estes
+# testes percorrem o caminho real (custódia temporária, `store snapshot`, `gate --snapshot`).
+gent() { # gent <entrada-base> <filtro jq> <tentativa> -> arquivo da entrada do gate
+  local f; f="$(mktemp "$tmp/gent-XXXXXX")"; jm "$1" ".tentativa=$3 | $2" "$f"; echo "$f"; }
+snap() { # snap <custódia> [remoto] -> a pasta do snapshot; código em $tmp/snap.rc, saída em $tmp/snap.out
+  local d; d="$(mktemp -u "$tmp/snap-XXXXXX")"
+  if [[ -n "${2:-}" ]]; then rr store snapshot --custodia "$1" --remoto "$2" --issue 900 --serie "$serie" --saida "$d" >"$tmp/snap.out" 2>"$tmp/snap.err"
+  else rr store snapshot --custodia "$1" --issue 900 --serie "$serie" --saida "$d" >"$tmp/snap.out" 2>"$tmp/snap.err"; fi
+  echo $? >"$tmp/snap.rc"; echo "$d"; }
+gsj() { rr gate --snapshot "$2" --custodia "$1" --repo "$p" --resultado "$4" --entrada "$3" 2>"$tmp/err"; } # custódia snapshot entrada envelope
+gs() { gsj "$@" | jq -r '.bloqueios|join(",")'; }
+cadeia() { # nova custódia com a R1 e a R2 que aprova (completa)
+  local c; c="$(nova_custodia)"
+  rr store put --custodia "$c" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+  rr store put --custodia "$c" --entrada "$tmp/ge2.json" --bruto "$tmp/g2a.json" >/dev/null 2>&1
+  echo "$c"; }
+env_de() { ls "$1"/r$(printf %03d "$2")-t$(printf %03d "$3")-*.json; } # env_de <pasta> <rodada> <tentativa>
+gg2="$(gent "$tmp/ge2.json" '.' 1)"
+
+c262="$(cadeia)"; s262="$(snap "$c262")"
+check CA4 "store snapshot de uma série íntegra: ok, saída 0, marca d'água R2 t1" "0 ok 2 1" \
+  "$(cat "$tmp/snap.rc") $(jq -r '"\(.estado) \(.marca_dagua.rodada) \(.marca_dagua.tentativa)"' "$tmp/snap.out")"
+check CA4 "o snapshot guarda o manifesto, a execução produtora, a custódia, o tip e os SHA-256" "sim sim sim sim sim" \
+  "$(jq -r '[(.execucao.id|length==32), (.custodia.sha256|length==64), (.arquivos|length==2), (.sha256_conjunto|length==64), has("tip")]|map(if . then "sim" else "nao" end)|join(" ")' "$s262/manifesto.json")"
+check CA4 "gate sobre o snapshot verificado: pronto, sem bloqueio, com as contagens separadas" "true 2 1 1 1 inicial 1" \
+  "$(gsj "$c262" "$s262" "$gg2" "$(env_de "$s262" 2 1)" | jq -r '"\(.pronto_revisao) \(.rodada) \(.tentativa) \(.correcoes_ciclo) \(.ciclo.id) \(.ciclo.fonte) \(.catalogo_versao)"')"
+check CA10 "a saída do gate traz o total da issue e do ciclo separados" "1 1" \
+  "$(gsj "$c262" "$s262" "$gg2" "$(env_de "$s262" 2 1)" | jq -r '"\(.correcoes_total_issue) \(.correcoes_ciclo)"')"
+check CA4 "o --historico antigo sempre acrescenta historico-nao-verificado" "historico-nao-verificado,resultado-invalido" \
+  "$(rr gate --repo "$p" --historico "$h8" --resultado "$env8" --entrada "$gg2" | jq -r '.bloqueios|join(",")')"
+
+echo "== SPEC-262: rodada e tentativa superadas (G1 e G2)"
+ge3="$tmp/ge3.json"; jm "$tmp/ge2.json" '.rodada=3 | .tentativa=null | .motivo_rodada="repeticao-invalido"' "$ge3"
+jm "$tmp/g2a.json" '.rodada=3 | .veredito="corrigir"' "$tmp/g3x.json"
+jm "$tmp/g2a.json" '.version=2' "$tmp/g2ver.json"
+jm "$tmp/g2a.json" '.veredito="corrigir"' "$tmp/g2x.json"
+for est in julgamento-invalido parcial malformado versao-desconhecida recusado-confidencialidade; do
+  cx="$(cadeia)"
+  case "$est" in
+    julgamento-invalido) rr store put --custodia "$cx" --entrada "$ge3" --bruto "$tmp/g3x.json" >/dev/null 2>&1 ;;
+    parcial) rr store put --custodia "$cx" --entrada "$ge3" --bruto "$tmp/g3x.json" --parcial >/dev/null 2>&1 ;;
+    malformado) rr store put --custodia "$cx" --entrada "$ge3" --bruto "$tmp/malf.json" >/dev/null 2>&1 ;;
+    versao-desconhecida) rr store put --custodia "$cx" --entrada "$ge3" --bruto "$tmp/g2ver.json" >/dev/null 2>&1 ;;
+    recusado-confidencialidade) rr store put --custodia "$cx" --entrada "$ge3" --bruto "$tmp/seg.json" >/dev/null 2>&1 ;;
+  esac
+  sx="$(snap "$cx")"
+  check CA1 "R1 válida, R2 que aprova e R3 $est: o gate da R2 dá rodada-superada (G1)" "false rodada-superada 3" \
+    "$(gsj "$cx" "$sx" "$gg2" "$(env_de "$sx" 2 1)" | jq -r '"\(.pronto_revisao) \(.bloqueios|join(","))"') $(ls "$sx" | grep -c '^r00')"
+done
+cx="$(cadeia)"; sx="$(snap "$cx")"
+check CA1 "a R2 que aprova, sem R3, continua pronta (controle da regressão G1)" "true" \
+  "$(gsj "$cx" "$sx" "$gg2" "$(env_de "$sx" 2 1)" | jq -r .pronto_revisao)"
+ge2t="$tmp/ge2t.json"; jm "$tmp/ge2.json" '.tentativa=null | .motivo_rodada="repeticao-invalido"' "$ge2t"
+for est in julgamento-invalido parcial malformado versao-desconhecida recusado-confidencialidade; do
+  cx="$(cadeia)"
+  case "$est" in
+    julgamento-invalido) rr store put --custodia "$cx" --entrada "$ge2t" --bruto "$tmp/g2x.json" >/dev/null 2>&1 ;;
+    parcial) rr store put --custodia "$cx" --entrada "$ge2t" --bruto "$tmp/g2x.json" --parcial >/dev/null 2>&1 ;;
+    malformado) rr store put --custodia "$cx" --entrada "$ge2t" --bruto "$tmp/malf.json" >/dev/null 2>&1 ;;
+    versao-desconhecida) rr store put --custodia "$cx" --entrada "$ge2t" --bruto "$tmp/g2ver.json" >/dev/null 2>&1 ;;
+    recusado-confidencialidade) rr store put --custodia "$cx" --entrada "$ge2t" --bruto "$tmp/seg.json" >/dev/null 2>&1 ;;
+  esac
+  sx="$(snap "$cx")"
+  check CA2 "R2 t1 que aprova e R2 t2 $est: o gate da R2 t1 dá tentativa-superada (G2)" "false tentativa-superada" \
+    "$(gsj "$cx" "$sx" "$gg2" "$(env_de "$sx" 2 1)" | jq -r '"\(.pronto_revisao) \(.bloqueios|join(","))"')"
+done
+cx="$(cadeia)"
+check CA2 "t2 válida com conteúdo igual ao da t1 não cria tentativa (idempotência)" "0 1" \
+  "$(rc rr store put --custodia "$cx" --entrada "$tmp/ge2.json" --bruto "$tmp/g2a.json") $(jq -r .tentativa "$tmp/out")"
+jm "$tmp/g2a.json" '.nao_encontrado=["outro texto, ainda válido"]' "$tmp/g2dif.json"
+rr store put --custodia "$cx" --entrada "$ge2t" --bruto "$tmp/g2dif.json" >/dev/null 2>&1
+sx="$(snap "$cx")"
+check CA2 "t2 válida com conteúdo diferente: ambígua, com o envelope já no histórico (G2)" "historico-ambiguo,resultado-invalido,tentativa-superada" \
+  "$(gs "$cx" "$sx" "$gg2" "$(env_de "$sx" 2 1)")"
+check CA2 "a ambiguidade também bloqueia a última tentativa" "sim" \
+  "$(gs "$cx" "$sx" "$(gent "$tmp/ge2.json" '.' 2)" "$(env_de "$sx" 2 2)" | grep -q 'historico-ambiguo' && echo sim)"
+check CA2 "o snapshot de uma série ambígua sai com 10" "10 ambiguo" "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
+
+echo "== SPEC-262: histórico verificado, âncora e ponteiros (D12)"
+c4="$(cadeia)"; s4="$(snap "$c4")"; env4="$(env_de "$s4" 2 1)"
+cp -r "$s4" "$tmp/s4-sem"; rm "$tmp/s4-sem/manifesto.json"
+check CA4 "pasta sem manifesto" "historico-nao-verificado,resultado-invalido" "$(gs "$c4" "$tmp/s4-sem" "$gg2" "$env4")"
+s4b="$(snap "$c4")"
+check CA4 "snapshot de outra execução, mesmo internamente coerente" "historico-nao-verificado,resultado-invalido" "$(gs "$c4" "$s4" "$gg2" "$env4")"
+cp -r "$s4b" "$tmp/s4-menos"; rm "$(env_de "$tmp/s4-menos" 1 1)"
+check CA4 "arquivo a menos" "historico-corrompido,historico-lacuna,resultado-invalido" "$(gs "$c4" "$tmp/s4-menos" "$gg2" "$env4" | tr ',' '\n' | grep -v '^resultado-nao-registrado$' | paste -sd, -)"
+cp -r "$s4b" "$tmp/s4-mais"; cp "$(env_de "$tmp/s4-mais" 1 1)" "$tmp/s4-mais/r009-t001-$H1.json"
+check CA4 "arquivo a mais" "sim" "$(gs "$c4" "$tmp/s4-mais" "$gg2" "$env4" | grep -q historico-corrompido && echo sim)"
+cp -r "$s4b" "$tmp/s4-alt"; jq '.resultado.nao_encontrado=["adulterado"]' "$(env_de "$tmp/s4-alt" 2 1)" >"$tmp/alt.json" && cp "$tmp/alt.json" "$(env_de "$tmp/s4-alt" 2 1)"
+check CA4 "arquivo alterado" "sim" "$(gs "$c4" "$tmp/s4-alt" "$gg2" "$env4" | grep -q historico-corrompido && echo sim)"
+cp -r "$s4b" "$tmp/s4-man"; jq '.estado="ok" | .arquivos={}' "$tmp/s4-man/manifesto.json" >"$tmp/man.json" && cp "$tmp/man.json" "$tmp/s4-man/manifesto.json"
+check CA4 "manifesto adulterado depois do snapshot" "sim" "$(gs "$c4" "$tmp/s4-man" "$gg2" "$env4" | grep -q historico-corrompido && echo sim)"
+check CA4 "pasta de snapshot inexistente: erro de leitura vira código (P7)" "historico-inacessivel,historico-lacuna,resultado-invalido,resultado-nao-registrado 0" \
+  "$(gs "$c4" "$tmp/nao-existe" "$gg2" "$env4") $(rc rr gate --snapshot "$tmp/nao-existe" --custodia "$c4" --repo "$p" --resultado "$env4" --entrada "$gg2")"
+# manifesto reconstruído depois da remoção de uma tentativa na custódia
+c4r="$(cadeia)"; reg4r="$(find "$c4r" -path '*local/r002-t001-*' -type f)"; rm "$reg4r"
+s4r="$(snap "$c4r")"
+check CA4 "remoção da última tentativa na custódia e snapshot novo: a âncora tem a R2 (saída 4)" "4 corrompido" "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
+check CA4 "manifesto reconstruído: o gate dá historico-corrompido" "sim" \
+  "$(gs "$c4r" "$s4r" "$gg2" "$env4" | grep -q historico-corrompido && echo sim)"
+c4s="$(cadeia)"; reg4s="$(find "$c4s" -path '*local/r002-t001-*' -type f)"; echo '{}' >"$reg4s"
+snap "$c4s" >/dev/null
+check CA4 "arquivo da custódia substituído: corrompido" "4 corrompido" "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
+# snapshot antigo coerente: a âncora avançou depois dele
+c4a="$(cadeia)"; s4a="$(snap "$c4a")"
+jm "$tmp/ge2.json" '.tentativa=null | .motivo_rodada="repeticao-invalido"' "$tmp/ge2tt.json"
+rr store put --custodia "$c4a" --entrada "$tmp/ge2tt.json" --bruto "$tmp/malf.json" >/dev/null 2>&1
+check CA4 "snapshot antigo internamente consistente, com a marca d'água abaixo da âncora" "sim sim" \
+  "$(gs "$c4a" "$s4a" "$gg2" "$(env_de "$s4a" 2 1)" | grep -q historico-desatualizado && echo sim) $(gs "$c4a" "$s4a" "$gg2" "$(env_de "$s4a" 2 1)" | grep -q resultado-invalido && echo sim)"
+# sem âncora local
+c4n="$(cadeia)"; find "$c4n" -name 'ancora-*' -delete
+s4n="$(snap "$c4n")"
+check CA4 "sem âncora e com histórico conhecido: sem-ancora (saída 14), nunca a primeira rodada" "14 sem-ancora" "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
+check CA4 "o gate dá historico-sem-ancora" "historico-sem-ancora,resultado-invalido" "$(gs "$c4n" "$s4n" "$gg2" "$env4")"
+# ausente comprovado só sem âncora, sem ponteiro e sem envelope
+c4v="$(nova_custodia)"; s4v="$(snap "$c4v")"
+check CA4 "série sem âncora, sem ponteiro e sem envelope: ausente-comprovado (saída 0)" "0 ausente-comprovado" "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
+gg1="$(gent "$tmp/ge1.json" '.pr=901' 1)"
+check CA4 "ausente-comprovado: resultado de uma rodada que não está no registro" "sim" \
+  "$(gs "$c4v" "$s4v" "$gg1" "$(env_de "$s4" 1 1)" | grep -q resultado-nao-registrado && echo sim)"
+gp="$(gent "$tmp/ge1.json" '.pr=901 | .ponteiros_publicados=[{"caminho":"local/r001-t001-'"$H1"'.json","sha256":"'"$(printf 'f%.0s' {1..64})"'"}]' 1)"
+check CA4 "ponteiro publicado e nenhum envelope local: a perda do histórico não é a primeira rodada" "sim" \
+  "$(gs "$c4v" "$s4v" "$gp" "$(env_de "$s4" 1 1)" | grep -q historico-sem-ancora && echo sim)"
+# ponteiros
+sha_r2="$(sha256sum "$env4" | cut -d' ' -f1)"
+gpo="$(gent "$tmp/ge2.json" '.ponteiros_publicados=[{"caminho":"local/r002-t001-'"$H2"'.json","sha256":"'"$sha_r2"'"}]' 1)"
+check CA4 "ponteiro presente no snapshot, com o mesmo SHA-256: sem bloqueio" "true" "$(gsj "$c4" "$s4b" "$gpo" "$env4" | jq -r .pronto_revisao)"
+gpr="$(gent "$tmp/ge2.json" '.ponteiros_publicados=[{"caminho":"issue-900/serie-x/r003/t001-'"$H2"'.json","sha256":"'"$sha_r2"'"}]' 1)"
+check CA4 "ponteiro de tentativa que o snapshot não tem: historico-corrompido" "sim" "$(gs "$c4" "$s4b" "$gpr" "$env4" | grep -q historico-corrompido && echo sim)"
+gph="$(gent "$tmp/ge2.json" '.ponteiros_publicados=[{"caminho":"local/r002-t001-'"$H2"'.json","sha256":"'"$(printf 'e%.0s' {1..64})"'"}]' 1)"
+check CA4 "ponteiro com SHA-256 diferente: historico-corrompido" "sim" "$(gs "$c4" "$s4b" "$gph" "$env4" | grep -q historico-corrompido && echo sim)"
+gpn="$(gent "$tmp/ge2.json" '.ponteiros_publicados=null' 1)"
+check CA4 "ponteiros que não puderam ser lidos: historico-nao-verificado" "sim" "$(gs "$c4" "$s4b" "$gpn" "$env4" | grep -q historico-nao-verificado && echo sim)"
+# reserva aberta
+c4p="$(cadeia)"
+rdir="$c4p/fabrica/revisoes/issue-900/serie-feat_2f900-issue-state-json/reservas"
+mkdir -p "$rdir"; chmod 700 "$rdir"
+nonce="$(printf 'a%.0s' {1..32})"
+reserva() { jq -n --arg n "$nonce" --arg s "$serie" --arg e "$1" --argjson r "$2" --argjson t "$3" \
+  '{kind:"review_reserva",version:1,nonce:$n,issue:900,serie:$s,rodada:$r,tentativa:$t,estado:$e,envelope_sha256:null}' >"$rdir/$nonce.json"; }
+for est in reservada lancada concluida persistindo persistida; do
+  reserva "$est" 3 1; sp="$(snap "$c4p")"
+  check CA14 "reserva $est no snapshot: pendente (saída 12) e tentativa-pendente no gate" "12 pendente tentativa-pendente" \
+    "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out") $(gs "$c4p" "$sp" "$gg2" "$(env_de "$sp" 2 1)")"
+done
+reserva fechada 3 1; sp="$(snap "$c4p")"
+check CA14 "reserva fechada não bloqueia" "0 ok" "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
+reserva abandonada 3 1; sp="$(snap "$c4p")"
+check CA15 "reserva abandonada: o gate da R2 anterior dá rodada-superada (a série reconciliada exige uma rodada nova)" "rodada-superada" "$(gs "$c4p" "$sp" "$gg2" "$(env_de "$sp" 2 1)")"
+echo '{"kind":"review_reserva"}' >"$rdir/$nonce.json"
+snap "$c4p" >/dev/null
+check CA14 "reserva fora do formato: corrompido" "4 corrompido" "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
+# limite do mesmo UID: reescrita coordenada da custódia, da âncora e dos ponteiros não é detectada
+c4u="$(cadeia)"; rm "$(find "$c4u" -path '*local/r002-t001-*' -type f)"
+python3 - "$script" "$c4u" "$serie" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("m", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+raiz, serie = sys.argv[2], sys.argv[3]
+m.os.remove(m.os.path.join(raiz, "fabrica", "revisoes", m._nome_ancora(900, serie, "local")))
+envs = m.ler_locais(raiz, 900, serie)
+m.atualizar_ancora(raiz, 900, serie, "local", envs)   # a âncora passa a conhecer só a R1
+PY
+s4u="$(snap "$c4u")"
+check CA4 "limite do mesmo UID: reescrever de forma coordenada a custódia e a âncora não é detectado (o snapshot sai ok)" "0 ok" \
+  "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
+check CA4 "limite do mesmo UID: sem ponteiro publicado da R2, o gate da R1 não vê o histórico removido" "nao" \
+  "$(gs "$c4u" "$s4u" "$(gent "$tmp/ge1.json" '.pr=901' 1)" "$(env_de "$s4u" 1 1)" | grep -q 'historico-\|rodada-superada' && echo sim || echo nao)"
+
+echo "== SPEC-262: tip remoto (rollback) e âncora criada pelo snapshot remoto"
+o4="$tmp/origem-262.git"; git init -q --bare "$o4"
+cr4="$(nova_custodia)"
+putr4() { rr store put --custodia "$cr4" --remoto "$o4" --politica "$pol" --entrada "$1" --bruto "$2" >/dev/null 2>&1; }
+putr4 "$tmp/ge1.json" "$tmp/g1.json"; tip1="$(git --git-dir "$o4" rev-parse fabrica-revisoes)"
+putr4 "$tmp/ge2.json" "$tmp/g2a.json"
+sr="$(snap "$cr4" "$o4")"
+check CA4 "snapshot remoto íntegro: ok, com o tip do remoto" "0 ok sim" \
+  "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out") $([[ "$(jq -r .tip "$tmp/snap.out")" == "$(git --git-dir "$o4" rev-parse fabrica-revisoes)" ]] && echo sim)"
+git --git-dir "$o4" update-ref refs/heads/fabrica-revisoes "$tip1"
+srr="$(snap "$cr4" "$o4")"
+check CA4 "rollback do tip remoto para um ancestral do tip ancorado: desatualizado (saída 13)" "13 desatualizado" "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
+check CA4 "o gate dá historico-desatualizado" "sim" "$(gs "$cr4" "$srr" "$gg2" "$(env_de "$sr" 2 1)" | grep -q historico-desatualizado && echo sim)"
+# outra sessão, sem âncora local, com a política e o remoto: a âncora nasce do snapshot remoto
+or2="$tmp/origem-262b.git"; git init -q --bare "$or2"; cn4="$(nova_custodia)"
+rr store put --custodia "$cn4" --remoto "$or2" --politica "$pol" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+rr store put --custodia "$cn4" --remoto "$or2" --politica "$pol" --entrada "$tmp/ge2.json" --bruto "$tmp/g2a.json" >/dev/null 2>&1
+cn5="$(nova_custodia)"; sn5="$(snap "$cn5" "$or2")"
+check CA4 "remoto com envelopes e sem âncora local: ok-sem-ancora-previa (a âncora local é criada)" "0 ok-sem-ancora-previa 1" \
+  "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out") $(find "$cn5" -name 'ancora-*' | wc -l | tr -d ' ')"
+sha_n="$(sha256sum "$(env_de "$sn5" 2 1)" | cut -d' ' -f1)"
+gpn5="$(gent "$tmp/ge2.json" '.ponteiros_publicados=[{"caminho":"issue-900/serie-x/r002/t001-'"$H2"'.json","sha256":"'"$sha_n"'"}]' 1)"
+check CA4 "ok-sem-ancora-previa aceito quando nenhum ponteiro falta" "true" "$(gsj "$cn5" "$sn5" "$gpn5" "$(env_de "$sn5" 2 1)" | jq -r .pronto_revisao)"
+gpn6="$(gent "$tmp/ge2.json" '.ponteiros_publicados=[{"caminho":"issue-900/serie-x/r003/t001-'"$H2"'.json","sha256":"'"$sha_n"'"}]' 1)"
+check CA4 "ok-sem-ancora-previa com ponteiro faltando: bloqueia" "sim" "$(gs "$cn5" "$sn5" "$gpn6" "$(env_de "$sn5" 2 1)" | grep -q historico-corrompido && echo sim)"
+
+echo "== SPEC-262: identidade e continuidade (CA5)"
+# um campo por vez, sobre o histórico verificado da R2 (h8); cada fixture tem exatamente o código esperado
+check CA5 "serie diferente" "serie" "$(gm '.serie="outra/serie"')"
+check CA5 "projeto.repo diferente" "projeto" "$(gm '.projeto.repo="outro/projeto"')"
+check CA5 "projeto.repo_id diferente" "projeto" "$(gm '.projeto.repo_id=777')"
+check CA5 "base.ref diferente" "base" "$(gm '.base.ref="origin/outra"')"
+check CA5 "rodada da entrada diferente da do envelope" "resultado-invalido,rodada" "$(gm '.rodada=3')"
+check CA5 "tentativa diferente" "tentativa" "$(gm '.tentativa=2')"
+check CA5 "tentativa nula na entrada do gate" "sim" \
+  "$(jm "$tmp/ge2.json" '.tentativa=null' "$tmp/t.json"; gs "$c262" "$s262" "$tmp/t.json" "$(env_de "$s262" 2 1)" | grep -q '^tentativa$' && echo sim)"
+check CA5 "arvore diferente da julgada" "entrada-divergente:arvore" "$(gm '.arvore.status_depois="?? scripts/x.py"')"
+check CA5 "ambiente_atual diferente da julgada" "entrada-divergente:ambiente_atual" "$(gm '.ambiente_atual.ferramentas.python="3.13.1"')"
+check CA5 "dod_blob diferente da julgada" "entrada-divergente:dod_blob" "$(gm ".dod_blob=\"$S6\"")"
+check CA5 "motivo_rodada diferente da julgada" "sim sim" \
+  "$(gm '.motivo_rodada="ci-pendente"' | grep -q 'entrada-divergente:motivo_rodada' && echo sim) $(gm '.motivo_rodada="ci-pendente"' | grep -q 'entrada-divergente' && echo sim)"
+check CA5 "cas_esperados diferente da julgada" "cas-incompletos,entrada-divergente:cas_esperados" "$(gm '.cas_esperados+=["CA4"]')"
+check CA5 "execucao diferente da julgada" "entrada-divergente:execucao,execucao-nao-confirmada" "$(gm '.execucao.id="exec-outra"')"
+check CA5 "ciclo diferente do julgado" "sim" \
+  "$(gm '.ciclo={"id":2,"abertura":{"comentario_id":9,"autor":"u","criado_em":"2026-11-21T10:00:00Z","sha256_corpo":"'"$(printf 'a%.0s' {1..64})"'"},"fonte":"solicitacao-humana"}' | grep -q 'entrada-divergente:ciclo' && echo sim)"
+# observação fresca: só estes campos podem mudar entre o julgamento e o gate
+check CA5 "base.sha, base.drift, ci, verificacoes_usuario, pedidos_pendentes, labels e politica_publicacao podem mudar" "" \
+  "$(gm ".base.sha=\"$M2\" | .base.drift=\"em-dia\" | .ci.runs[0].run_url=\"https://github.com/exemplo/projeto/actions/runs/9\" | .verificacoes_usuario=[] | .pedidos_pendentes=0 | .labels=[\"spec-aprovada\"] | .politica_publicacao={\"publicar\":true,\"visibilidade\":\"private\",\"entradas_nao_sensiveis\":[]} | .ponteiros_publicados=[]")"
+check CA5 "uma entrada com label fora do conjunto fechado é erro de esquema, nunca código" "1 tipo" \
+  "$(jm "$tmp/ge2.json" '.labels=["spec-aprovada","rotulo-novo"]' "$tmp/t.json"; rc rr gate --historico "$h8" --resultado "$env8" --entrada "$tmp/t.json") $(grep -o 'invalido: [a-z]*' "$tmp/out" | head -1 | cut -d' ' -f2)"
+
+echo "== SPEC-262: spec e aprovação normativa (CA6, D16)"
+check CA6 "sem evento labeled" "spec-indeterminada" "$(gm '.aprovacao.evento=null')"
+check CA6 "aprovador sem permissão de escrita" "spec-indeterminada" "$(gm '.aprovacao.aprovador_permissao="read"')"
+check CA6 "permissão do aprovador não lida" "spec-indeterminada" "$(gm '.aprovacao.aprovador_permissao=null')"
+check CA6 "nenhum pedido fabrica:spec antes do evento" "spec-indeterminada" "$(gm '.aprovacao.pedido=null')"
+check CA6 "pedido editado depois do evento" "spec-indeterminada" "$(gm '.aprovacao.pedido.atualizado_em="2026-11-20T13:00:00Z"')"
+check CA6 "pedido posterior ao evento" "spec-indeterminada" "$(gm '.aprovacao.pedido.criado_em="2026-11-20T13:00:00Z" | .aprovacao.pedido.atualizado_em="2026-11-20T13:00:00Z"')"
+check CA6 "blob citado inexistente no repositório" "spec-indeterminada" "$(gm '.aprovacao.blob_existe=false')"
+check CA6 "blob citado não verificado" "spec-indeterminada" "$(gm '.aprovacao.blob_existe=null')"
+check CA6 "pedido sem o commit" "spec-indeterminada" "$(gm '.aprovacao.pedido.commit=null')"
+check CA6 "timeline indisponível (a leitura inteira falhou)" "spec-indeterminada" "$(gm '.aprovacao=null')"
+check CA6 "revogação e substituição não lidas" "spec-indeterminada" "$(gm '.aprovacao.revogada=null')"
+check CA6 "unlabeled depois do evento" "spec-nao-aprovada" "$(gm '.aprovacao.revogada=true')"
+check CA6 "pedido fabrica:spec novo depois do evento (substituição)" "spec-nao-aprovada" "$(gm '.aprovacao.substituida=true')"
+check CA6 "label spec-aprovada ausente" "spec-nao-aprovada" "$(gm '.labels=[]')"
+check CA6 "só a label, sem o registro da aprovação, não aprova" "spec-indeterminada" "$(gm '.aprovacao=null | .labels=["spec-aprovada"]')"
+check CA6 "uma linha de aprovação humana na spec da branch, sem o evento, não aprova" "spec-indeterminada" \
+  "$(gm '.aprovacao=null | .spec_aprovada.fonte="Aprovação humana: linha da própria spec"')"
+check CA6 "blob atual diferente do julgado e do aprovado (spec editada depois da aprovação)" "spec-diverge" "$(gm ".spec.blob=\"$S6\"")"
+check CA6 "blob do pedido diferente do aprovado declarado" "spec-diverge" "$(gm ".aprovacao.pedido.blob=\"$S6\"")"
+check CA6 "blob aprovado diferente do julgado" "spec-diverge" "$(gm ".spec_aprovada.blob=\"$S6\" | .aprovacao.pedido.blob=\"$S6\"")"
+check CA6 "CAs incompletos" "cas-incompletos,entrada-divergente:cas_esperados" "$(gm '.cas_esperados=["CA1"]')"
+
+echo "== SPEC-262: evidência coerente com a classificação (CA7)"
+# a classificação do ADR (incremental) já está em class-r2.json; a R2 completa tem as listas ajustadas
+check CA7 "validate --classificacao: o resultado da R2 completa é coerente com o classify" "0" \
+  "$(rc rr validate --entrada "$tmp/ge2.json" --anterior "$tmp/g1.json" --classificacao "$tmp/class-r2.json" "$tmp/g2a.json")"
+check CA7 "evidência reaproveitada numa rodada completa" "1 classificacao" \
+  "$(jm "$tmp/g2a.json" '.evidencias[0].reaproveitada_de=1' "$tmp/t.json"; rc rr validate --entrada "$tmp/ge2.json" --anterior "$tmp/g1.json" --classificacao "$tmp/class-r2.json" "$tmp/t.json") $(codigos | tr ',' '\n' | grep -x classificacao)"
+check CA7 "evidencias_invalidadas com regras diferentes das do classify" "1 classificacao" \
+  "$(jm "$tmp/g2a.json" '.evidencias_invalidadas|=map(if .id=="E1" then .regras=["I5","I8"] else . end)' "$tmp/t.json"; rc rr validate --entrada "$tmp/ge2.json" --anterior "$tmp/g1.json" --classificacao "$tmp/class-r2.json" "$tmp/t.json") $(codigos | tr ',' '\n' | grep -x classificacao)"
+check CA7 "evidencias_invalidadas com um ID a menos" "1 classificacao" \
+  "$(jm "$tmp/g2a.json" '.evidencias_invalidadas|=map(select(.id!="E4")) | .evidencias_nao_reutilizadas+=[{"id":"E4","motivo":"rodada-completa"}]' "$tmp/t.json"; rc rr validate --entrada "$tmp/ge2.json" --anterior "$tmp/g1.json" --classificacao "$tmp/class-r2.json" "$tmp/t.json") $(codigos | tr ',' '\n' | grep -x classificacao)"
+check CA7 "evidencias_nao_reutilizadas com motivo diferente" "1 classificacao" \
+  "$(jm "$tmp/g2a.json" '.evidencias_nao_reutilizadas|=map(.motivo="substituida")' "$tmp/t.json"; rc rr validate --entrada "$tmp/ge2.json" --anterior "$tmp/g1.json" --classificacao "$tmp/class-r2.json" "$tmp/t.json") $(codigos | tr ',' '\n' | grep -x classificacao)"
+check CA7 "classificação que não é a saída do classify" "1 classificacao" \
+  "$(echo '{"x":1}' >"$tmp/classif-ruim.json"; rc rr validate --entrada "$tmp/ge2.json" --anterior "$tmp/g1.json" --classificacao "$tmp/classif-ruim.json" "$tmp/g2a.json") $(codigos | tr ',' '\n' | grep -x classificacao)"
+# no gate: a R2 válida (estrutura e coerência) mas incompatível com o classify
+gtent() { # gtent <filtro do resultado> -> bloqueios do gate da R2 com esse resultado, numa custódia nova
+  local cx; cx="$(nova_custodia)"; jm "$tmp/g2a.json" "$1" "$tmp/gt.json"
+  rr store put --custodia "$cx" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+  rr store put --custodia "$cx" --entrada "$tmp/ge2.json" --bruto "$tmp/gt.json" >/dev/null 2>&1
+  local sx; sx="$(snap "$cx")"; gs "$cx" "$sx" "$gg2" "$(env_de "$sx" 2 1)"; }
+check CA7 "gate: R2 coerente com o classify" "" "$(gtent '.')"
+check CA7 "gate: evidencias_invalidadas com regras diferentes" "evidencia-incompativel" "$(gtent '.evidencias_invalidadas|=map(if .id=="E1" then .regras=["I5","I8"] else . end)')"
+check CA7 "gate: evidencias_nao_reutilizadas com motivo diferente" "evidencia-incompativel" "$(gtent '.evidencias_nao_reutilizadas|=map(.motivo="sanitizada")')"
+check CA7 "gate: ID a menos nas invalidadas" "evidencia-incompativel" \
+  "$(gtent '.evidencias_invalidadas|=map(select(.id!="E4")) | .evidencias_nao_reutilizadas+=[{"id":"E4","motivo":"rodada-completa"}]')"
+jm "$tmp/g2.json" 'del(.achados[3]) | .veredito="aprovar"' "$tmp/g2inc.json"
+cx="$(nova_custodia)"; rr store put --custodia "$cx" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+rr store put --custodia "$cx" --entrada "$tmp/ge2.json" --bruto "$tmp/g2inc.json" >/dev/null 2>&1; sx="$(snap "$cx")"
+check CA7 "gate: resultado.modo incremental dá modo-nao-suportado (a incremental é da #263)" "sim" \
+  "$(gs "$cx" "$sx" "$gg2" "$(env_de "$sx" 2 1)" | grep -q modo-nao-suportado && echo sim)"
+
+echo "== SPEC-262: fluxo, ciclo e orçamento (CA10)"
+check CA10 "precisa-info" "precisa-info" "$(gm '.labels=["spec-aprovada","precisa-info"]')"
+check CA10 "labels nulo (leitura falhou)" "entrada-incompleta:labels" "$(gm '.labels=null')"
+check CA10 "ciclo nulo" "entrada-divergente:ciclo,entrada-incompleta:ciclo" "$(gm '.ciclo=null')"
+check CA10 "ponteiros_publicados e aprovacao ausentes do esquema histórico continuam válidos" "0" \
+  "$(jm "$tmp/ge2.json" 'del(.ciclo,.ponteiros_publicados,.aprovacao)' "$tmp/t.json"; rc rr validate --entrada "$tmp/t.json" --anterior "$tmp/g1.json" "$tmp/g2.json")"
+check CA10 "motivo_rodada contra os fatos (primeira com histórico) dá entrada-incoerente" "sim" \
+  "$(c10="$(nova_custodia)"; jm "$tmp/ge2.json" '.motivo_rodada="primeira"' "$tmp/ge2p.json"
+     rr store put --custodia "$c10" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+     rr store put --custodia "$c10" --entrada "$tmp/ge2p.json" --bruto "$tmp/g2a.json" >/dev/null 2>&1
+     s10="$(snap "$c10")"; gs "$c10" "$s10" "$(gent "$tmp/ge2p.json" '.' 1)" "$(env_de "$s10" 2 1)" | grep -q entrada-incoerente && echo sim)"
+ciclo2='{"id":2,"abertura":{"comentario_id":9,"autor":"usuario","criado_em":"2026-11-21T10:00:00Z","sha256_corpo":"'"$(printf 'a%.0s' {1..64})"'"},"fonte":"solicitacao-humana"}'
+check CA10 "ciclo novo com solicitação registrada e o anterior no histórico: coerente" "" \
+  "$(c10="$(nova_custodia)"; rr store put --custodia "$c10" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+     jm "$tmp/ge2.json" ".ciclo=$ciclo2" "$tmp/ge2c.json"; rr store put --custodia "$c10" --entrada "$tmp/ge2c.json" --bruto "$tmp/g2a.json" >/dev/null 2>&1
+     s10="$(snap "$c10")"; gs "$c10" "$s10" "$(gent "$tmp/ge2c.json" '.' 1)" "$(env_de "$s10" 2 1)")"
+for caso in 'ciclo que diminui|.ciclo={"id":1,"abertura":null,"fonte":"inicial"}' \
+            'ciclo que pula um número|.ciclo.id=3' \
+            'ciclo declarado sem solicitação|.ciclo={"id":2,"abertura":null,"fonte":"solicitacao-humana"}' \
+            'ciclo inicial com abertura|.ciclo.fonte="inicial"'; do
+  nome="${caso%%|*}"; filtro="${caso#*|}"
+  check CA10 "$nome: entrada-incoerente" "sim" \
+    "$(c10="$(nova_custodia)"; rr store put --custodia "$c10" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+       case "$nome" in
+         'ciclo que diminui') jm "$tmp/ge2.json" ".ciclo=$ciclo2" "$tmp/ge2c.json"; rr store put --custodia "$c10" --entrada "$tmp/ge2c.json" --bruto "$tmp/g2a.json" >/dev/null 2>&1
+            # a R3 volta ao ciclo 1 depois de a R2 abrir o 2
+            jm "$tmp/ge2c.json" '.rodada=3 | .tentativa=null | .motivo_rodada="repeticao-invalido" | .ciclo={"id":1,"abertura":null,"fonte":"inicial"}' "$tmp/ge3c.json"
+            rr store put --custodia "$c10" --entrada "$tmp/ge3c.json" --bruto "$tmp/g3x.json" >/dev/null 2>&1
+            s10="$(snap "$c10")"; gs "$c10" "$s10" "$(gent "$tmp/ge3c.json" '.' 1)" "$(env_de "$s10" 3 1)" | grep -q entrada-incoerente && echo sim ;;
+         *) jm "$tmp/ge2.json" ".ciclo=$ciclo2 | $filtro" "$tmp/ge2c.json"; rr store put --custodia "$c10" --entrada "$tmp/ge2c.json" --bruto "$tmp/g2a.json" >/dev/null 2>&1
+            s10="$(snap "$c10")"; gs "$c10" "$s10" "$(gent "$tmp/ge2c.json" '.' 1)" "$(env_de "$s10" 2 1)" | grep -q entrada-incoerente && echo sim ;;
+       esac)"
+done
+check CA10 "solicitação repetida (mesmo corpo) não abre ciclo novo: entrada-incoerente" "sim" \
+  "$(c10="$(nova_custodia)"; rr store put --custodia "$c10" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+     jm "$tmp/ge2.json" ".ciclo=$ciclo2" "$tmp/ge2c.json"; rr store put --custodia "$c10" --entrada "$tmp/ge2c.json" --bruto "$tmp/g2a.json" >/dev/null 2>&1
+     jm "$tmp/ge2c.json" '.rodada=3 | .tentativa=null | .motivo_rodada="repeticao-invalido" | .ciclo.id=3 | .ciclo.abertura.comentario_id=10' "$tmp/ge3c.json"
+     rr store put --custodia "$c10" --entrada "$tmp/ge3c.json" --bruto "$tmp/g3x.json" >/dev/null 2>&1
+     s10="$(snap "$c10")"; gs "$c10" "$s10" "$(gent "$tmp/ge3c.json" '.' 1)" "$(env_de "$s10" 3 1)" | grep -q entrada-incoerente && echo sim)"
+echo "== SPEC-262: orçamento por ciclo (D14) e total da issue"
+hx9="$(exportar "$c9" "$origem9")"; ultimo9="$(ls "$hx9"/r004-*.json)"
+check CA10 "duas correções no ciclo 1 e achado grave aberto (ou sem resultado válido): limite-correcoes e escalonar" "true true 2 2" \
+  "$(gate_json "$(ent9 4 "$MD" correcao)" "$hx9" "$ultimo9" | jq -r '"\(.bloqueios|index("limite-correcoes")!=null) \(.escalonar) \(.correcoes_total_issue) \(.correcoes_ciclo)"')"
+jm "$(ent9 4 "$MD" correcao)" ".ciclo=$ciclo2" "$tmp/e9c2.json"
+check CA10 "o ciclo 2 zera só correcoes_ciclo: o total da issue fica" "false false 2 0" \
+  "$(gate_json "$tmp/e9c2.json" "$hx9" "$ultimo9" | jq -r '"\(.bloqueios|index("limite-correcoes")!=null) \(.escalonar) \(.correcoes_total_issue) \(.correcoes_ciclo)"')"
+check CA10 "a saída traz ciclo.id e ciclo.fonte" "2 solicitacao-humana" "$(gate_json "$tmp/e9c2.json" "$hx9" "$ultimo9" | jq -r '"\(.ciclo.id) \(.ciclo.fonte)"')"
+
+echo "== SPEC-262: entradas malformadas e falha fechada (P7)"
+check P7 "gate sem argumentos é erro de uso" 2 "$(rc rr gate)"
+check P7 "gate com --snapshot sem --custodia é erro de uso" 2 "$(rc rr gate --snapshot "$s262" --resultado "$env8" --entrada "$gg2")"
+check P7 "gate com snapshot e histórico juntos é erro de uso" 2 "$(rc rr gate --snapshot "$s262" --custodia "$c262" --historico "$h8" --resultado "$env8" --entrada "$gg2")"
+printf '{"kind": ' >"$tmp/env-ruim.json"
+check P7 "envelope ilegível: saída diferente de 0, sem exceção" "4 nao" "$(rc rr gate --snapshot "$s262" --custodia "$c262" --resultado "$tmp/env-ruim.json" --entrada "$gg2") $(grep -q Traceback "$tmp/err" && echo sim || echo nao)"
+check P7 "entrada fora do esquema: saída 1, sem exceção" "1 nao" "$(rc rr gate --snapshot "$s262" --custodia "$c262" --resultado "$env4" --entrada "$tmp/env-ruim.json") $(grep -q Traceback "$tmp/err" && echo sim || echo nao)"
+check P7 "histórico antigo inexistente vira código, com saída 0" "0 sim" \
+  "$(rc rr gate --historico "$tmp/sem-pasta" --repo "$p" --resultado "$env8" --entrada "$gg2") $(jq -r '.bloqueios|index("historico-inacessivel")!=null' "$tmp/out" | sed 's/true/sim/')"
+check P7 "gate que avalia sai com 0 mesmo com bloqueios" "0 false" \
+  "$(rc rr gate --snapshot "$tmp/s4-sem" --custodia "$c4" --repo "$p" --resultado "$env4" --entrada "$gg2") $(jq -r .pronto_revisao "$tmp/out")"
+check P7 "gate de outra custódia: snapshot não vale" "historico-nao-verificado,resultado-invalido" "$(gs "$(nova_custodia)" "$s4b" "$gg2" "$env4")"
+
+echo "== SPEC-262: catálogo fechado (CA8)"
+check CA8 "gate --catalogo é igual ao golden versionado" "0 igual" \
+  "$(rc rr gate --catalogo) $(cmp -s "$tmp/out" "$fx/gate-catalogo.json" && echo igual || echo diferente)"
+check CA8 "o catálogo traz 1 versão, os códigos fixos e os parametrizados com as listas fechadas" "1 45 7 4" \
+  "$(jq -r '"\(.versao) \([.grupos[].codigos[]]|length) \(.parametrizados["entrada-divergente"]|length) \(.parametrizados["entrada-incompleta"]|length)"' "$fx/gate-catalogo.json")"
+
+echo "== SPEC-262: regressões G1 e G2 pelo núcleo (histórico tratado como verificado) e outros estados do store"
+# G1 e G2 reproduzidos na spec: no 1bcd977 as duas dão pronto_revisao: true
+cg1="$(cadeia)"; rr store put --custodia "$cg1" --entrada "$ge3" --bruto "$tmp/g3x.json" >/dev/null 2>&1; hg1="$(exportar "$cg1")"
+check CA1 "G1 (regressão): R1 válida, R2 que aprova e R3 julgamento-invalido; o gate da R2 não autoriza" "false rodada-superada" \
+  "$(gate_json "$gg2" "$hg1" "$(env_de "$hg1" 2 1)" | jq -r '"\(.pronto_revisao) \(.bloqueios|join(","))"')"
+cg2="$(cadeia)"; rr store put --custodia "$cg2" --entrada "$ge2t" --bruto "$tmp/g2x.json" >/dev/null 2>&1; hg2="$(exportar "$cg2")"
+check CA2 "G2 (regressão): R2 t1 que aprova e R2 t2 julgamento-invalido; o gate da R2 t1 não autoriza" "false tentativa-superada" \
+  "$(gate_json "$gg2" "$hg2" "$(env_de "$hg2" 2 1)" | jq -r '"\(.pronto_revisao) \(.bloqueios|join(","))"')"
+# remoto reescrito, inacessível e não autorizado
+orw="$tmp/origem-rw.git"; git init -q --bare "$orw"; crw="$(nova_custodia)"
+rr store put --custodia "$crw" --remoto "$orw" --politica "$pol" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+snap "$crw" "$orw" >/dev/null
+check CA4 "snapshot do remoto íntegro antes da reescrita" "0 ok" "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
+oalt="$tmp/origem-alt.git"; git init -q --bare "$oalt"; calt="$(nova_custodia)"
+jm "$tmp/g1.json" '.nao_encontrado=["outro histórico"]' "$tmp/g1alt.json"
+rr store put --custodia "$calt" --remoto "$oalt" --politica "$pol" --entrada "$tmp/ge1.json" --bruto "$tmp/g1alt.json" >/dev/null 2>&1
+git --git-dir "$orw" fetch -q --force "$oalt" refs/heads/fabrica-revisoes:refs/heads/fabrica-revisoes
+srw="$(snap "$crw" "$orw")"
+check CA4 "histórico remoto reescrito (nem ancestral nem descendente do tip visto): reescrito (saída 8)" "8 reescrito" "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
+check CA4 "o gate dá historico-reescrito" "sim" "$(gs "$crw" "$srw" "$(gent "$tmp/ge1.json" '.pr=901' 1)" "$(env_de "$s4" 1 1)" | grep -q historico-reescrito && echo sim)"
+snap "$crw" "$tmp/nao-existe.git" >/dev/null
+check CA4 "remoto inacessível: inacessivel (saída 7)" "7 inacessivel" "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
+snap "$crw" "https://github.com/exemplo/projeto" >/dev/null
+check CA4 "remoto que não é local de teste continua não autorizado (saída 11)" "11" "$(cat "$tmp/snap.rc")"
+
+echo "== SPEC-262: P3 (determinismo byte a byte) e P5 (independência do gravado) com o validador real"
+rr gate --snapshot "$s262" --custodia "$c262" --repo "$p" --resultado "$(env_de "$s262" 2 1)" --entrada "$gg2" >"$tmp/p3a.json" 2>/dev/null
+rr gate --snapshot "$s262" --custodia "$c262" --repo "$p" --resultado "$(env_de "$s262" 2 1)" --entrada "$gg2" >"$tmp/p3b.json" 2>/dev/null
+check P3 "duas execuções do gate dão a mesma saída, byte a byte" "igual" "$(cmp -s "$tmp/p3a.json" "$tmp/p3b.json" && echo igual || echo diferente)"
+check P1 "pronto_revisao é verdadeiro se e somente se não há bloqueio (CLI)" "true" "$(jq -r '.pronto_revisao == (.bloqueios|length==0)' "$tmp/p3a.json")"
+p5() { # p5 <filtro jq do envelope gravado> -> bloqueios do gate com o envelope e o histórico alterados juntos
+  local d; d="$(mktemp -d "$tmp/p5-XXXXXX")"; cp "$h8"/*.json "$d"/
+  local e="$d/$(basename "$env8")"; jq "$1" "$env8" >"$e.t" && mv "$e.t" "$e"
+  gate_json "$tmp/ge2.json" "$d" "$e" | jq -c '.bloqueios'; }
+orig5="$(gate_json "$tmp/ge2.json" "$h8" "$env8" | jq -c .bloqueios)"
+for alt in '.estado="julgamento-invalido"' \
+           '.resultado.validade={"resultado":"invalido","execucao":null,"motivo":"x"}' \
+           '.resultado.gate={"pronto_revisao":false,"avaliado_em_head":.head,"spec_aprovada_confere":false,"evidencias_ci":[],"bloqueios":["x"]}' \
+           '.resultado.conta_como_correcao=true' \
+           '.resultado.medicao={"chamadas_julgador":99,"duracao":{"inicio":null,"fim":null,"duracao_s":null,"coleta":null,"fonte":null},"tokens":{"valor":null,"fonte":null}}'; do
+  check P5 "alterar o valor gravado ($alt) só muda a saída pelo resultado-invalido do recálculo" "true" \
+    "$(jq -n --argjson o "$orig5" --argjson n "$(p5 "$alt")" '($o - $n == []) and (($n - $o) | all(. == "resultado-invalido"))')"
+done
+
+echo "== SPEC-262: propriedades do gate em processo (P1 a P8, CA3 e CA9)"
+prop_out="$(python3 "$raiz/scripts/test-review-gate-properties.py" 2>&1)"; prop_rc=$?
+printf '%s\n' "$prop_out" | grep -E '^(FALHOU|semente=|[0-9]+/[0-9]+ verifica|[0-9]+ falhas)' | head -20
+check CA9 "enumeração exaustiva, 10.000 séries aleatórias com semente fixa, pares da matriz, P1 a P8 (determinístico)" 0 "$prop_rc"
 
 echo
 echo "$((total - failures))/$total verificações passaram"
