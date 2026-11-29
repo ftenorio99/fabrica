@@ -12,12 +12,15 @@ Propor um controlador privado e efêmero, executado pelo operador fora da fronte
 
 O controlador verifica as pré-condições no ponto de lançamento, guarda a autorização fora do alcance do agente e a consome de forma exclusiva antes do spawn. Identidade divergente, autorização já consumida, falha de supervisão ou ausência de prova de contenção encerram o procedimento. Uma nova autorização é necessária para nova tentativa. Na #260, a publicação no GitHub será tarefa separada, com escopo próprio e releitura independente.
 
+A identidade da Skill no registro inclui distribuição, catálogo controlado, origem de descoberta, caminho absoluto e digest integral. A proposta usa `codex exec` com menção por caminho construído pelo operador. O snapshot mantém as identidades verificadas disponíveis somente para leitura até o uso pela CLI. Ausência, desabilitação, divergência ou ambiguidade impede o lançamento, sem fallback por nome ou pelo corpo da Skill no prompt. A campanha offline comprova a injeção com um endpoint sintético restrito. Essa campanha não implementa a via privada e não autoriza inferência.
+
 ## Alternativas consideradas
 
 | Alternativa | Limitação |
 |---|---|
 | Flag, variável ou entrada pública alternativa | Transfere a decisão para uma superfície que o agente ou um chamador comum pode acionar. |
 | Reutilização da via de fixtures para inferência | Fixtures testam contratos. Não fornecem a fronteira de confiança exigida para credenciais e contenção real. |
+| App Server como transporte de execução | Contingência se a CLI não comprovar a seleção e a injeção. Exige nova escolha humana e prova do protocolo e da contenção. |
 | Serviço permanente de autorizações | Adiciona infraestrutura e credenciais de longa duração a um aceite de tentativa única. |
 
 ## Consequências

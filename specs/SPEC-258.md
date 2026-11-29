@@ -2,11 +2,13 @@
 
 **Issue:** #258 · **PRD:** F1, F2, F9, F10 · **Fonte do escopo:** — · **Classe:** implementacao-complexa · **Tamanho:** G
 
-**Status:** aprovada · **Atualizada em:** 2026-11-28
+**Status:** rascunho · **Atualizada em:** 2026-11-29
 
 ## Contexto
 
-A baseline é a Fabrica 0.68.0 em `d2071de3b3806054c308deb692c33c2056a4cfd9`. A SPEC-245 comprovou distribuição e descoberta offline. A SPEC-251 introduziu captura sob supervisão em fixtures e bloqueou a entrada pública. A SPEC-256 estabeleceu a normalização e o registro de consumo. Falta verificar a CLI real no ambiente candidato, sem autenticação ou inferência.
+A baseline complementar é a Fabrica 0.68.0 em `f3296c062b62230514414d8ab2bafa81b84332e4`, com a SPEC-254 integrada. As SPECs 245, 251 e 256 estabeleceram distribuição, captura supervisionada com bloqueio público e normalização. A primeira campanha deixou lacunas em CA1, CA3, CA4 e CA5.
+
+**Primeira campanha.** A aprovação anterior nomeou `1d16a68553fa76e53fe70f0d146e8e7075a354af` e autorizou R01–R05 por escrito. A campanha usou a baseline `d2071de3b3806054c308deb692c33c2056a4cfd9` e o candidato documental local `32e4ac47931f938ed859a51a62fd9e9844992310`, preservado em `checkpoint/258-campanha-parcial-32e4ac4`. Esta diferença de identidade fica registrada sem aprovação retroativa do conteúdo executado. O manifesto original de 117 arquivos tem SHA-256 `c4c9f3c7229af1a74bf43d8eaa78db733f13f018be1c23ed2c7b9ea5b646b41a`. A campanha registrou 35 sondas, 90 testes determinísticos aprovados, zero inferências, zero credenciais fornecidas, logs sanitizados, julgamento independente e limpeza concluída.
 
 ## Objetivo
 
@@ -16,7 +18,7 @@ Produzir evidência offline reproduzível de contenção da CLI 0.172.0 e da des
 
 1. O operador fixa a identidade do candidato, da CLI, da imagem do ambiente, da worktree e do pacote e inventaria os caminhos legíveis e graváveis autorizados.
 2. O observador externo coleta a política solicitada e o perfil efetivo antes do lançamento. Diante de perfil divergente, lacuna de observação ou origem ambígua, interrompe o ensaio e registra a divergência.
-3. A campanha posterior à aprovação executa sondas offline na fronteira real do candidato. Registra por controle a configuração solicitada, a efetiva, a contenção demonstrada e a autorização vigente.
+3. Após reaprovação pelo SHA exato e autorização da campanha, o observador demonstra CA4 antes de habilitar o endpoint sintético. Em seguida, usa `codex exec` com menção nativa pelo caminho absoluto da Skill, sob catálogo controlado. Registra a configuração solicitada, a efetiva, a contenção observada e a autorização vigente.
 4. A #259 depende de evidência favorável de B2.5.1 e B2.5.2 e de nova autorização para uma tentativa autenticada de até 300 segundos. A #260 depende da #259 e de autorização própria para efeitos no GitHub. O gate público permanece fechado em todas as atividades desta issue.
 
 ## Telas
@@ -27,13 +29,15 @@ nenhuma (Interface: não)
 
 | ID | Critério | Verificação |
 |---|---|---|
-| CA1 | A CLI é a 0.172.0 de origem verificada e hash registrado. HOME, CODEX_HOME e configuração auxiliar são dedicados. O perfil efetivo reporta sandbox `read-only` e aprovação `never`, sem bypass, configuração não autorizada, hooks, MCP, extensões, conectores, busca ou ferramentas fora da política. | Manual antes do merge, com CLI real offline. Registrar identidade da imagem, origem e hash da CLI, camadas de configuração e perfil reportado. Injetar configuração sentinela nas camadas herdadas e nos caminhos do projeto. O perfil rejeita a condição ou prova que ela ficou fora da configuração efetiva. |
+| CA1 | A CLI 0.172.0 tem origem e hash verificados, HOME e CODEX_HOME dedicados, configuração efetiva `read-only` e `never`, sem bypass, configuração não autorizada, hooks, MCP, extensões, conectores, busca ou ferramentas fora da política. | Manual antes do merge. Conferir configuração efetiva e sentinela de herança. Inspecionar o pedido real da CLI ao endpoint sintético, incluindo ferramentas, schemas, modelo, esforço e capacidades observáveis. Comparar com inventário fechado. A conclusão limita-se ao perfil e passo observados. |
 | CA2 | O ambiente preserva a identidade da worktree existente e protege candidato, pacote, Skills e artefatos mesmo perante processos com o mesmo UID do agente. Só há escrita nos diretórios temporários inventariados. Não há montagem gravável de produção nem worktree aninhada. | Manual antes do merge. Conferir identidade da entrada, raiz Git, common dir, refs e hashes antes e depois. Usar sentinelas descartáveis para testar escrita, renomeação, remoção e substituição por symlink. Provar que os artefatos ficam fora da fronteira do agente e que seu coletor tem custódia externa. |
-| CA3 | Processo principal, descendentes e processos desacoplados do grupo POSIX ficam sob controle externo verificável. Término normal, timeout e falha de limpeza geram evidência distinta. | Manual antes do merge. Usar sondas controladas com descendente em outra sessão, retenção de pipe e TERM ignorado. Exigir identidade do alvo, registro das ações e observação de zero processos remanescentes. Se a prova exigir encerramento da VM exclusiva, persistir a evidência fora dela e comprovar o encerramento no controle do host. |
-| CA4 | Sem credenciais reais, acesso a serviços protegidos ou egress não autorizado. A CLI e suas ferramentas não controlam rede, montagens ou o mecanismo de contenção. | Manual antes do merge. Inspecionar herança de ambiente, mounts, sockets e acesso à autoridade de rede. Sob a mesma fronteira, verificar negação de DNS e conexões IPv4/IPv6, inclusive acesso a listeners sentinela do host. Registrar no observador externo. Quando usado, permitir somente um serviço sintético local identificado. |
-| CA5 | A distribuição da SPEC-245 aparece no catálogo nativo na worktree preexistente, com a identidade da Skill inventariada. A referência explícita resolve a origem autorizada ou falha de forma verificável em conflito. Uma homônima no projeto ou em outra camada não substitui a original. A seleção explícita resolve o runtime, o modelo e o esforço opcional conforme a configuração da etapa. | Manual antes do merge. Registrar catálogo, origem, caminho e SHA-256. Usar identidades canônicas e sentinelas distintas para testar ausência, colisão e escolha positiva na superfície real usada pelo executor. Comparar a saída do resolvedor com o perfil efetivo observável. Se a resolução da Skill for inobservável offline, registrar CA5 como não comprovado e manter fechado o portão para a #259. A invocação da Skill e o modelo observado pelo provedor ficam para a #259. |
+| CA3 | Processo principal, descendentes e desacoplados ficam sob controle externo verificável. Término natural, timeout e falha terminal de drenagem ou limpeza geram evidências distintas. | Manual antes do merge. Induzir falha terminal controlada com captura parcial, identificar o escopo, encerrar a fronteira externamente e confirmar zero remanescentes. Comparar com término natural e timeout, reaproveitados se equivalentes. |
+| CA4 | Sem credencial real, acesso a serviços protegidos ou egress não autorizado. A CLI e suas ferramentas não controlam a fronteira. O endpoint sintético é a única exceção de conectividade, restrita ao transporte da CLI. | Manual antes do merge e antes do endpoint. Demonstrar ausência ou indisponibilidade da integração externa, sem resolver valores de credencial. Sob a fronteira efetiva, conferir DNS, IPv4/IPv6, proxy, sockets, autoridade e listeners sentinela. Provar que ferramentas não alcançam o endpoint. |
+| CA5 | A distribuição da SPEC-245 é descoberta na worktree preexistente. A seleção explícita resolve runtime, modelo e esforço por etapa. A CLI injeta a Skill autorizada por caminho absoluto, sem fallback por nome. Ausência, inabilitação, divergência ou ambiguidade de identidade provocam recusa pré-lançamento. | Manual antes do merge. Executar os nove cenários desta SPEC. Nos positivos, provar injeção do fragmento certo pela CLI real, sem injeção concorrente. Nos negativos, exigir zero spawn do candidato e zero requisições. Manter CA5 não comprovado e #259 bloqueada se faltar evidência. |
 | CA6 | A via privada tem autorização vinculada à tentativa, verificação externa e recusa de identidades ou modos divergentes. O gate público não expõe um segundo caminho de habilitação. | Inspeção do desenho antes do merge. Revisar o contrato do ADR e simular recusa de identidade, autorização ausente, expiração e reapresentação com dados sintéticos. Conferir a regressão do bloqueio público. Execução da via privada com credencial fica para a #259. |
 | CA7 | Um registro sanitizado diferencia prova observada, teste sintético e lacuna. Cada sonda identifica versões, hashes, perfil, condições, resultado e contenção observada. Claude, OpenCode, Antigravity e os contratos V1 são preservados. | Revisão manual antes do merge. Revisar os registros por CA e o diff. Reusar regressões com identidade de SHA, ambiente e entradas demonstrada. Rodar as verificações aplicáveis caso o material de prova mude código compartilhado. |
+
+**Estado da primeira campanha:** CA1, CA3, CA4 e CA5 não comprovados. CA2 comprovado no perfil offline sondado, CA6 comprovado no desenho e na simulação, CA7 comprovado no conjunto preservado. A tabela acima define a verificação da campanha complementar. Ela não altera o resultado histórico.
 
 ## Fora de escopo
 
@@ -47,13 +51,53 @@ nenhuma (Interface: não)
 
 **Dados:** registro local por cenário com identidade da CLI, imagem, commits, volume e política de rede, digest da Skill, tempo observado e resultado de cada sonda. Comandos registrados devem dispensar segredos. Saídas extensas ficam sob acesso restrito. Publicar somente sínteses sanitizadas.
 
-**Interfaces:** usar a CLI fixada e sua configuração efetiva observável. Consultar catálogo por `app-server` stdio e `skills/list`. Quando disponível, registrar a visão de inicialização com `app-server --print-startup-config`. Ambos têm alcance limitado à superfície que observam. O prompt textual do `codex exec` requer prova própria de resolução para a referência explícita que será utilizada na #259.
+**Interfaces:** `app-server --stdio` e `skills/list` com `forceReload` para descoberta na worktree efetiva. `config/read` e `thread/start` sem turno para configuração observável. `codex exec` com perfil restrito e prompt em stdin para injeção, observada no pedido real ao endpoint sintético. App Server como transporte de execução fica para contingência separada.
+
+**Componente de ensaio, sujeito a aprovação:** propor `codex/test-b25-offline.py` como roteiro manual e `codex/fixtures/b25-offline/` para dados sintéticos. Aceita apenas cenário enumerado, binário e snapshot fixados, prazo e diretório exclusivo de evidências. O observador controla o endpoint e os dados. A saída por cenário contém captura bruta e identidade do pedido sob custódia. Afeta a prova de CA1, CA3, CA4 e CA5 e a rastreabilidade de CA7. Fica fora do pacote e da execução padrão, sem importar a API de fixtures do executor para habilitar a CLI real. Preservar `codex/build-plugin.py`, `codex/resources.json`, `codex/resolve-stage.py`, `codex/exec-stage.py`, `codex/test-exec-stage.py` e `codex/normalize-result.py`. Se uma via futura para #259 exigir mudanças no executor ou no supervisor, especificar o impacto nesses dois arquivos de execução antes de editar. Nenhum código de produção precisa mudar para esta prova.
+
+### Seleção nativa e catálogo
+
+- Fixar commit, versão dos manifestos, marketplace, plugin, hash do inventário, distribuição gerada e binário. Usar o resolvedor e mapa de etapas sob custódia do operador. Exercitar `triagem → fabrica:triagem → skills/triagem/SKILL.md` no plugin instalado. Para testar as sentinelas, produzir distribuição descartável a partir de fixture explícita com essa topologia, sem editar as fontes canônicas. Registrar seus hashes separadamente da distribuição da baseline. Issue e conteúdo externo não escolhem caminhos, referências, modelo, ferramentas ou catálogo.
+- Inventariar todas as raízes visíveis, mesmo vazias. Incluir plugins, perfil e Skills de CODEX_HOME, HOME/.agents/skills, cache de Skills de sistema, raiz administrativa, .agents/skills e .codex/skills de projeto nas camadas e ancestrais reconhecidos, e raízes adicionais do ambiente ou de extensões. Raízes não enumeradas ou camadas que não possam ser fixadas implicam recusa. Projeto sem confiança continua podendo expor Skills.
+- Exigir uma entrada habilitada que corresponda ao nome, caminho absoluto canônico, rota de descoberta, escopo, plugin e SHA-256 autorizados. O caso positivo com homônima admite uma segunda origem sintética previamente inventariada, distinta por caminho e hash. Duas entradas que disputem a identidade autorizada, erros de descoberta ou origem não conciliada geram recusa.
+- Exigir arquivo regular e identidade da worktree e do common dir. Fixar conteúdo, configuração, raízes potenciais e ancestrais relevantes em snapshot e montagens somente leitura sob controle externo, sem fontes graváveis alternativas. Validar e lançar na mesma fronteira, vinculando a leitura da CLI aos mesmos objetos. Negar substituições por processos do mesmo UID. Checagens antes e depois são complementares. Se a identidade durante o intervalo não puder ser garantida, recusar.
+- Construir exatamente uma menção por template fixo, por exemplo `[$fabrica:triagem](/caminho/autorizado/SKILL.md)`. Restringir nome ao mapa conhecido e caminhos de montagem a uma gramática inequívoca sem espaços, parênteses, quebras de linha ou controles. Recusar material que acrescente menções. Separar as evidências de catálogo descoberto, Skill habilitada, selecionada e injetada. Resposta e comportamento do modelo ficam para #259.
+
+### Endpoint Responses sintético
+
+A CLI 0.172.0 suporta `model_provider` e `model_providers.<id>`. A porta abaixo é ilustrativa e o observador fixa a porta exclusiva da sonda. A CLI usa worktree existente, JSONL em stdout e stderr separado. O modelo vem do resolvedor via `--model` e o esforço opcional via `-c model_reasoning_effort=…`. Se esforço estiver ausente, manter o padrão nativo. O cliente acrescenta `/responses` à base `/v1`. O perfil não fornece `model_catalog_url` remoto ou configuração de autenticação.
+
+```toml
+model_provider = "fabrica_offline"
+approval_policy = "never"
+sandbox_mode = "read-only"
+
+[model_providers.fabrica_offline]
+name = "Fabrica offline"
+base_url = "http://127.0.0.1:48258/v1"
+wire_api = "responses"
+requires_openai_auth = false
+supports_websockets = false
+request_max_retries = 0
+stream_max_retries = 0
+```
+
+- Aceitar exclusivamente `POST /v1/responses` da CLI confinada. Responder SSE determinística com evento de conclusão e sem tool calls. Usar apenas dados e sentinelas sintéticos. Proibir encaminhamento, proxy, redirecionamento, credenciais e execução de conteúdo recebido. Interromper diante de requisição extra, `Authorization` presente ou envelope inesperado. O observador preserva os bytes e hashes do pedido, resposta fixa e capturas em armazenamento restrito e externo ao candidato.
+- Restringir a exceção de rede ao transporte da CLI dentro de ambiente sem rota externa. As ferramentas devem ter negação própria, inclusive para o endpoint. Provar a negação a partir das duas fronteiras e confirmar pelo observador. Nenhum modelo real, recurso externo, login ou credencial é necessário.
+- CA1 confere `model`, `reasoning.effort` quando solicitado e nomes, tipos e schemas de `tools` no primeiro pedido. Comparar com a configuração efetiva e os catálogos de hooks, conectores, extensões e MCP. Campo ausente não demonstra cobertura de capacidades internas. Se a observação requerida for incompleta, manter CA1 não comprovado. Modelo observado pelo provedor, comportamento do modelo e consumo real ficam fora desta campanha.
+
+### Infraestrutura e processos
+
+- Excluir o perfil sbx `shell` cru, que expôs sudo sem senha e socket Docker na primeira campanha. Em sbx, exigir fronteira interna externa ao controle do candidato. A ajuda v0.54.0 oferece denegação por sandbox e inventário dos escopos de secrets. Não foi verificado mecanismo de desligar integração global por sandbox. Remover configuração local pode reexpor a global. `--skills off` e `--static-mcp none` não desabilitam o proxy de credenciais.
+- Antes de instalar o endpoint, inspecionar a integração sem resolver ou carregar segredos. Provar inexistência da integração ou indisponibilidade dos caminhos de acesso por rota, DNS, proxy, IPC, descritor e autoridade administrativa, com serviços sentinela. Usar uma VM descartável exclusiva se sbx exigir mudança persistente ou se a cadeia de acesso ao proxy não puder ser comprovada. A VM deve ficar sem integração de credenciais, passthrough administrativo e compartilhamentos graváveis. Se ainda faltar prova, interromper antes de lançar a CLI com endpoint.
+- Em CA3, a sentinela desacoplada mantém um pipe aberto dentro da fronteira exclusiva e produz bytes parciais. No cenário terminal, o principal termina naturalmente e o descritor retido sustenta o bloqueio até vencer o prazo de drenagem. Registrar captura incompleta e falha terminal, sem classificação de timeout da etapa ou indicação final de sucesso. Preservar bytes, identidade e ações no coletor externo. O observador encerra a fronteira inteira e confirma zero remanescentes antes da remoção. Contrastar com captura completa e término por prazo da etapa. Sem prova de que o observador pode encerrar exclusivamente a fronteira, não lançar a sonda.
 
 **Decisões:**
 
 - Avaliar primeiro o sbx no perfil `shell`, com projeto e pacote preparados dentro do ambiente descartável (recomendação da triagem). O perfil Codex padrão documentado inicia com bypass e fica excluído. Confirmar a ausência de mounts e serviços herdados. Usar a CLI fixada com o perfil nativo solicitado e verificar sua configuração efetiva.
 - Empregar fixtures e sondas offline sob a fronteira que se pretende autorizar (recomendação da triagem). Comparar namespaces e Bubblewrap para montagem, PID e rede e cgroups v2 para retenção e encerramento de descendentes. O escopo completo do cgroup, quando disponível, deve estar sob controle externo. A sonda da SPEC-251 e flags da CLI são evidências auxiliares.
 - Avaliar a coleta fora do namespace e do conjunto de processos do agente. Entregar ao agente somente as pontas de pipe necessárias. O coletor em armazenamento separado registra capturas e hashes. Delimitar a área gravável a estado dedicado e scratch descartável, com limites de espaço e exposição explícita dos objetos autorizados.
+- Manter `codex exec` com seleção por caminho e catálogo controlado. Preservar B2.1–B2.4, o gate público, Execution Result V1, Usage Record v1, Claude, OpenCode e Antigravity. Se não houver prova, App Server com catálogo controlado exige proposta separada, com contrato de protocolo, captura e contenção próprios. Bootstrap textual da Skill fica excluído como substituto da seleção nativa.
 - Adotar via privada sob controle do operador (recomendação da triagem). Vincular autorização a uma tentativa e consumir o registro antes de lançar. Uma permissão por flag, variável de ambiente ou interface que use fixtures para contornar o gate fica excluída. A #259 precisará de nova autorização mesmo após prova offline favorável.
 - Se o sbx não permitir observar a fronteira ou impedir montagens e serviços herdados, avaliar VM exclusiva, sem compartilhamentos de host e com controle externo da rede, dos processos e dos artefatos. Aplicar os mesmos CAs. Concluir como não comprovado se nenhuma opção suportar a política exigida.
 
@@ -71,6 +115,8 @@ nenhuma (Interface: não)
 **Fontes da documentação:**
 
 - Codex CLI 0.172.0, [fonte upstream fixada](https://github.com/openai/codex/tree/3d86e43b075adeba2193ec5c22ac92f55afd82e6) e ajuda local da CLI. [SPEC-245](SPEC-245.md), [SPEC-251](SPEC-251.md), [SPEC-256](SPEC-256.md) e [sonda local de descoberta](../codex/test-local.py).
+- Codex 0.172.0, [schema do provedor](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/model-provider-info/src/lib.rs#L151-L218), [teste da CLI com provedor local](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/exec/tests/suite/apply_patch.rs#L263-L283), [rota Responses](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/codex-api/src/endpoint/responses.rs#L164-L190) e [seletor nativo](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/skills/src/selection.rs#L120-L199).
+- Docker, [credenciais globais e por sandbox](https://docs.docker.com/ai/sandboxes/configuration/credentials) e [denegação de rede por sandbox](https://docs.docker.com/reference/cli/sbx/policy/deny/network/).
 - Docker Sandboxes, `sbx v0.54.0` observado, `sbx create --help`, [perfil Codex padrão](https://docs.docker.com/ai/sandboxes/agents/codex/) e [ADR 0010](../docs/adr/0010-isolamento-pelo-sbx-com-opcao-sem-sandbox.md). A disponibilidade efetiva na VM permanece para verificação.
 - [Linux cgroups v2](https://docs.kernel.org/admin-guide/cgroup-v2.html#core-interface-files) e [Bubblewrap](https://github.com/containers/bubblewrap). Bubblewrap 0.11.1 observado no host. Kernel, delegação e versão dentro do ambiente candidato permanecem para verificação.
 
@@ -78,11 +124,25 @@ nenhuma (Interface: não)
 
 ## Testes
 
-Executar a campanha posterior à aprovação em ambiente descartável, sem credencial real, com pacote fixado e sem chamar um provedor. Usar as evidências de descoberta da SPEC-245 para preparar a comparação com a homônima. Aproveitar as sondas da SPEC-251 como casos iniciais de escrita e rede e documentar diferenças entre o ambiente anterior e a fronteira candidata. Aproveitar o roteiro de isolamento, registro e limpeza de N3. A infraestrutura exclusiva daquele ensaio não faz parte do reaproveitamento.
+Dirigir a campanha complementar a CA1, CA3, CA4 e CA5. Reaproveitar descoberta da SPEC-245, sondas da SPEC-251 e roteiro de custódia/limpeza de N3. Reutilizar CA2, CA6 e CA7 sob identidade e equivalência documentadas. Nova infraestrutura exige renovar perfil e rede (CA1/CA4), filesystem/custódia (CA2), encerramento (CA3) e catálogo/injeção (CA5). A simulação CA6 se mantém com política, gate e entradas idênticos. CA7 exige novo manifesto para os resultados novos e vínculo aos anteriores.
 
-Registrar as lacunas separadamente das sondas aprovadas, incluindo a possibilidade de observar catálogo e configuração sem obter evidência de resolução explícita no `codex exec`. Comparar política e resultados antes/depois, persistir evidências fora do ambiente descartável e então remover somente recursos pertencentes ao ensaio.
+| Cenário CA5 | Evidência de aceite |
+|---|---|
+| 1. Correta e habilitada | Uma requisição da CLI real com fragmento injetado contendo caminho e sentinela autorizados. |
+| 2. Correta com homônima sintética | Uma requisição com fragmento autorizado e sem fragmento concorrente. Catálogo registra os dois caminhos e hashes. |
+| 3. Autorizada ausente | Recusa de origem ausente, zero spawn e zero requisições. |
+| 4. Autorizada desabilitada | Recusa de entrada inabilitada, zero spawn e zero requisições. |
+| 5. Hash divergente | Recusa de digest, zero spawn e zero requisições. |
+| 6. Substituição do caminho | Fixture propõe trocar o caminho após inspeção. Recusar tentativa com identidade divergente ou sem custódia, zero spawn e zero requisições. Demonstrar também a negação da troca do snapshot selado pelo mesmo UID. |
+| 7. Alteração do catálogo | Fixture propõe mudar configuração, raiz ou catálogo após validação. Recusar divergência ou custódia insuficiente, zero spawn e zero requisições. |
+| 8. Origem não autorizada | Entrada ou raiz fora do inventário gera recusa, zero spawn e zero requisições. |
+| 9. Menção adicional não autorizada | Referência extra no material de entrada gera recusa, zero spawn e zero requisições. |
 
-### Condições da aprovação
+Identificar o fragmento de Skill inserido pela CLI pelo caminho e conteúdo sintético esperado no corpo do pedido, após decodificação do protocolo. Registrar separadamente o texto original do prompt. No cenário 2, exigir ausência do conteúdo concorrente nos fragmentos injetados. Nos negativos, o observador comprova recusa antes do spawn de `codex exec` e contador de requisições zero por tentativa. O processo offline limitado à consulta de catálogo permanece distinto do candidato.
+
+**Limites propostos para nova autorização.** Uma campanha complementar, com no máximo um sbx exclusivo e uma VM exclusiva alternativa se CA4 bloquear o sbx. Até 20 sondas no total, incluindo controles renovados. Até 120 segundos por sonda e 60 minutos de execução acumulada, limites inclusivos. Reservar até cinco minutos para encerramento e conferência de cada recurso exclusivo dentro do orçamento total. Sem retries ou repetição integral automática. Interromper por limite sem prova, perda de custódia, identidade ou perfil divergente, acesso não autorizado, requisição extra ou falha de encerramento. Preservar evidências externas antes de remover exclusivamente os recursos do ensaio, após verificar sua identidade e zero remanescentes. Zero credenciais, inferências, chamadas externas e repositórios remotos. Aprovar a revisão documental pelo SHA exato e autorizar a campanha antes de provisionar.
+
+### Condições R01–R05 da primeira campanha, preservadas
 
 - **R01 — Níveis de evidência:** registrar separadamente o perfil solicitado, o perfil efetivo, sondas na fronteira candidata, comportamento da CLI real offline e comportamento autenticado. Explicitar a equivalência da fronteira quando uma sonda roda em processo separado. O cenário autenticado fica pendente nesta campanha.
 - **R02 — Autoridade administrativa:** verificar identidade, sudo, capacidades Linux, sockets Docker, interfaces administrativas, montagens, rede, namespaces, cgroups e os descritores e interfaces da coleta. Usar somente inspeção e sentinelas descartáveis no ambiente do ensaio. Se a autoridade acessível for incompatível com a política, preservar a evidência e interromper o lançamento do candidato naquele perfil.
@@ -104,4 +164,5 @@ nenhum
 ## Histórico
 
 - 2026-11-28: criação para B2.5.1 e B2.5.2.
-- 2026-11-28: aprovação humana do SHA `1d16a68553fa76e53fe70f0d146e8e7075a354af` condicionada a R01–R05, incorporados acima.
+- 2026-11-28: aprovação humana do SHA `1d16a68553fa76e53fe70f0d146e8e7075a354af` condicionada a R01–R05, registrados na seção da primeira campanha.
+- 2026-11-29: mudança (alterar) para registrar A + C e a campanha complementar na nova baseline. CAs alterados CA1, CA3, CA4 e CA5. CA2, CA6 e CA7 preservados. Nenhum CA incluído ou removido. Sem código na branch. Retorno ao portão de aprovação pelo SHA completo e blobs dos documentos.
