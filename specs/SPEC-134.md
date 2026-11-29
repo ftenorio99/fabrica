@@ -375,3 +375,20 @@ nenhum
   - **D7:** `store` sem `--remoto` usa o registro local; e, no item 9 do ajuste, as evidências dos eventos `resolvido` e os `bloqueios` em códigos.
 
   Removida do CA9 a frase sobre `conta_como_correcao` gravado divergente, porque nenhum valor gravado entra na conta.
+- 2026-11-29: o parecer independente do candidato `5927dd2` apontou mais texto para a mesma reaprovação:
+  - **D8, ADR 0027:** entram três textos:
+    - o parágrafo "Destino efetivo": git sem configuração de sistema nem global, só o protocolo `file`, a configuração da custódia limitada às chaves do `git init`, sem hooks, e a conferência depois do push;
+    - em "Acesso", a abertura dos diretórios sem seguir links e a ressalva das permissões 0700/0600;
+    - o campo `sanitizacao` do envelope.
+
+    A custódia também passa a recusar, em vez de corrigir, um diretório próprio com acesso de grupo ou de outros, e não toca a raiz. Um remoto local com `%` no caminho é recusado.
+  - **D9, códigos do CA2:** o `validate` emite `head` para head e rodada divergentes. O `projeto` é conferido pelo envelope e pelo gate, porque o Review Result não tem esse campo.
+  - **D10, I1 e I8:**
+    - a I1 é barrada já na validação (`ca-incoerente`), então um anterior válido nunca a carrega;
+    - na I8, a evidência `ci` não tem ambiente atual para comparar: o run de outro head cai pela I2, e no mesmo head o run é o mesmo.
+  - **D11, detalhes:**
+    - nome com quebra de linha ou que não é UTF-8 vira `caminho_invalido` (conservador);
+    - `nao-sensivel` vale só para os caminhos de `politica_publicacao.entradas_nao_sensiveis` do `review_input`; fora deles, a entrada vira `desconhecida`;
+    - o registro local separa a numeração local da do espelho de cada remoto;
+    - `store latest` pode devolver `sem-valido`;
+    - o bruto tem limite de 64 MiB na custódia (saída 5), para o hash e o tamanho serem exatos.
