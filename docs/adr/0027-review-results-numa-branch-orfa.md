@@ -77,6 +77,19 @@ Restrições que pesam:
   - **Impasse:** sem poder estabelecer a continuidade, a coordenação bloqueia o avanço e pede intervenção humana.
 
   O núcleo só detecta a lacuna entre rodadas que lhe foram informadas. Uma tentativa cuja existência nunca chegou a ele não é detectável. A implementação operacional desta obrigação pertence à #262.
+- **`gate` preparatório (D15):**
+  - **Estado:** na #134, o `gate` é uma implementação preparatória e experimental, sem autoridade operacional. Ninguém o consome: nem skill, nem agente, nem dispatcher, nem a coordenação.
+  - **Limitação conhecida:** ele aceita uma entrada com rodada menor que a maior do histórico. O risco de autorizar uma rodada superada foi apontado por raciocínio do revisor, sem reprodução determinística.
+  - **Transferência:** a conclusão e a ativação passam para a #262, que só pode ativá-lo depois de demonstrar os requisitos A–G da SPEC-134 (D15):
+    - não autorizar com rodada abaixo da maior guardada;
+    - identidade e continuidade completas;
+    - preservação das tentativas recusadas (D14);
+    - não reutilizar evidência que contradiz a classificação;
+    - códigos de bloqueio formalizados;
+    - invariantes revisadas como conjunto;
+    - conformidade com o ADR 0024.
+
+  Os critérios de segurança e correção continuam valendo.
 
 - **O que o envelope não é:**
   - não muda o Review Result v1;
