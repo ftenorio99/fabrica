@@ -2,7 +2,7 @@
 
 **Issue:** [#256](https://github.com/ftenorio99/fabrica/issues/256) · **PRD:** F1, F9, F10 · **Fonte do escopo:** — · **Classe:** implementacao-complexa · **Tamanho:** G
 
-**Status:** rascunho · **Atualizada em:** 2026-11-28
+**Status:** aprovada · **Atualizada em:** 2026-11-28
 
 ## Contexto
 
@@ -144,7 +144,14 @@ A atribuição de modelo e a semântica efetiva do provedor ficam para B2.5. A #
 - [SPEC-251](SPEC-251.md) · [ADR 0023](../docs/adr/0023-observacao-do-executor-codex.md) · [Execution Result V1](../docs/propostas/fabrica-codex-evolution/docs/09-resultado-tecnico.md) · [#253](https://github.com/ftenorio99/fabrica/issues/253). A investigação P03 está na auditoria local do backlog.
 - gh 2.105.0. Validar comandos de publicação com `gh issue create --help` e `gh issue view --help`.
 
-**ADR:** [0025](../docs/adr/0025-uso-codex-em-registro-complementar.md), proposto. O número 0024 pertence à SPEC-254.
+**ADR:** [0025](../docs/adr/0025-uso-codex-em-registro-complementar.md), aceito no portão da SPEC. O número 0024 pertence à SPEC-254.
+
+### Esclarecimentos do portão de aprovação
+
+- **R01 — limites.** Se exceder linha, contagem de eventos, profundidade, complexidade ou limite lexical e ainda for possível obter as identidades integrais dentro dos tetos físicos, publicar Usage Record v1 com `unavailable` e `stream_limit`. Se qualquer teto físico impedir o hash integral, omitir o sidecar. Não publicar hash de prefixo. Testar os dois grupos sem mudar a matriz técnica.
+- **R02 — cobertura.** `complete` descreve a completude dos contadores reportados no snapshot atribuível. Não demonstra consumo integral do provedor, faturamento, cota de assinatura nem ausência de retries internos. Se a CLI reportar, por exemplo, cache maior que entrada ou raciocínio maior que saída sem semântica de provedor comprovada, preservar os inteiros reportados no próprio campo, sem ajustar, somar, subtrair ou derivar totais e taxas. Valores fora da faixa ou do tipo do contador mantêm `null` e sua causa própria.
+- **R03 — custódia.** Os hashes vinculam os bytes lidos e não autenticam o produtor. `--protocol` seleciona o perfil e não atesta a versão da CLI. A identidade confiável da tentativa, o diretório fechado e a proveniência da versão dependem da custódia do operador e do chamador confiável. A entrega dispensa assinatura, certificação ou infraestrutura adicional.
+- **R04 — idempotência.** Instalar o sidecar e emitir V1 em stdout são operações distintas, sem transação atômica conjunta. Testar interrupção após publicação íntegra e antes da emissão. Reprocessar os mesmos artefatos reutiliza os bytes equivalentes sem regravar o sidecar e emite o mesmo V1. A presença do sidecar não comprova sucesso técnico ou avanço. Em divergência, preservar o destino anterior.
 
 ## Testes
 
@@ -166,3 +173,4 @@ nenhum
 ## Histórico
 
 - 2026-11-28. Criação após aprovação arquitetural de B2.4 e P03 e triagem da issue #256.
+- 2026-11-28. Aprovação humana de `feb1376` com R01 a R04. CA1 a CA7 e as 13 regras permanecem inalterados.

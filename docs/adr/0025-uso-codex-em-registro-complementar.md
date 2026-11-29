@@ -1,6 +1,6 @@
 # ADR 0025: uso Codex em registro complementar ao resultado técnico
 
-**Status:** proposto · **Data:** 2026-11-28 · **Origem:** issue #256
+**Status:** aceito · **Data:** 2026-11-28 · **Origem:** issue #256
 
 ## Contexto
 
