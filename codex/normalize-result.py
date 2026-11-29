@@ -18,9 +18,11 @@ from pathlib import Path
 
 PROTOCOL = "codex-exec-0.172.0"
 CLI_VERSION = "0.172.0"
+STABLE_VERSION = re.compile(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}")
 RAW_NAMES = ("observation.json", "stdout.jsonl", "stderr.log")
 USAGE_NAME = "usage-v1.json"
 STAGES = ("triagem", "spec", "implementar", "revisar")
+ITEM_EVENTS = ("item.started", "item.updated", "item.completed")
 COUNTERS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens",
             "output_tokens", "reasoning_output_tokens")
 TOTALS = {"input_tokens", "output_tokens"}
@@ -290,7 +292,7 @@ def valid_receipt(receipt, run_id):
     ):
         return False
     if "cli_version" in receipt and (
-        not isinstance(receipt["cli_version"], str) or not re.fullmatch(r"[0-9A-Za-z.\-]{1,64}", receipt["cli_version"])
+        not isinstance(receipt["cli_version"], str) or not STABLE_VERSION.fullmatch(receipt["cli_version"])
     ):
         return False
     code, signum, duration = (receipt[name] for name in ("exit_code", "signal", "duration_ms"))
@@ -376,8 +378,15 @@ class Stream:
                 self.ambiguous = True
         elif kind in ("turn.completed", "turn.failed"):
             self.accept_terminal(kind, event, line)
-        elif kind == "error" and not isinstance(event.get("message"), str):
-            raise Invalid
+        elif kind in ITEM_EVENTS:
+            item = event.get("item")
+            if self.terminal is not None or not isinstance(item, dict):
+                raise Invalid
+            if not all(isinstance(item.get(key), str) and item[key] for key in ("id", "type")):
+                raise Invalid
+        elif kind == "error":
+            if self.terminal is not None or not isinstance(event.get("message"), str):
+                raise Invalid
 
     def accept_terminal(self, kind, event, line):
         completed = kind == "turn.completed"

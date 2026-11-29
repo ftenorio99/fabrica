@@ -36,6 +36,10 @@ FAILED = {"type": "turn.failed", "error": {"message": SECRET}}
 LEGACY_GOLDEN = "dd1de2471aad0f8bf66cdc419503fa0a2736b34a83a67bf93ccdbab2bdbc552d"
 
 
+def item(kind="item.completed", text=SECRET):
+    return {"type": kind, "item": {"id": "item_1", "type": "agent_message", "text": text}}
+
+
 def encoded(*events):
     return b"".join(json.dumps(event, ensure_ascii=False).encode() + b"\n" for event in events)
 
@@ -106,7 +110,8 @@ class TestResult(unittest.TestCase):
 
     def test_resultado_e_consumo_completo_byte_a_byte(self):
         messages = ({"type": "error", "message": SECRET},
-                    {"type": "item.completed", "item": {"command": SECRET, "arguments": [SECRET]}},
+                    {"type": "item.completed", "item": {
+                        "id": SECRET, "type": "command_execution", "command": SECRET, "arguments": [SECRET]}},
                     {"type": "future.type", "ignored": SECRET})
         self.lab.input(encoded(*START, *messages, DONE))
         original = {name: (self.lab.path / name).read_bytes() for name in normalizer.RAW_NAMES}
@@ -240,6 +245,39 @@ class TestResult(unittest.TestCase):
         (lab.path / "stderr.log").unlink()
         self.project("failed", "invalid_result", "executor", lab.run()[1])
 
+    def test_rejeita_versao_livre_no_recibo_sem_expor_valor(self):
+        for sample in ("fixture-private-version-secret", "0.172.0-private-token", "0.0172.0", "0.172"):
+            with self.subTest(sample=sample):
+                lab = self.new_lab()
+                lab.input(cli_version=sample)
+                code, result, stderr, usage = lab.run()
+                self.assertEqual(0, code)
+                self.project("failed", "invalid_result", None, result, code=None, duration=None)
+                self.assertIsNone(usage)
+                self.assertNotIn(sample, stderr)
+                self.assertNotIn(sample, json.dumps(result))
+
+    def test_envelopes_conhecidos_invalidos_e_eventos_tardios(self):
+        error = {"type": "error", "message": SECRET}
+        sequences = [(*START, DONE, error)]
+        for kind in normalizer.ITEM_EVENTS:
+            sequences.extend((
+                (*START, {"type": kind, "item": False}, DONE),
+                (*START, {"type": kind, "item": {"id": 1, "type": "agent_message"}}, DONE),
+                (*START, {"type": kind, "item": {"id": "item_1"}}, DONE),
+                (*START, DONE, item(kind)),
+            ))
+        for sequence in sequences:
+            with self.subTest(sequence=sequence):
+                lab = self.new_lab()
+                lab.input(encoded(*sequence))
+                _, result, _, usage = lab.run()
+                self.project("failed", "invalid_result", "executor", result)
+                self.assertEqual("unavailable", usage["measurement"])
+                self.assertIn("stream_invalid", usage["reasons"])
+        self.lab.input(encoded(*START, item("item.started"), error, DONE, {"type": "future.event"}))
+        self.project("succeeded", None, "executor", self.lab.run()[1])
+
     def test_nativo_incompativel_com_completo_nao_altera_cobertura(self):
         self.lab.input(exit_code=7, cli_version="0.172.0")
         _, result, _, usage = self.lab.run()
@@ -310,7 +348,7 @@ class TestResult(unittest.TestCase):
         self.assertEqual("unavailable", lab.run()[3]["measurement"])
 
     def test_limites_estruturais_com_hash_integral_r01(self):
-        tail = encoded({"type": "item.updated", "item": {"message": "x" * 128}})
+        tail = encoded(item("item.updated", "x" * 128))
         payload = encoded(*START, DONE) + tail
         dimensions = (
             ({"line": len(tail) - 1}, payload),
@@ -355,7 +393,7 @@ class TestResult(unittest.TestCase):
             self.assertEqual(24, original.tell())
 
     def test_fluxo_grande_nao_acumula_eventos(self):
-        self.lab.input(encoded(*START) + encoded({"type": "item.updated", "v": "x"*256}) * 6000 + encoded(DONE))
+        self.lab.input(encoded(*START) + encoded(item("item.updated", "x"*256)) * 6000 + encoded(DONE))
         tracemalloc.start()
         try:
             self.assertEqual("succeeded", self.lab.run()[1]["status"])

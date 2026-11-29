@@ -88,7 +88,7 @@ Cada tentativa mantém stdout JSONL, stderr e fatos do processo em arquivos dist
 
 ## Normalização local de uma tentativa
 
-Aponte `codex/normalize-result.py --run-dir <diretório-da-tentativa> --protocol codex-exec-0.172.0` para um diretório fechado e sob custódia confiável. O normalizador lê os três arquivos da tentativa e emite Execution Result V1 em stdout. Código 0 indica que o resultado foi emitido, inclusive quando ele relata falha. Código 1 indica erro local de entrega e código 2, uso inválido. Nenhum estado normalizado representa avanço no GitHub. [SPEC-256](../../specs/SPEC-256.md) · [ADR 0025](../adr/0025-uso-codex-em-registro-complementar.md)
+Aponte `python3 -I codex/normalize-result.py --run-dir <diretório-da-tentativa> --protocol codex-exec-0.172.0` para um diretório fechado e sob custódia confiável. O normalizador lê os três arquivos da tentativa e emite Execution Result V1 em stdout. Código 0 indica que o resultado foi emitido, inclusive quando ele relata falha. Código 1 indica erro local de entrega e código 2, uso inválido. Nenhum estado normalizado representa avanço no GitHub. [SPEC-256](../../specs/SPEC-256.md) · [ADR 0025](../adr/0025-uso-codex-em-registro-complementar.md)
 
 `usage-v1.json` vincula os contadores ao `run_id` e aos hashes integrais dos brutos. O mesmo registro pode ser reutilizado byte a byte. Um destino divergente é preservado e a operação falha. O registro e stdout são entregas distintas. Um registro existente não confirma sucesso técnico. Sem recibo válido ou hash integral, o sidecar fica ausente. A leitura usa `procfs` no Linux e a publicação requer suporte a `renameat2(RENAME_NOREPLACE)`.
 
