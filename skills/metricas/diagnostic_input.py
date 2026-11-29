@@ -415,6 +415,9 @@ def artifact_identity(issue, record, kind, stage, scope):
     observation = Observation(identity, locator, kind, stage, scope, execution_id=execution_id)
     if alias:
         observation.aliases.add(f"explicit:{alias}")
+    method = identifier(link.get("marker_ref"))
+    if stage and method and re.fullmatch(r"(?:issue_comments|pr_comments):[0-9]+:[0-9]+", method):
+        observation.aliases.add(f"comment:{method}:{stage}")
     repo = project_of(link.get("project")) if link.get("project") is not None else issue.project
     if (repo is None or project_key(repo) != issue.key[0]
             or link.get("issue", issue.number) != issue.number
@@ -455,8 +458,13 @@ def marker_fields(text):
 
 
 def marker_lines(body):
+    lines = body.rstrip().splitlines()
+    footer_start = len(lines)
+    while footer_start and (not lines[footer_start - 1].strip()
+                            or MARKER.fullmatch(lines[footer_start - 1])):
+        footer_start -= 1
     fence = None
-    for index, line in enumerate(body.splitlines()):
+    for index, line in enumerate(lines):
         fenced = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)", line)
         if fenced:
             run, suffix = fenced.groups()
@@ -465,7 +473,7 @@ def marker_lines(body):
             elif fence[0] == run[0] and len(run) >= len(fence) and not suffix.strip():
                 fence = None
             continue
-        if fence is None and (match := MARKER.fullmatch(line)):
+        if index >= footer_start and fence is None and (match := MARKER.fullmatch(line)):
             yield index, match[1], marker_fields(match[2])
 
 
@@ -479,7 +487,7 @@ def marker_observation(identity, ref, stage, form, fields, unknown_start):
         literal = fields.get(native)
         value = None if unavailable else nonnegative(literal)
         state = "missing" if unavailable or literal is None else "invalid"
-        if value == 0:
+        if value == 0 and form == "custo":
             value, state = None, "ambiguous_default"
         elif value is not None:
             state = "reported"
@@ -517,7 +525,9 @@ def adapt_comments(issue, rows, location, exceptions):
                 issue.shortcut = True
 
         external_id = integer(comment.get("id"), 1)
-        anchor = str(external_id) if external_id is not None else opaque(body)[:24]
+        anchor = str(external_id) if external_id is not None else opaque(
+            body, iso(timestamp(comment.get("created_at")))
+        )[:24]
         container = issue.pr if location == "pr_comments" else issue.number
         ref = f"{location}:{container}:{anchor}"
         eligible = (stage, "implementar") if location == "pr_comments" else (stage,)
@@ -547,6 +557,8 @@ def adapt_comments(issue, rows, location, exceptions):
                                          (ref, "start") in exceptions)
                 if external_id is None:
                     obs.reasons.append("limited_comment_identity")
+                if len(unique) == 1 or suffix == "paired":
+                    obs.aliases.add(f"comment:{ref}:{name}")
                 issue.observations.append(obs)
 
 
@@ -691,6 +703,7 @@ def adapt_claude(issue, record, payload, link):
                             stage_of(link, scope != "session"), scope)
     record_attempt(obs, link)
     obs.runtime["observed"] = provenance("claude-code", "native")
+    obs.technical_status = selection(link.get("technical_status"), STATUSES)
     if payload.get("mixed_models") is True:
         obs.model["observed"] = provenance()
         obs.reasons.append("mixed_models")
@@ -735,6 +748,8 @@ def adapt_review(issue, record, payload, link):
             (attempt is None or attempt == 0) and alias is None)
             or attempt is not None and attempt > 999):
         raise InputError("invalid_link")
+    if link.get("stage", "revisar") != "revisar":
+        raise InputError("identity_mismatch")
     obs = artifact_identity(issue, record, "review_stats", "revisar", scope)
     obs.identity = f"review:{series}:{round_}:{attempt}" if attempt else f"review:{series}:{round_}:ref:{alias}"
     if obs.execution_id:

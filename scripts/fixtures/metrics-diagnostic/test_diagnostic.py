@@ -2,6 +2,15 @@
 
 import json
 import sys
+import os
+import random
+import runpy
+import subprocess
+import tempfile
+from datetime import datetime, timezone
+from io import StringIO
+from contextlib import redirect_stdout
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -311,6 +320,175 @@ class Aggregation(unittest.TestCase):
         self.assertEqual(reported["reason"], "unproven_snapshot_order")
         unidentified, = issue_report(row(artifacts=[reading(1,100,session=None)]))["session_snapshots"]
         self.assertEqual(unidentified["reason"], "missing_session_identity")
+
+
+def marker(stage, **fields):
+    values = " ".join(f"{key}={value}" for key, value in fields.items())
+    return f"<!-- fabrica:custo etapa={stage} {values} -->"
+
+
+def comment(id_, header, *footers):
+    return {"id":id_, "body":"\n".join((f"<!-- fabrica:{header} -->", "", *footers))}
+
+
+def cli(document, format_="json"):
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder)/"bundle.json"
+        path.write_bytes(document if isinstance(document, bytes) else json.dumps(document).encode())
+        return subprocess.run(
+            [sys.executable,"-B",str(ROOT/"skills/metricas/costs.py"),"--diagnostic",str(path),"--format",format_],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+        )
+
+
+class Reports(unittest.TestCase):
+    def test_ca2_historical_markers_and_shortcut(self):
+        known = marker("triagem", inicio="2026-11-29T18:00:00Z", fim="2026-11-29T18:05:00Z",
+                       entrada=10, cache_leitura=0, cache_escrita=2, saida=4, parcial="sim")
+        unavailable = marker("revisar", inicio="desconhecido", fim="2026-11-29T18:08:24Z",
+                             tokens="nao-medido")
+        linked = marker("implementar", inicio="2026-11-29T18:06:00Z", fim="2026-11-29T18:07:00Z",
+                        entrada=2, cache_leitura=1, cache_escrita=1, saida=4)
+        quoted = marker("triagem", entrada=9999, cache_leitura=1, cache_escrita=1, saida=4)
+        report = issue_report(row(
+            workflow="regular", closed_at="2026-11-30T00:00:00Z", pr=200,
+            issue_comments=[comment(1, "triagem", "**Atalho:** sim", "```markdown", quoted, "```", known)],
+            pr_comments=[comment(2, "revisar", linked, unavailable)],
+        ))
+        self.assertEqual(report["expected_stages"], ["triagem","implementar","revisar"])
+        tri = next(value for value in report["occurrences"] if value["stage"] == "triagem")
+        by_name = {m["name"]:m for m in tri["measurements"]}
+        self.assertEqual(by_name["cached_input"]["native_value"],0)
+        self.assertEqual(by_name["legacy_token_sum"]["value"],16)
+        self.assertEqual(by_name["legacy_token_sum"]["coverage"],"partial")
+        self.assertIsNone(tri["model"]["observed"]["value"])
+
+    def test_ca5_bad_clock_proven_zero_and_compatible_queue(self):
+        clock = "2026-11-29T18:06:30Z"
+        direct = artifact("review_stats", {"duracao":{"inicio":clock,"fim":clock,"duracao_s":0}},
+                          scope="stage_window", series="short", round=1, attempt=1)
+        zero = issue_report(row(artifacts=[direct]))
+        self.assertEqual(series(zero,"execution_duration")["known_sum"],0)
+        wrong = {"inicio":"2026-11-29T18:06:36Z","fim":clock,"duracao_s":2}
+        direct["payload"]["duracao"] = wrong
+        self.assertIsNone(series(issue_report(row(artifacts=[direct])),"execution_duration")["known_sum"])
+        record = row(coverage_basis="explicit_inventory", inventory_complete=True,
+                     expected_occurrences=[{"id":"review","stage":"revisar"}],
+                     collection={"selection":"complete","timeline":"complete"},
+                     timeline_metrics={"agent_intervals":[{"start":clock,"end":"2026-11-29T18:07:00Z"}]})
+        direct["payload"]["duracao"] = {"inicio":clock,"fim":"2026-11-29T18:06:40Z","duracao_s":10}
+        direct["link"]["occurrence_id"] = "review"
+        direct["link"]["waiting"] = {"start":"2026-11-29T18:06:35Z","end":"2026-11-29T18:06:40Z"}
+        record["artifacts"] = [direct]
+        report = issue_report(record)
+        self.assertEqual(report["duration_and_wait"]["queue_ms"],20_000)
+        self.assertEqual(series(report,"wait_duration")["known_sum"],5_000)
+
+    def test_ca13_opt_in_missing_times_and_additive_fields(self):
+        existing = marker("spec", inicio="2026-11-29T18:06:30Z", fim="2026-11-29T18:06:40Z",
+                          coleta="2026-11-29T18:08:00Z", runtime="claude-code", modelo="model-fixture",
+                          entrada=42, cache_leitura=1, cache_escrita=1, saida=3)
+        opt_in = ("<!-- fabrica:medicao-v1 etapa=spec inicio=desconhecido fim=desconhecido "
+                  "coleta=2026-11-29T18:08:00Z tokens=nao-medido -->")
+        record = row(issue_comments=[comment(2, "spec", existing, opt_in)])
+        report = issue_report(record)
+        occurrence, = report["occurrences"]
+        self.assertEqual(occurrence["runtime"]["observed"]["value"],"claude-code")
+        self.assertEqual(occurrence["model"]["observed"]["value"],"model-fixture")
+        self.assertEqual(series(report,"legacy_token_sum")["known_sum"],47)
+        self.assertIsNone(series(report,"execution_duration")["known_sum"])
+        linked = row(issue_comments=[comment(2, "spec", existing)],
+                     quality_exceptions=[{"ref":"issue_comments:253:2","field":"start",
+                                          "reason":"collection_is_not_start"}])
+        self.assertIsNone(series(issue_report(linked),"legacy_window")["known_sum"])
+
+    def test_ca13_producer_preserves_legacy_and_reports_verified_model(self):
+        args = [sys.executable,"-B",str(ROOT/"scripts/stage-usage.py"),"--stage","spec"]
+        env = os.environ.copy()
+        env.pop("CLAUDE_CODE_SESSION_ID", None)
+        new = subprocess.run(args+["--diagnostic-marker"],env=env,check=True,capture_output=True,text=True)
+        self.assertRegex(new.stdout,r"^<!-- fabrica:medicao-v1 etapa=spec inicio=desconhecido fim=desconhecido coleta=\S+ tokens=nao-medido -->\n$")
+        old = subprocess.run(args+["--since","2026-11-29T18:06:30Z"],env=env,check=True,capture_output=True,text=True)
+        self.assertRegex(old.stdout,r"^<!-- fabrica:custo etapa=spec inicio=2026-11-29T18:06:30Z fim=\S+ tokens=nao-medido -->\n$")
+        function = runpy.run_path(str(ROOT/"scripts/stage-usage.py"))["diagnostic_marker"]
+        clock = datetime(2026,11,29,18,7,tzinfo=timezone.utc)
+        parsed = SimpleNamespace(stage="spec", since="2026-11-29T18:06:30Z", until="2026-11-29T18:06:40Z")
+        samples = [{"model":"observed","usage":{"input_tokens":0,"output_tokens":2}}]
+        stream = StringIO()
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID":"fixture"}), patch.dict(function.__globals__,{
+                "session_logs":lambda _:["fixture"],"wait_for_log":lambda *_:True,
+                "response_messages":lambda *_:samples,
+        }), redirect_stdout(stream):
+            function(parsed,clock)
+        self.assertIn("runtime=claude-code modelo=observed entrada=0 saida=2 parcial=sim",stream.getvalue())
+        report = issue_report(row(issue_comments=[comment(3,"spec",stream.getvalue())]))
+        self.assertEqual(series(report,"input")["known_sum"],0)
+
+    def test_ca9_equivalent_periods_and_incomplete_comparison(self):
+        def member(number, at, total, profile="local"):
+            obj = row(issue=number, closed_at=at, coverage_basis="explicit_inventory",
+                      inventory_complete=True, collection={"selection":"complete"},
+                      expected_occurrences=[{"id":"expected-0","stage":"spec"}])
+            obj["artifacts"] = [measured_stage(0,"spec",total,
+                 technical_status="succeeded",profile={"profile":profile,"cli_version":"0.1",
+                                                        "mode":"assistido","effort":"medium"},
+                 workload={"fabrica_version":"0.68.0","equivalence_key":"approved-same","cache":"warm"})]
+            return obj
+        early = member(1,"2026-11-01T00:00:00Z",60)
+        late = member(2,"2026-11-30T23:59:59Z",50)
+        periods = ["2026-11-01..2026-11-02","2026-11-30..2026-11-30"]
+        result = costs.diagnose(decode(bundle(early,late,periods=periods)))
+        self.assertEqual([p["issues"] for p in result["periods"]],[1,1])
+        match = next(item for item in result["comparisons"] if item["series"]=="reported_total"
+                     and item["dimensions"]=={"project":"example/fabrica","stage":"spec"})
+        self.assertEqual((match["descriptive_delta"],match["delta"]),(-10,-10))
+        changed = member(2,"2026-11-30T23:59:59Z",50,profile="other")
+        result = costs.diagnose(decode(bundle(early,changed,periods=periods)))
+        self.assertTrue(all(item["delta"] is None for item in result["comparisons"]))
+        self.assertEqual(costs.diagnose(decode(bundle(early,periods=periods)))["periods"][1]["issues"],0)
+        self.assertIn("não medido",costs.render_text(result))
+
+    def test_ca4_model_group_and_configured_only(self):
+        configured = artifact("usage_record_v1", codex_usage(), model={"configured":{
+            "value":"configuration-only","source":"configuration"
+        }})
+        result = costs.diagnose(decode(bundle(row(artifacts=[configured]))))
+        observed = [result["dimensions"]["model"] for result in result["groups"] if "model" in result["dimensions"]]
+        self.assertEqual(set(observed), {None})
+        self.assertIn({"project":"example/fabrica","model_configured":"configuration-only"},
+                      [result["dimensions"] for result in result["groups"]])
+        self.assertIn("não informado",costs.render_text(result))
+
+    def test_ca6_and_ca14_permutation_and_conflicting_sources(self):
+        conflicting = codex_usage()
+        conflicting["tokens"]["input_tokens"] = 22
+        snapshots = json.loads(Path(__file__).with_name("historico-253.json").read_bytes())["issues"][0]["artifacts"]
+        engine = [
+            artifact("usage_record_v1",codex_usage()),
+            artifact("usage_record_v1",conflicting,ref="conflicting"),
+            artifact("review_stats", {"tokens":{"fonte":"judging","valor":11}},
+                     stage="revisar",scope="review_judge",series="proof",round=1,attempt=1),
+            *snapshots,
+        ]
+        first = comment(1,"spec",marker("spec",entrada=3,cache_leitura=1,cache_escrita=1,saida=1))
+        second = comment(2,"triagem",marker("triagem",entrada=50,cache_leitura=1,cache_escrita=1,saida=1))
+        rows = [[first,second],[second]]
+        results = {fmt: cli(bundle(row(issue_comments=rows,artifacts=engine)),fmt).stdout
+                   for fmt in ("json","text")}
+        for seed in range(4):
+            shuffle = random.Random(seed)
+            shuffle.shuffle(rows)
+            for page in rows:
+                shuffle.shuffle(page)
+            shuffle.shuffle(engine)
+            for fmt in results:
+                proc = cli(bundle(row(issue_comments=rows,artifacts=engine)),fmt)
+                self.assertEqual(proc.returncode,0,proc.stderr)
+                self.assertEqual(proc.stdout,results[fmt])
+
+    def test_ca12_cli_never_echoes_raw_input(self):
+        result = cli(b'{"invalid-secret": NaN, "url-secret": "https://secret.invalid/a"}')
+        self.assertEqual((result.returncode,result.stdout,result.stderr),(2,b"",b"nonfinite_number\n"))
 
 
 if __name__ == "__main__":

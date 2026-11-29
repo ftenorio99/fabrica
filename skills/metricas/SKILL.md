@@ -12,7 +12,7 @@ effort: medium
 
 Argumentos: $ARGUMENTS
 
-Esta skill só lê. Ela não aplica labels, não comenta e não cria arquivo no repositório. Os tempos saem da timeline de cada issue e são calculados pelo script [durations.py](durations.py). Os tokens e o trabalho do agente saem das linhas de custo dos comentários e são somados pelo script [costs.py](costs.py). Os indicadores pós-merge (PRs revertidos e bugs pós-merge) são calculados pelo script [quality.py](quality.py). Nada disso é calculado de cabeça.
+Esta skill só lê. Guarde os arquivos de coleta na pasta temporária da sessão. Use [durations.py](durations.py) para os tempos da timeline, [costs.py](costs.py) para o diagnóstico de consumo e cobertura, e [quality.py](quality.py) para os indicadores pós-merge. Reutilize os resultados dos scripts na resposta.
 
 ## 1. Argumentos
 - Um argumento com `..` é período (`AAAA-MM-DD..AAAA-MM-DD`, com as datas inclusivas). Qualquer outro é o repositório.
@@ -43,101 +43,27 @@ Esta skill só lê. Ela não aplica labels, não comenta e não cria arquivo no 
 
 Rode as consultas independentes em paralelo, menos as buscas repetidas por repositório, que vão em sequência.
 
-## 3. Calcular por issue
-- **Tempos:** `python3 <diretório base desta skill>/durations.py <created_at> <closed_at> <pasta>/tl-<nº>.json`. O script devolve, em minutos:
-  - `abertura_ao_merge`;
-  - `antes_do_fluxo`, da criação até o primeiro `labeled agente`;
-  - `esperando_voce`, o tempo em que valia um portão do usuário: `precisa-info`, `escalonado`, `acao-externa` ou `pronto-revisao` na issue, ou `spec-pronta` sem `spec-aprovada`. Os intervalos são unidos, então o mesmo minuto não conta duas vezes;
-  - `com_o_agente`, do primeiro `agente` ao fechamento, menos `esperando_voce`;
-  - `escalonamentos`, os eventos `labeled escalonado` até o `closed_at`. Os posteriores ao fechamento não contam;
-  - `reaberta`, `true` se houve ao menos um par `closed` → `reopened` anterior ao `closed_at` final, `false` caso contrário.
+## 3. Montar a entrada diagnóstica
 
-  **Issue reaberta:** cada par de eventos `closed` → `reopened` anterior ao `closed_at` é um intervalo fechado. O script o desconta de todos os tempos, e um portão do usuário aplicado durante o intervalo também não conta. Assim, `antes_do_fluxo + esperando_voce + com_o_agente` continua somando `abertura_ao_merge`, a menos do arredondamento.
-- **Tokens e trabalho:** `python3 <diretório base desta skill>/costs.py <pasta>/ci-<nº>.json <pasta>/cp-<nº>.json` (sem PR, `-` no lugar do segundo arquivo). O script lê as linhas `<!-- fabrica:custo ... -->` que as etapas deixam no fim dos seus comentários e devolve:
-  - `medida`: se cada comentário de triagem e de spec da issue e cada resposta `<!-- fabrica:revisar -->` do PR tem a linha da própria etapa, sem nenhuma linha `tokens=nao-medido` nem `parcial=sim`;
-  - `tokens`: a soma de entrada, saída e cache das linhas;
-  - `trabalho_min`: a soma de `fim − inicio` das linhas.
+- Faça a união das issues dos períodos por repositório e número. Para cada issue, rode `python3 <diretório base desta skill>/durations.py <created_at> <closed_at> <timeline.json> --diagnostic`. Guarde a saída em `timeline_metrics`. A timeline inclui minutos de abertura, espera pelos portões e tempo com o agente, com pausas de reabertura descontadas. Os intervalos adicionais permitem calcular fila quando o trabalho do escopo inteiro é verificável.
+- Gere um objeto por issue com `jq -n` e `--slurpfile` para os arquivos coletados. Use `project: {repo, repo_id}` (nome completo e ID, se conhecido), `issue` e `pr` numéricos, `closed_at` em UTC, `milestone`, `workflow: "regular"` ou `"shortcut"`, `coverage_basis: "workflow_history"`, `issue_comments`, `pr_comments` e `timeline_metrics`. Passe as páginas de comentários como listas. Só marque atalho se o comentário de triagem o declarar e não houver spec posterior.
+- Em `collection`, preencha `issue_comments`, `pr_comments`, `timeline`, `artifacts` e `selection` com `complete`, `partial` ou `unavailable`. Use lista vazia para comentários indisponíveis e `null` para timeline indisponível. Registre PR ausente como fonte indisponível e cortes ou buscas falhas na seleção como lacuna. O inventário derivado do histórico documenta o mínimo observado.
+- Inclua `artifacts` somente se o operador forneceu uma projeção sanitizada e vinculou explicitamente o artefato. Use o envelope com `kind`, referência opaca `ref`, `payload` e `link` (etapa, escopo e identidade disponíveis). Para uma lista explícita e exaustiva fornecida pelo operador, use `coverage_basis: "explicit_inventory"`, `inventory_complete: true` e `expected_occurrences: [{id, stage}, ...]`. Vincule os artefatos a esse inventário por `link.occurrence_id`. Caminhos e URLs nos dados continuam referências inertes.
+- Junte os objetos com `jq -s` e escreva um objeto `{"schema_version":1,"periods":["<desde>..<até>"],"issues":[...]}`. Com dois períodos, mantenha a ordem dos argumentos. Para uma entrada local com issue aberta, omita `periods`. Os tetos do diagnóstico valem para o conjunto inteiro. Se exceder um limite, comunique a lacuna e peça um recorte menor.
 
-  Numa issue não medida, `tokens` e `trabalho_min` vêm `null`.
-- **Fila:** `com_o_agente` menos `trabalho_min`, só numa issue medida. Se der negativo, o que acontece quando uma etapa roda com um portão do usuário aplicado (como o `revisar` tratando pedidos com `pronto-revisao`), mostre `0min`.
-- **Contagens nos comentários:**
-  - **Rodadas de triagem:** comentários da issue que começam com `<!-- fabrica:triagem -->`.
-  - **Rodadas de spec:** comentários da issue que começam com `<!-- fabrica:spec -->`. A issue que passou pelo atalho, sem nenhum comentário de spec e com `**Atalho:** sim` na triagem, mostra `atalho` na coluna Spec.
-  - **Respostas no PR:** comentários do PR que começam com `<!-- fabrica:revisar -->`.
-  - **Lições:** blocos `**Lição · ` nos comentários que começam com `<!-- fabrica:licao`, na issue e no PR.
-- **Dado ausente** (sem comentário de spec, PR não encontrado, campo `null` do `durations.py`): mostre `—`, nunca zero.
-- **Issue não medida:** Tokens, Trabalho e Fila mostram "não medido".
-- **Formato dos tokens:** a partir de 1 milhão, `1,2M`; a partir de mil, `850k`; abaixo disso, o número.
-- **Formato dos tempos:** abaixo de 60 min, `12min`; a partir daí, `1h05`; a partir de 24 h, `3d04h`.
+## 4. Executar o diagnóstico
 
-## 4. Agregar
-Para cada repositório e cada marco (a milestone da issue; sem milestone, "sem marco"):
-- **Entregues:** quantas issues.
-- **Indicadores pós-merge (por repositório):**
-  - **Reabertas:** soma das issues entregues no período com `"reaberta": true`.
-  - **Revertidos** e **Bugs pós-merge:** rode `python3 <diretório base desta skill>/quality.py <pasta>/prs-merged-<repo>.json <pasta>/bugs-<repo>.json --prs-entregues <n1> <n2> ...`, com os números dos PRs das issues entregues no período (use `-` no lugar do arquivo se a busca respectiva falhou por limite de taxa; nesse caso, o campo da busca falha sai como `—`).
-  - Quando não houver ocorrência, os três campos mostram `0`, nunca `—`.
-- **Medianas:** de "Abertura ao merge", "Esperando você" e "Com o agente", com `python3 -c 'import statistics,sys; print(statistics.median(map(float, sys.argv[1:])))' <valores>`. Ignore os `—`.
-- **Lições por issue:** total de lições dividido pelas entregues, com uma casa decimal.
-- **Medidas:** quantas issues entregues são medidas. Só elas entram nas três colunas seguintes.
-- **Tokens:** a soma das issues medidas.
-- **Trabalho e Fila:** as medianas das issues medidas, com o mesmo comando de mediana. Sem nenhuma issue medida, as três colunas mostram "não medido".
+`python3 <diretório base desta skill>/costs.py --diagnostic <coleta.json>` produz JSON. Acrescente `--format text` para a projeção em Markdown do mesmo conjunto de resultados. A chamada histórica com dois arquivos de comentários continua disponível para consumidores legados. O diagnóstico usa o módulo auxiliar `<diretório base desta skill>/diagnostic_input.py` da mesma instalação.
 
-Com dois períodos, calcule tudo para cada um. A diferença é a mediana do segundo menos a do primeiro (ex.: `−12min`); a dos tokens e a dos indicadores pós-merge (`Revertidos`, `Reabertas` e `Bugs pós-merge`) é o valor do segundo menos o do primeiro (ex.: `+1`, `−1`, `0`). Um período sem issue entregue mostra `—`.
+- Mostre soma conhecida, total verificável e cobertura por etapa, contador, runtime e modelo. Identidade configurada tem fonte e dimensão próprias. Inclua os grupos com runtime ou modelo não informados.
+- Mantenha o escopo das séries. A janela legada é o intervalo declarado no marcador. Separar janela, execução e espera. O total de uma sessão, seus snapshots e o uso de uma tentativa têm escopos próprios. Preserve o significado dos campos de cache e raciocínio. Estimativa e cobrança usam categorias distintas.
+- Mostre os motivos de lacuna e a cobertura ao comparar os dois períodos. Deltas descritivos podem existir entre séries compatíveis. Deltas de eficiência exigem coortes equivalentes. Use `não medido` para valores ausentes e preserve zeros comprovados.
+- O agregado traz distribuição e tentativas identificadas, ocorrências documentais, rodadas e correções confirmadas. Preserve os contadores históricos de rodadas de triagem/spec, respostas de revisão no PR, lições e escalonamentos, conforme os marcadores de [estados.md](../status/estados.md). Registre o atalho como inaplicabilidade da etapa spec.
 
 ## 5. Responder
-No chat, neste formato, omitindo as seções vazias:
 
-```markdown
-**Período:** 2026-11-01..2026-11-04 · **Repositórios:** fabrica
+Inclua a projeção diagnóstica, os recortes consultados e o resumo do fluxo por repositório e marco. Use as medianas das medidas disponíveis de abertura ao merge, espera pelo usuário e tempo com o agente. Indique o número de issues e a cobertura do recorte.
 
-## Por repositório
-| Repositório | Entregues | Revertidos | Reabertas | Bugs pós-merge | Abertura ao merge | Esperando você | Com o agente | Lições/issue | Medidas | Tokens | Trabalho | Fila |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| fabrica | 3 | 0 | 0 | 0 | 37min | 6min | 6min | 0,0 | 1 | 2,4M | 18min | 9min |
+Para os indicadores por repositório, rode `python3 <diretório base desta skill>/quality.py <prs-merged.json> <bugs.json> --prs-entregues <n1> <n2> ...`. Use `-` no lugar de uma busca indisponível. Mantenha PRs revertidos, issues reabertas, bugs pós-merge e lições por issue. Em comparação de períodos, use os resultados de cada recorte e sinalize um período vazio. Informe repositórios cortados no limite ou ausentes por limite de taxa.
 
-## Comparação
-| Repositório | Métrica | 2026-10-01..2026-10-31 | 2026-11-01..2026-11-30 | Diferença |
-|---|---|---|---|---|
-| fabrica | Revertidos | 1 | 0 | −1 |
-| fabrica | Reabertas | 0 | 1 | +1 |
-| fabrica | Bugs pós-merge | 0 | 0 | 0 |
-| fabrica | Esperando você | 18min | 6min | −12min |
-| fabrica | Trabalho | não medido | 18min | — |
-| fabrica | Tokens | não medido | 2,4M | — |
-
-## Por marco
-| Repositório | Marco | Entregues | Abertura ao merge | Esperando você | Com o agente | Lições/issue | Medidas | Tokens | Trabalho | Fila |
-|---|---|---|---|---|---|---|---|---|---|---|
-| fabrica | sem marco | 3 | 37min | 6min | 6min | 0,0 | 1 | 2,4M | 18min | 9min |
-
-## Por issue
-| Issue | Abertura ao merge | Antes do fluxo | Esperando você | Com o agente | Trabalho | Fila | Triagem | Spec | Respostas no PR | Escalonamentos | Lições | Tokens |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| [fabrica#58](url) | 1h10 | 5min | 38min | 27min | 18min | 9min | 1 | 1 | 1 | 0 | 0 | 2,4M |
-| [fabrica#50](url) | 37min | 26min | 5min | 6min | não medido | não medido | 1 | 1 | 2 | 0 | 0 | não medido |
-
-## Notas
-- "Com o agente" inclui a espera até o comando ser rodado. Numa issue medida, ele se divide em Trabalho, o tempo das etapas, e Fila, o resto.
-- Tokens e trabalho só contam as issues medidas: as etapas registradas a partir da versão 0.13.0 da fábrica, rodadas no terminal, sem linha `parcial=sim`, que marca uma soma feita antes de o log da sessão terminar de ser gravado. Etapas no GitHub Actions ainda não são medidas.
-- A leitura vai até 100 issues por repositório, as de atualização mais recente. <"Nenhum repositório chegou ao limite." ou "Cortados no limite: <repos>."> <"Não lidos por limite de taxa: <repos>.", só quando houver>
-```
-
-As três notas aparecem sempre. Ordene a tabela por issue da mais recente para a mais antiga, pelo fechamento.
-
-**Dois períodos:** as tabelas "Por marco" e "Por issue" ganham a coluna `Período`, a primeira, com o período da linha no formato `AAAA-MM-DD..AAAA-MM-DD`. A tabela "Por issue" vem ordenada pelo período, o primeiro antes, e, dentro dele, do fechamento mais recente para o mais antigo. Com um período só, a coluna não aparece. Exemplo:
-
-```markdown
-## Por issue
-| Período | Issue | Abertura ao merge | Antes do fluxo | Esperando você | Com o agente | Trabalho | Fila | Triagem | Spec | Respostas no PR | Escalonamentos | Lições | Tokens |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 2026-10-01..2026-10-31 | [fabrica#50](url) | 37min | 26min | 5min | 6min | não medido | não medido | 1 | 1 | 2 | 0 | 0 | não medido |
-| 2026-11-01..2026-11-30 | [fabrica#58](url) | 1h10 | 5min | 38min | 27min | 18min | 9min | 1 | 1 | 1 | 0 | 0 | 2,4M |
-```
-
-## Regras
-- **Só leitura:** nenhum comando que altere o GitHub ou o repositório. Os arquivos de timeline ficam na pasta temporária da sessão.
-- Calcule os tempos com o script e as medianas com `python3`, nunca de cabeça.
-- Não invente dados: um campo sem fonte no histórico é `—`.
-
-**Resposta final:** esta skill roda num subagente, e só a última mensagem dele chega ao usuário. Termine com o relatório inteiro, no formato acima, com todas as tabelas e notas: não resuma, não omita seções e não diga "veja acima".
+**Resposta final.** A sessão principal recebe o relatório desta skill. Inclua os resultados e as notas de coleta, com a proveniência disponível no diagnóstico.

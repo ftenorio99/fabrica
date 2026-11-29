@@ -168,7 +168,7 @@ def group_observations(issue, run_conflicts):
                 candidates[alias].add(obs.identity)
     # Um alias de execução pode ser a ponte entre um run e a projeção do julgador.
     destinations = {}
-    for alias, identities in candidates.items():
+    for alias, identities in sorted(candidates.items()):
         primary = {item for item in identities if item.startswith("run:")}
         if len(primary) == 1 and len(identities - primary) <= 1:
             target = next(iter(primary))
@@ -181,7 +181,13 @@ def group_observations(issue, run_conflicts):
                                       "ref": data.opaque(alias)[:24]})
     grouped = defaultdict(list)
     for obs in issue.observations:
-        identity = obs.identity if obs.scope == "session" else destinations.get(obs.identity, obs.identity)
+        possible = {destinations[alias] for alias in obs.aliases | {obs.identity} if alias in destinations}
+        identity = obs.identity
+        if obs.scope != "session" and len(possible) == 1:
+            identity = next(iter(possible))
+        elif len(possible) > 1:
+            issue.diagnostics.append({"code": "conflicting_alias", "source": "inventory",
+                                      "ref": data.opaque(obs.identity)[:24]})
         grouped[identity].append(obs)
 
     for identity, observations in sorted(grouped.items()):
@@ -735,7 +741,12 @@ def queue_metrics(issue, occurrences, exhaustive):
         span = interval_of(row)
         direct = [measurement for measurement in row["measurements"]
                   if measure_key(measurement) == DEFAULT_DURATION and measurement["coverage"] == "complete"]
-        if span is None or len(direct) != 1 or data.elapsed_ms(*span) != direct[0]["value"]:
+        if len(direct) != 1:
+            return result
+        if span is None and direct[0]["value"] == 0 and row["time"].get("start") and (
+                row["time"]["start"] == row["time"].get("end")):
+            continue
+        if span is None or data.elapsed_ms(*span) != direct[0]["value"]:
             return result
         work.append(span)
     if not work:
@@ -777,3 +788,265 @@ def report_issue(issue, conflicts, cutoff=None):
         ]),
         **result,
     }, rows
+
+
+def period_members(reports, period):
+    if period is None:
+        return reports
+    _, start, end = period
+    return [(report, rows) for report, rows in reports
+            if report["closed_at"] and start <= data.timestamp(report["closed_at"]).date() <= end]
+
+
+def group_dimensions(report, row):
+    project = report["project"]["repo"]
+    stage = row["stage"]
+    runtime = row["runtime"]["observed"]["value"]
+    model = row["model"]["observed"]["value"]
+    groups = [(("project", project),),
+              (("project", project), ("milestone", report["milestone"])),
+              (("project", project), ("stage", stage)),
+              (("project", project), ("runtime", runtime)),
+              (("project", project), ("runtime", runtime), ("model", model)),
+              (("project", project), ("stage", stage), ("runtime", runtime), ("model", model)),
+              (("project", project), ("issue", report["issue"]), ("stage", stage))]
+    for attr in ("runtime", "model"):
+        configured = row[attr]["configured"]["value"]
+        if configured is not None:
+            groups.append((("project", project), (f"{attr}_configured", configured)))
+    return groups
+
+
+def group_reports(members, period):
+    dimension_rows = defaultdict(list)
+    exhaustive_by_issue = {}
+    for report, occurrences in members:
+        for row in occurrences:
+            if row["stage"] is None:
+                continue
+            exhaustive_by_issue[row["_issue"]] = report["inventory_complete"]
+            for group in group_dimensions(report, row):
+                dimension_rows[group].append(row)
+    groups = []
+    for dimension, rows in sorted(dimension_rows.items(), key=lambda item: stable(item[0])):
+        exhaustive = all(exhaustive_by_issue[row["_issue"]] for row in rows)
+        result = {"period": period, "dimensions": dict(dimension), "issues": len({row["_issue"] for row in rows}),
+                  **summary(rows, exhaustive), "coverage": overall_coverage(rows, exhaustive),
+                  "attempts_and_corrections": review_counts(rows, exhaustive)}
+        groups.append((result, rows))
+    return groups
+
+
+def comparison_fingerprint(rows, key):
+    fingerprints = set()
+    for row in rows:
+        runtime, model = (row[name]["observed"]["value"] for name in ("runtime", "model"))
+        if not row["stage"] or not runtime or not model or not row["technical_status"]:
+            return None
+        profile = row["profile"]
+        execution = [profile.get(name) for name in ("fabrica_version", "cli_version", "profile", "mode", "effort")]
+        workload = [profile.get("equivalence_key")]
+        if not workload[0]:
+            workload = [profile.get(name) for name in ("spec", "base", "head", "scope")]
+        conditions = [profile.get("cache")] if key[1] == "tokens" else [profile.get("wait")] if key[1] == "ms" else []
+        if not all(execution + workload + conditions):
+            return None
+        fingerprints.add(tuple([row["stage"], runtime, model, row["technical_status"],
+                                *execution, *workload, *conditions]))
+    return next(iter(fingerprints)) if len(fingerprints) == 1 else None
+
+
+def comparison_value(value):
+    return Decimal(value) if isinstance(value, str) else value
+
+
+def checked_delta(later, earlier, key):
+    with localcontext() as context:
+        context.prec = 50
+        change = comparison_value(later) - comparison_value(earlier)
+    maximum = (data.MAX_MONEY if key[2] in {"runtime_estimate", "calculated_estimate", "verified_charge"}
+               else data.MAX_INTEGER)
+    return number_output(change) if abs(change) <= maximum else None
+
+
+def comparisons(grouped):
+    if len(grouped) != 2:
+        return []
+    first, second = [{stable(group["dimensions"]): (group, rows) for group, rows in values}
+                     for values in grouped]
+    result = []
+    for dimension in sorted(first.keys() | second.keys()):
+        left, left_rows = first.get(dimension, ({}, []))
+        right, right_rows = second.get(dimension, ({}, []))
+        old = {measure_key({"name": m["series"], **m}): m for m in left.get("series", [])}
+        new = {measure_key({"name": m["series"], **m}): m for m in right.get("series", [])}
+        for key in sorted(old.keys() | new.keys()):
+            a, b = old.get(key), new.get(key)
+            reason = None
+            delta = described = None
+            if a is None or b is None:
+                reason = "empty_or_incompatible_series"
+            elif a["total"] is None or b["total"] is None:
+                reason = "incompatible_coverage"
+            else:
+                described = checked_delta(b["total"], a["total"], key)
+                earlier, later = (comparison_fingerprint(rows, key) for rows in (left_rows, right_rows))
+                if described is None:
+                    reason = "aggregate_out_of_range"
+                elif not earlier or earlier != later or a["coverage"]["expected"] != b["coverage"]["expected"]:
+                    reason = "incompatible_workload_or_profile"
+                else:
+                    delta = checked_delta(b["distribution"]["median"], a["distribution"]["median"], key)
+                    if delta is None:
+                        reason = "aggregate_out_of_range"
+            result.append({
+                "dimensions": (left or right)["dimensions"], "series": key[0], "unit": key[1],
+                "semantics": key[2], "scope": key[3],
+                "earlier": a["known_sum"] if a else None, "later": b["known_sum"] if b else None,
+                "descriptive_delta": described, "delta": delta, "reason": reason,
+            })
+    return result
+
+
+def diagnose(document):
+    inputs = list(combine_issue_inputs(data.input_issues(document)))
+    conflicts = find_run_conflicts(inputs)
+    cutoff = data.timestamp(document.get("snapshot_cutoff"))
+    reports = [report_issue(issue, conflicts, cutoff) for issue in inputs]
+    periods = data.periods_of(document)
+    groups, selections = [], []
+    included = set()
+    for period in periods or [None]:
+        members = period_members(reports, period)
+        included.update((report["project"]["repo"], report["issue"]) for report, _ in members)
+        tag = period[0] if period else None
+        groups.append(group_reports(members, tag))
+        selections.append({"period": tag, "issues": len(members),
+                           "complete": all(report["collection"]["selection"] == "complete"
+                                           for report, _ in members) if members else None})
+    diagnostics = []
+    for report, _ in reports:
+        if (report["project"]["repo"], report["issue"]) in included:
+            diagnostics.extend({**diagnostic, "issue": report["issue"], "project": report["project"]["repo"]}
+                               for diagnostic in report["diagnostics"])
+    if periods and any(item["issues"] == 0 for item in selections):
+        diagnostics.append({"code": "empty_period", "source": "selection"})
+    return {
+        "schema_version": 1,
+        "issues": [report for report, _ in reports if (report["project"]["repo"], report["issue"]) in included],
+        "periods": selections, "groups": [group for values in groups for group, _ in values],
+        "comparisons": comparisons(groups), "diagnostics": uniq(diagnostics),
+    }
+
+
+def text_value(value):
+    return "não medido" if value is None else str(value)
+
+
+def text_coverage(covered):
+    ratio = f"{covered['complete']}/{covered['expected']}"
+    return ratio if covered["inventory_complete"] else f"{ratio} (inventário mínimo)"
+
+
+def text_series(measures):
+    for measure in measures:
+        scope = measure["scope"]
+        display = f"{measure['series']} [{scope}, {measure['semantics']}, {measure['unit']}]"
+        sample = measure["distribution"]
+        body = (f"{display} · conhecido {text_value(measure['known_sum'])} · total {text_value(measure['total'])}"
+                f" · cobertura {text_coverage(measure['coverage'])}"
+                f" · parciais {measure['coverage']['partial']} · indisponíveis {measure['coverage']['unavailable']}")
+        if sample["n"]:
+            body += (f" · n={sample['n']}, mín {sample['min']}, mediana {sample['median']}, máx {sample['max']}")
+        if measure["reasons"]:
+            body += " · " + ", ".join(measure["reasons"])
+        if measure["coverage"]["gaps"]:
+            body += " · lacunas " + ", ".join(sorted({gap["reason"] for gap in measure["coverage"]["gaps"]}))
+        yield "- " + body
+
+
+def render_text(report):
+    lines = ["# Diagnóstico de métricas", ""]
+    for selection in report["periods"]:
+        if selection["period"] is not None:
+            lines.append(f"- Período {selection['period']} · {selection['issues']} issues")
+    if not report["issues"]:
+        lines.append("Nenhuma issue no recorte.")
+    for issue in report["issues"]:
+        lines.extend(("", f"## {issue['project']['repo']}#{issue['issue']}", "",
+                      f"- Consumo integral da issue · {text_value(issue['whole_issue_tokens'])}",
+                      f"- Cobertura por etapa · {text_coverage(issue['coverage']['stages'])}"))
+        counts = issue["attempts_and_corrections"]
+        lines.append(f"- Tentativas identificadas {counts['identified_attempts']}"
+                     f" · total {text_value(counts['total_attempts'])}"
+                     f" · ocorrências documentais {counts['documentary_occurrences']}"
+                     f" · correções conhecidas {text_value(counts['known_corrections'])}"
+                     f" · total de correções {text_value(counts['total_corrections'])}")
+        flow = issue["duration_and_wait"]
+        timeline = flow["timeline_minutes"] or {}
+        lines.append(f"- Espera da issue em minutos · {text_value(timeline.get('esperando_voce'))}"
+                     f" · fila em ms · {text_value(flow['queue_ms'])}")
+        lines.extend(text_series(issue["series"]))
+        for name in issue["pending_stages"]:
+            lines.append(f"- Etapa pendente · {name}")
+        for occurrence in issue["occurrences"]:
+            observation = occurrence["snapshot"]
+            if observation:
+                native = {item["native_name"]: item["value"] for item in occurrence["measurements"]
+                          if item["native_name"] and item["value"] is not None}
+                labels = ", ".join(f"{key}={value}" for key, value in sorted(native.items()))
+                lines.append(f"- Observação cumulativa · {observation['observed_at'] or 'instante não informado'}"
+                             f" · {labels or 'não medido'}")
+        for snapshot in issue["session_snapshots"]:
+            counters = snapshot.get("native_counters") or {}
+            lines.append(f"- Snapshot de sessão · {snapshot.get('observed_at') or 'instante não informado'}"
+                         f" · total reportado {text_value(counters.get('total_tokens'))}"
+                         f" · {snapshot.get('reason') or 'acumulado até a observação'}")
+        for diagnostic in issue["diagnostics"]:
+            lines.append(f"- {diagnostic['source']} · {diagnostic['code']}")
+    if report["groups"]:
+        lines.extend(("", "## Por etapa, runtime, modelo e recorte", ""))
+        for group in report["groups"]:
+            dimensions = " · ".join(f"{key}={value if value is not None else 'não informado'}"
+                                    for key, value in group["dimensions"].items())
+            period = f" · {group['period']}" if group["period"] else ""
+            lines.append(f"### {dimensions}{period}")
+            lines.append("")
+            lines.extend(text_series(group["series"]))
+            for rate in group["cache_read_rates"]:
+                lines.append(f"- Taxa de leitura do cache [{rate['scope']}, {rate['semantics']}]"
+                             f" · {text_value(rate['value'])}")
+            lines.append("")
+    if report["comparisons"]:
+        lines.extend(("## Comparação entre períodos", ""))
+        for comparison in report["comparisons"]:
+            group = " · ".join(f"{key}={value if value is not None else 'não informado'}"
+                               for key, value in comparison["dimensions"].items())
+            lines.append(f"- {group} · {comparison['series']} [{comparison['scope']}, {comparison['unit']}]"
+                         f" · delta descritivo {text_value(comparison['descriptive_delta'])}"
+                         f" · delta comparável {text_value(comparison['delta'])}"
+                         + (f" · {comparison['reason']}" if comparison["reason"] else ""))
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def diagnostic_cli(argv):
+    if len(argv) not in (2, 4) or (len(argv) == 4 and (argv[2] != "--format" or argv[3] not in ("json", "text"))):
+        print("invalid_arguments", file=sys.stderr)
+        return 2
+    try:
+        document = data.read_bundle(argv[1])
+        report = diagnose(document)
+    except data.InputError as error:
+        print(error, file=sys.stderr)
+        return 2
+    if len(argv) == 4 and argv[3] == "text":
+        sys.stdout.write(render_text(report))
+    else:
+        print(json.dumps(report, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False))
+    return 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--diagnostic"]:
+        sys.exit(diagnostic_cli(sys.argv[1:]))
+    main()
