@@ -9,7 +9,7 @@
           "gaps": [
             {
               "reason": "missing",
-              "ref": "ftenorio99/fabrica#134:harness_report:258a81551dbad46cf0501db8"
+              "ref": "ocorrencia~5"
             }
           ],
           "inventory_complete": false,
@@ -30,19 +30,19 @@
           "gaps": [
             {
               "reason": "partial_measurement",
-              "ref": "ftenorio99/fabrica#134:harness_report:17bceabf4b9b9957371fd5dd"
+              "ref": "ocorrencia~1"
             },
             {
               "reason": "partial_measurement",
-              "ref": "ftenorio99/fabrica#134:harness_report:8994bd54b1372a69f574463f"
+              "ref": "ocorrencia~2"
             },
             {
               "reason": "partial_measurement",
-              "ref": "ftenorio99/fabrica#134:harness_report:9ede621e2740582478fbc916"
+              "ref": "ocorrencia~3"
             },
             {
               "reason": "partial_measurement",
-              "ref": "ftenorio99/fabrica#134:harness_report:cec6daed296857ec324a353c"
+              "ref": "ocorrencia~4"
             }
           ],
           "inventory_complete": false,
@@ -73,11 +73,11 @@
           "gaps": [
             {
               "reason": "missing",
-              "ref": "ftenorio99/fabrica#253:issue_comments:253:1:triagem:0"
+              "ref": "ocorrencia~2"
             },
             {
               "reason": "missing",
-              "ref": "ftenorio99/fabrica#253:issue_comments:253:2:spec:0"
+              "ref": "ocorrencia~1"
             }
           ],
           "inventory_complete": false,
@@ -148,11 +148,11 @@
           "gaps": [
             {
               "reason": "missing_record",
-              "ref": "id:25#253:expected:expected-3:revisar"
+              "ref": "ocorrencia~1"
             },
             {
               "reason": "missing_record",
-              "ref": "id:25#253:expected:expected-4:verificar"
+              "ref": "ocorrencia~2"
             }
           ],
           "inventory_complete": true,
@@ -173,7 +173,7 @@
       "spec",
       "implementar",
       "revisar",
-      "verificar"
+      "etapa~1"
     ],
     "whole_issue_tokens": null
   }

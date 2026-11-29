@@ -16,6 +16,7 @@ import json
 import re
 import sys
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, localcontext
 
@@ -470,8 +471,7 @@ def aggregate_metric(rows, key, *, exhaustive):
             reason = "partial_measurement" if covered == "partial" else None
         if reason == "aggregate_out_of_range":
             overflow = True
-        ref = f"{row['_issue'][0]}#{row['_issue'][1]}:{row['occurrence_id']}"
-        states.append((ref, covered, reason))
+        states.append((occurrence_ref(row), covered, reason))
 
     overlap = not disjoint(values, key)
     monetary = key[2] in {"runtime_estimate", "calculated_estimate", "verified_charge", "unknown"}
@@ -499,7 +499,7 @@ def aggregate_metric(rows, key, *, exhaustive):
         state = "complete" if all(value == "complete" for value in stage_coverage) else (
             "unavailable" if all(value == "unavailable" for value in stage_coverage) else "partial"
         )
-        stage_states.append((f"{issue_key[0]}#{issue_key[1]}:{stage}", state,
+        stage_states.append((ReportReference("etapa-ref", (issue_key, stage)), state,
                              None if state == "complete" else "stage_coverage_gap"))
     return {
         "series": key[0], "unit": key[1], "semantics": key[2], "scope": key[3],
@@ -612,7 +612,7 @@ def snapshot_delta(before, after):
     summary = "counter_reset" if "counter_reset" in reasons.values() else (
         "unproven_continuity" if not continuous else None
     )
-    return {"from": before["occurrence_id"], "to": after["occurrence_id"], "start": data.iso(first),
+    return {"from": occurrence_ref(before), "to": occurrence_ref(after), "start": data.iso(first),
             "end": data.iso(last), "scope": "session", "counters": values, "reason": summary,
             "counter_reasons": reasons}
 
@@ -637,12 +637,12 @@ def snapshots_report(rows, cutoff=None):
         result.append({
             "source_profile": profile, "session_id": identity, "generation": generation, "runtime": runtime,
             "basis": basis, "scope": "session",
-            "scope_total": None, "latest_observation": latest["occurrence_id"] if latest else None,
+            "scope_total": None, "latest_observation": occurrence_ref(latest) if latest else None,
             "observed_at": latest["snapshot"]["observed_at"] if latest else None,
             "counters": {m["name"]: m["value"] for m in latest["measurements"]} if latest else None,
             "native_counters": {m["native_name"]: m["value"] for m in latest["measurements"]
                                 if m["native_name"]} if latest else None,
-            "observations": sorted(row["occurrence_id"] for row in snapshots),
+            "observations": [occurrence_ref(row) for row in sorted(snapshots, key=lambda item: item["occurrence_id"])],
             "deltas": [snapshot_delta(before, after) for before, after in zip(ordered, ordered[1:])]
             if ordered else [],
             "reason": "missing_session_identity" if not identity else
@@ -652,7 +652,7 @@ def snapshots_report(rows, cutoff=None):
     cohorts = defaultdict(list)
     for item in result:
         cohorts[(item["source_profile"], item["runtime"])].append(item)
-    selected = {row["occurrence_id"]: row for row in rows if row["snapshot"]}
+    selected = {occurrence_ref(row): row for row in rows if row["snapshot"]}
     for key in sorted(cohorts, key=stable):
         cohort = cohorts[key]
         if len(cohort) < 2:
@@ -739,21 +739,21 @@ def overall_coverage(occurrences, exhaustive):
         if not row["stage"]:
             continue
         state = coverage_status(row)
-        ref = f"{row['_issue'][0]}#{row['_issue'][1]}:{row['occurrence_id']}"
-        states.append((ref, state, one(row["reasons"]) or "token_coverage_gap"))
+        states.append((occurrence_ref(row), state, one(row["reasons"]) or "token_coverage_gap"))
         by_stage[(row["_issue"], row["stage"])].append(state)
     stages = []
     for key in sorted(by_stage, key=lambda item: (item[0], stage_order(item[1]))):
         issue, stage = key
         unique = set(by_stage[key])
         state = next(iter(unique)) if len(unique) == 1 else "partial"
-        stages.append((f"{issue[0]}#{issue[1]}:{stage}", state, "token_coverage_gap"))
+        stages.append((ReportReference("etapa-ref", (issue, stage)), state, "token_coverage_gap"))
     return {"occurrences": coverage(states, unit="occurrence", exhaustive=exhaustive),
             "stages": coverage(stages, unit="stage", exhaustive=exhaustive)}
 
 
-def public_occurrence(row):
-    return {key: value for key, value in row.items() if not key.startswith("_")}
+def occurrence_row(row):
+    return {**{key: value for key, value in row.items() if not key.startswith("_")},
+            "occurrence_id": occurrence_ref(row)}
 
 
 def union_intervals(intervals):
@@ -823,10 +823,10 @@ def report_issue(issue, conflicts, cutoff=None):
             {"series": whole["series"], "scope": whole["scope"]} if whole else None),
         "attempts_and_corrections": review_counts(rows, exhaustive),
         "duration_and_wait": queue_metrics(issue, rows, exhaustive),
-        "occurrences": [public_occurrence(row) for row in rows],
+        "occurrences": [occurrence_row(row) for row in rows],
         "session_snapshots": snapshots_report(rows, cutoff),
         "diagnostics": uniq(issue.diagnostics + collection_gaps + [
-            {"code": reason, "source": "occurrence", "ref": data.opaque(row["occurrence_id"])[:24]}
+            {"code": reason, "source": "occurrence", "ref": occurrence_ref(row)}
             for row in rows for reason in row["reasons"]
         ]),
         **result,
@@ -993,7 +993,7 @@ def comparisons(grouped):
     return result
 
 
-def diagnose(document):
+def build_report(document):
     inputs = list(combine_issue_inputs(data.input_issues(document)))
     conflicts = find_run_conflicts(inputs)
     cutoff = data.timestamp(document.get("snapshot_cutoff"))
@@ -1032,6 +1032,163 @@ def diagnose(document):
         "periods": selections, "groups": [group for values in groups for group, _ in values],
         "comparisons": comparisons(groups), "rankings": rankings(groups), "diagnostics": uniq(diagnostics),
     }
+
+
+@dataclass(frozen=True)
+class ReportReference:
+    """Chave de uma referência de saída, separada da identidade de cálculo."""
+
+    kind: str
+    key: tuple
+
+
+def occurrence_ref(row):
+    return ReportReference("ocorrencia", (row["_issue"], row["stage"], row["occurrence_id"]))
+
+
+INPUT_ERROR_CODES = frozenset("""
+    input_bytes invalid_utf8 invalid_json duplicate_key nonfinite_number input_depth
+    input_elements input_count input_text input_number_length invalid_envelope
+""".split())
+REPORT_CODES = INPUT_ERROR_CODES | frozenset(data.USAGE_REASONS) | frozenset(data.FIELD_STATES) | frozenset("""
+    aggregate_out_of_range collection_complete collection_partial collection_unavailable collection_is_not_start
+    conflict conflicting_alias conflicting_issue_metadata conflicting_measurement conflicting_model_configured
+    conflicting_model_observed conflicting_runtime_configured conflicting_runtime_observed conflicting_time_interval
+    counter_reset duplicate_marker empty_or_incompatible_series empty_period identity_conflict identity_mismatch
+    incompatible_clock_or_scope incompatible_coverage incompatible_workload_or_profile invalid_artifact
+    invalid_comment invalid_execution_result invalid_expected_occurrence invalid_link invalid_marker invalid_marker_time
+    invalid_time invalid_time_interval invalid_usage_record legacy_clock_resolution limited_comment_identity
+    missing_counter_at_boundary missing_record missing_session_identity mixed_models no_eligible_snapshot
+    partial_measurement stage_coverage_gap timeline_unavailable token_coverage_gap uncertain_overlap
+    unattributed_review_tokens unproven_continuity unproven_snapshot_order unsupported
+""".split())
+METRICS = frozenset((
+    *data.COUNTERS, *data.MARKER_COUNTERS, *data.CLAUDE_COUNTERS, *data.SNAPSHOT_COUNTERS, *RANKED_SERIES,
+    "reported_tools", "session_total", "duration_ms", "total_cost_usd", "runtime_estimate",
+    "calculated_estimate", "verified_charge", "unknown",
+))
+REPORT_KEYS = METRICS | frozenset((*data.SOURCES, *data.COVERAGE, *data.TIMELINE_FIELDS)) | frozenset("""
+    agent_intervals attempt attempt_evidence attempts_and_corrections base basis cache cache_read_rates cli_version
+    clock_attested closed_at code collection collected_at comparisons complete configured confirmed_review_rounds
+    continuous_from_previous correction_ref counter_reasons counters counts_as_correction coverage coverage_basis
+    declared_measurement delta deltas descriptive_delta diagnostics dimensions distribution documentary_occurrences
+    duration_and_wait earlier effort end equivalence_key excluded execution_id expected expected_stages fabrica_version
+    field from gaps generation groups head history_complete identified_attempts inventory_complete issue issues known_calls
+    known_corrections known_sum later latest_observation max measurement measurements median milestone min mode model
+    model_configured n name native_counters native_name native_value observations observed observed_at occurrence_id
+    occurrences partial_contributors pending_stages period periods pr profile project project_id project_key queue_ms
+    queue_reason rankings rate reaberta reason reasons ref repo repo_id review review_calls_by_round review_status round
+    run_id runtime runtime_configured schema_version scope scope_base scope_expanded scope_total semantics sequence series
+    session_id session_snapshots snapshot snapshot_id source source_profile sources spec stage stage_coverage stages start
+    state technical_status time time_evidence timeline_minutes to total total_attempts total_corrections unit value wait
+    wait_end wait_start whole_issue_token_basis whole_issue_tokens workflow calls
+""".split())
+REPORT_LITERALS = {
+    "basis": {"identified", "unidentified", "combined_observations"},
+    "coverage_basis": {"explicit_inventory", "workflow_history"},
+    "coverage": data.COVERAGE, "declared_measurement": data.COVERAGE, "measurement": data.COVERAGE,
+    "effort": {"low", "medium", "high", "xhigh", "minimal", "none"},
+    "scope": data.SCOPES,
+    "semantics": {
+        "legacy_claude_marker", "declared_window", "codex_exec_0.172.0", "codex_receipt", "claude_process",
+        "claude_native", "claude_native_disjoint", "wall_clock", "observed_wait", "harness_report",
+        "runtime_estimate", "calculated_estimate", "verified_charge", "unknown",
+    },
+    "source": {
+        *data.SOURCES, *data.ADAPTERS, "artifact", "custo", "medicao-v1", "derived_legacy",
+        "inventory", "occurrence", "corroborated", "configuration", "operator", "native", "receipt", "coordination",
+    },
+    "source_profile": {"codex-cli-total_token_usage", "codex-exec-0.172.0"},
+    "profile": {"codex-exec-0.172.0"},
+    "stage": data.STAGES, "technical_status": data.STATUSES, "review_status": data.REVIEWS,
+    "unit": {"occurrence", "stage", "tokens", "ms", "s", "tools", "calls", "currency_unknown"},
+    "workflow": {"regular", "shortcut", "in_progress", "unknown"},
+}
+REPORT_LABELS = {
+    "ref": "origem", "execution_id": "execucao", "run_id": "tentativa", "session_id": "sessao",
+    "generation": "geracao", "snapshot_id": "amostra", "correction_ref": "correcao",
+    "repo": "projeto", "project": "projeto", "project_key": "chave-projeto", "milestone": "marco",
+    "stage": "etapa", "expected_stages": "etapa", "pending_stages": "etapa",
+    "model": "modelo", "model_configured": "modelo", "runtime": "runtime", "runtime_configured": "runtime",
+    "name": "metrica", "series": "metrica", "native_name": "metrica", "semantics": "semantica",
+    "profile": "perfil", "source_profile": "perfil",
+}
+REPORT_TIMES = {
+    "start", "end", "closed_at", "collected_at", "observed_at", "wait_start", "wait_end",
+}
+REPORT_NUMBERS = {
+    "value", "known_sum", "total", "min", "max", "median", "earlier", "later",
+    "delta", "descriptive_delta", "rate",
+}
+REPORT_RUNTIME_NAMES = {"claude-code", "codex", "opencode", "antigravity"}
+PUBLIC_NUMBER = re.compile(r"-?[0-9]{1,20}(?:\.[0-9]{1,10})?", re.ASCII)
+
+
+class ReportProjection:
+    """Publica apenas valores tipados ou rótulos opacos locais ao relatório."""
+
+    def __init__(self):
+        self.aliases = defaultdict(dict)
+
+    def label(self, kind, key):
+        aliases = self.aliases[kind]
+        if key not in aliases:
+            aliases[key] = f"{kind}~{len(aliases) + 1}"
+        return aliases[key]
+
+    def text(self, value, path):
+        field = path[-1] if path else ""
+        parent = path[-2] if len(path) > 1 else ""
+        if field == "value" and parent in {"configured", "observed"}:
+            identity = path[-3] if len(path) > 2 else ""
+            if identity == "runtime" and value in REPORT_RUNTIME_NAMES:
+                return value
+            return self.label("modelo" if identity == "model" else "runtime", value)
+        if field in {"runtime", "runtime_configured"} and value in REPORT_RUNTIME_NAMES:
+            return value
+        if field in {"code", "reason", "reasons", "queue_reason", "state"} or parent == "counter_reasons":
+            return value if value in REPORT_CODES else "unattributed"
+        if field == "field":
+            return value if value in REPORT_KEYS else "unattributed"
+        if field in {"series", "native_name", "name"}:
+            if parent in {"review", "review_calls_by_round"}:
+                return self.label("serie-revisao", value)
+            if value in METRICS:
+                return value
+        if field in REPORT_TIMES and data.timestamp(value) is not None:
+            return value
+        if field == "period":
+            try:
+                data.periods_of({"periods": [value]})
+            except data.InputError:
+                pass
+            else:
+                return value
+        if field in REPORT_NUMBERS and PUBLIC_NUMBER.fullmatch(value):
+            return value
+        if field == "unit" and re.fullmatch(r"[A-Z]{3}", value):
+            return value
+        kind = "source" if field == "sources" and parent == "measurements" else field
+        kind = "stage" if field in {"expected_stages", "pending_stages"} else kind
+        if value in REPORT_LITERALS.get(kind, ()):
+            return value
+        return self.label(REPORT_LABELS.get(field, "origem" if field == "sources" else "rotulo"), value)
+
+    def apply(self, value, path=()):
+        if isinstance(value, ReportReference):
+            return self.label(value.kind, value.key)
+        if isinstance(value, dict):
+            # A projeção não copia chaves arbitrárias, inclusive dentro dos vetores.
+            return {key: self.apply(value[key], (*path, key)) for key in sorted(value) if key in REPORT_KEYS}
+        if isinstance(value, list):
+            return [self.apply(item, path) for item in value]
+        if isinstance(value, str):
+            return self.text(value, path)
+        return value
+
+
+def diagnose(document):
+    return ReportProjection().apply(build_report(document))
 
 
 def text_value(value):
@@ -1137,17 +1294,126 @@ def render_text(report):
     return "\n".join(lines).rstrip() + "\n"
 
 
+
+SUMMARY_ISSUES = 5
+SUMMARY_SERIES = 5
+SUMMARY_GROUPS = 3
+
+
+def summary_candidates(report, *, duration):
+    cohorts = defaultdict(list)
+    dimensions = {"project", "stage"} if duration else {"project", "stage", "runtime", "model"}
+    for group in report["groups"]:
+        if set(group["dimensions"]) - {"project_id"} != dimensions:
+            continue
+        for row in group["series"]:
+            selected = row["unit"] in {"ms", "s"} if duration else row["unit"] == "tokens"
+            if selected:
+                key = (row["series"], row["semantics"], row["scope"], row["unit"])
+                cohorts[key].append((group, row))
+    # Valores são ordenados apenas entre grupos da mesma série, semântica,
+    # unidade e escopo. A escolha das séries prioriza totais e janelas.
+    return sorted(cohorts.items(), key=lambda item: (
+        not any(row["known_sum"] is not None for _, row in item[1]),
+        item[0][0] not in RANKED_SERIES, item[0],
+    ))
+
+
+def summary_series(report, *, duration):
+    cohorts = summary_candidates(report, duration=duration)
+    displayed = 0
+    lines = []
+    for _, entries in cohorts[:SUMMARY_SERIES]:
+        ordered = sorted(entries, key=lambda entry: (
+            entry[1]["known_sum"] is None,
+            -comparison_value(entry[1]["known_sum"]) if entry[1]["known_sum"] is not None else 0,
+            stable(entry[0]["dimensions"]), entry[0]["period"] or "",
+        ))
+        for group, row in ordered[:SUMMARY_GROUPS]:
+            dimensions = group["dimensions"]
+            identity = [dimensions["project"], dimensions["stage"]]
+            if not duration:
+                identity.extend(dimensions[field] or "não informado" for field in ("runtime", "model"))
+            if group["period"]:
+                identity.append(group["period"])
+            coverage = row["coverage"]
+            lines.append(
+                f"- {' · '.join(identity)} · {row['series']} [{row['scope']}, {row['semantics']}, {row['unit']}]"
+                f" · conhecido {text_value(row['known_sum'])} · total {text_value(row['total'])}"
+                f" · cobertura {text_coverage(coverage)} · ocorrências {coverage['expected']}"
+            )
+            displayed += 1
+    if not lines:
+        lines.append("- Nenhuma série no recorte.")
+    candidates = sum(len(entries) for _, entries in cohorts)
+    lines.append(f"- Itens desta seção omitidos {candidates - displayed} · séries omitidas {max(0, len(cohorts) - SUMMARY_SERIES)}")
+    return lines, displayed
+
+
+def append_reason_counts(lines, title, counts):
+    lines.extend(("", title, ""))
+    if not counts:
+        lines.append("- Nenhum registro.")
+    for code, count in sorted(counts.items()):
+        lines.append(f"- {code} · {count}")
+
+
+def render_summary(report):
+    issues = report["issues"]
+    occurrences = sum(issue["coverage"]["occurrences"]["expected"] for issue in issues)
+    tokens, shown_tokens = summary_series(report, duration=False)
+    durations, shown_durations = summary_series(report, duration=True)
+    lines = ["# Resumo de métricas", "",
+             f"- Issues {len(issues)} · ocorrências no inventário {occurrences} · grupos {len(report['groups'])}"]
+    for selection in report["periods"]:
+        if selection["period"]:
+            state = {True: "completa", False: "incompleta", None: "não informada"}[selection["complete"]]
+            lines.append(f"- Período {selection['period']} · {selection['issues']} issues · seleção {state}")
+    for issue in issues[:SUMMARY_ISSUES]:
+        c = issue["coverage"]["stages"]
+        lines.append(f"- {issue['project']['repo']}#{issue['issue']} · total integral "
+                     f"{text_value(issue['whole_issue_tokens'])} · cobertura por etapa {text_coverage(c)}"
+                     f" · ocorrências {issue['coverage']['occurrences']['expected']}")
+    lines.append(f"- Issues sem linha individual no resumo {max(0, len(issues) - SUMMARY_ISSUES)}")
+    lines.extend(("", "## Principais grupos de consumo", "", *tokens,
+                  "", "## Principais contribuições de duração", "", *durations))
+
+    diagnostics = Counter(item["code"] for item in report["diagnostics"])
+    gaps = Counter(gap["reason"] for issue in issues for kind in ("stages", "occurrences")
+                   for gap in issue["coverage"][kind]["gaps"])
+    gaps.update(gap["reason"] for issue in issues for row in issue["series"]
+                for gap in row["coverage"]["gaps"])
+    append_reason_counts(lines, "## Diagnósticos por código", diagnostics)
+    append_reason_counts(lines, "## Registros de lacuna por motivo nas issues e séries", gaps)
+    aggregate_notes = Counter(code for group in [*issues, *report["groups"]]
+                              for row in group["series"] for code in row["reasons"])
+    append_reason_counts(lines, "## Avisos de agregação", aggregate_notes)
+    group_metrics = sum(len(group["series"]) for group in report["groups"])
+    snapshots = sum(len(issue["session_snapshots"]) for issue in issues)
+    lines.extend(("", "## Detalhes disponíveis", "",
+                  f"- Medidas de grupo omitidas {group_metrics - shown_tokens - shown_durations}"
+                  f" · comparações detalhadas {len(report['comparisons'])} · séries de sessão {snapshots}",
+                  "- Consulte a mesma coleta com `--format text` sem `--summary` para o texto detalhado"
+                  " ou `--format json` para a auditoria estruturada."))
+    return "\n".join(lines) + "\n"
+
+
 def diagnostic_cli(argv):
-    if len(argv) not in (2, 4) or (len(argv) == 4 and (argv[2] != "--format" or argv[3] not in ("json", "text"))):
+    output = argv[2:]
+    if len(argv) < 2 or output not in ([], ["--format", "json"], ["--format", "text"],
+                                      ["--format", "text", "--summary"]):
         print("invalid_arguments", file=sys.stderr)
         return 2
     try:
         document = data.read_bundle(argv[1])
         report = diagnose(document)
     except data.InputError as error:
-        print(error, file=sys.stderr)
+        code = str(error)
+        print(code if code in INPUT_ERROR_CODES else "invalid_envelope", file=sys.stderr)
         return 2
-    if len(argv) == 4 and argv[3] == "text":
+    if output == ["--format", "text", "--summary"]:
+        sys.stdout.write(render_summary(report))
+    elif output == ["--format", "text"]:
         sys.stdout.write(render_text(report))
     else:
         print(json.dumps(report, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False))

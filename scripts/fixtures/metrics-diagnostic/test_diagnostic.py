@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from datetime import datetime, timezone
 from io import StringIO
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from types import SimpleNamespace
 import unittest
 from pathlib import Path
@@ -335,8 +335,9 @@ def cli(document, format_="json"):
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder)/"bundle.json"
         path.write_bytes(document if isinstance(document, bytes) else json.dumps(document).encode())
+        output = ["text", "--summary"] if format_ == "summary" else [format_]
         return subprocess.run(
-            [sys.executable,"-B",str(ROOT/"skills/metricas/costs.py"),"--diagnostic",str(path),"--format",format_],
+            [sys.executable,"-B",str(ROOT/"skills/metricas/costs.py"),"--diagnostic",str(path),"--format",*output],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
         )
 
@@ -440,7 +441,7 @@ class Reports(unittest.TestCase):
         result = costs.diagnose(decode(bundle(early,late,periods=periods)))
         self.assertEqual([p["issues"] for p in result["periods"]],[1,1])
         match = next(item for item in result["comparisons"] if item["series"]=="reported_total"
-                     and item["dimensions"]=={"project":"example/fabrica","project_id":25,"stage":"spec"})
+                     and item["dimensions"]=={"project": result["issues"][0]["project"]["repo"],"project_id":25,"stage":"spec"})
         self.assertEqual((match["descriptive_delta"],match["delta"]),(-10,-10))
         changed = member(2,"2026-11-30T23:59:59Z",50,profile="other")
         result = costs.diagnose(decode(bundle(early,changed,periods=periods)))
@@ -455,8 +456,11 @@ class Reports(unittest.TestCase):
         result = costs.diagnose(decode(bundle(row(artifacts=[configured]))))
         observed = [result["dimensions"]["model"] for result in result["groups"] if "model" in result["dimensions"]]
         self.assertEqual(set(observed), {None})
-        self.assertIn({"project":"example/fabrica","project_id":25,"model_configured":"configuration-only"},
-                      [result["dimensions"] for result in result["groups"]])
+        occurrence, = result["issues"][0]["occurrences"]
+        configured = occurrence["model"]["configured"]["value"]
+        self.assertRegex(configured, r"^modelo~[0-9]+$")
+        self.assertIn({"project":result["issues"][0]["project"]["repo"],"project_id":25,"model_configured":configured},
+                      [item["dimensions"] for item in result["groups"]])
         self.assertIn("não informado",costs.render_text(result))
 
     def test_ca6_and_ca14_permutation_and_conflicting_sources(self):
@@ -572,7 +576,7 @@ class IndependentReviewRegressions(unittest.TestCase):
         both = costs.diagnose(decode(bundle(review(3,True,stats),
                                            review(4,True,{**stats,"chamadas_julgador":2}))))
         project = next(group["attempts_and_corrections"] for group in both["groups"]
-                       if group["dimensions"] == {"project":"example/fabrica","project_id":25})
+                       if group["dimensions"] == {"project":both["issues"][0]["project"]["repo"],"project_id":25})
         self.assertEqual(project["confirmed_review_rounds"],2)
         self.assertEqual(project["known_corrections"],2)
         self.assertEqual([item["known_calls"] for item in project["review_calls_by_round"]],[1,2])
@@ -629,6 +633,178 @@ class GoldenReports(unittest.TestCase):
         json_view, text_view = golden_projections()
         self.assertEqual(json_view, json.loads((directory/"relatorios-golden.json").read_bytes()))
         self.assertEqual(text_view, (directory/"relatorios-golden.md").read_text())
+
+
+class Confidentiality(unittest.TestCase):
+    def test_ca12_original_execution_identifier_is_not_public(self):
+        sentinel = "ghp_" + "Z" * 36
+        record = artifact("claude_measurement", {"usage": {"input_tokens": True}}, ref="fixture-local",
+                          stage="spec", scope="process", execution_id=sentinel)
+        result = cli(bundle(row(artifacts=[record])))
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        issue = json.loads(result.stdout)["issues"][0]
+        projected = series(issue, "input")
+        self.assertIsNone(projected["known_sum"])
+        self.assertTrue(projected["coverage"]["gaps"])
+        self.assertFalse(any(sentinel in gap["ref"] for gap in projected["coverage"]["gaps"]))
+        self.assertFalse(sentinel.encode() in result.stdout)
+
+    def adversarial_document(self):
+        # São apenas marcadores sintéticos. Alguns são válidos pela gramática
+        # de identidade para exercitar a fronteira de publicação.
+        secrets = {
+            "execution": "ca12-identifier-not-for-output-1",
+            "other_execution": "ca12-identifier-not-for-output-2",
+            "session": "ca12-session-not-for-output",
+            "generation": "ca12-generation-not-for-output",
+            "sample": "ca12-sample-not-for-output",
+            "occurrence": "ca12-occurrence-not-for-output",
+            "ref": "ca12-artifact-not-for-output",
+            "gap": "ca12-gap-not-for-output",
+            "opaque_metric": "ca12-metric-not-for-output",
+            "model": "ca12-model-not-for-output",
+            "runtime": "ca12-runtime-not-for-output",
+            "project": "ca12-repo/example-private",
+            "milestone": "ca12-milestone-not-for-output",
+            "series": "ca12-series-not-for-output",
+            "correction": "ca12-correction-not-for-output",
+            "path": "/ca12-synthetic-private/secret.json",
+            "url": "https://fixture.invalid/ca12-synthetic-secret",
+            "text": "ca12 arbitrary identity text",
+            "control": "ca12-control\x01-secret",
+            "unicode": "ca12-êxito-☃",
+        }
+        def process(run, value, record_ref):
+            return artifact("claude_measurement", {"usage": {
+                    "input_tokens": value, "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 0, "output_tokens": 11,
+                }, "coverage":"complete", "model":secrets["model"]},
+                ref=record_ref, stage="spec", scope="process", execution_id=run,
+                occurrence_id=secrets["occurrence"] if run == secrets["execution"] else "other-known",
+                disjoint_group="fixture-parts", disjoint_id=run,
+                profile={"profile": secrets["text"], "mode": secrets["unicode"]},
+                workload={"wait":secrets["control"]})
+        conflicting_a = process(secrets["execution"], 17, secrets["ref"])
+        conflicting_b = process(secrets["execution"], 19, "another-copy")
+        independent = process(secrets["other_execution"], 13, "source-known")
+
+        def snapshot(seq):
+            record = artifact("session_snapshot", {"source_profile": "fixture-profile",
+                "session_id":secrets["session"], "generation":secrets["generation"],
+                "snapshot_id":secrets["sample"] if seq == 1 else "another-sample", "sequence":seq,
+                "observed_at":f"2026-11-29T18:00:0{seq}Z", "clock_attested":True,
+                "continuous_from_previous":True,"tokens":{"total_tokens":100+seq}}, ref=f"snap-{seq}")
+            return record
+
+        projected = artifact("review_stats", {
+            "tokens":{"valor":9,"fonte":secrets["opaque_metric"]},
+            "duracao":{"inicio":secrets["path"],"fim":secrets["url"]},
+            "chamadas_julgador":1,secrets["unicode"]:secrets["control"],
+        }, ref=secrets["url"], scope="review_judge", series=secrets["series"],
+            round=1, attempt=1, counts_as_correction=True, correction_ref=secrets["correction"],
+            runtime={"observed":{"value":secrets["runtime"],"source":"native"}},
+            model={"configured":{"value":secrets["model"],"source":"configuration"}})
+        ignored_identity = artifact("review_stats", {"rodada":False, "spec":secrets["path"]},
+                                    ref=secrets["path"], scope="review_judge",
+                                    series=secrets["text"], round=1, attempt=1)
+        pre = row(project={"repo":secrets["project"],"repo_id":25}, milestone=secrets["milestone"],
+                  closed_at="2026-11-29T20:00:00Z", coverage_basis="explicit_inventory",
+                  inventory_complete=True, collection={"selection":"complete","artifacts":"complete"},
+                  expected_occurrences=[{"id":secrets["occurrence"],"stage":"spec"},
+                                        {"id":"other-known","stage":"spec"},
+                                        {"id":secrets["gap"],"stage":"spec"}],
+                  artifacts=[conflicting_a, conflicting_b, independent, snapshot(1), snapshot(2),
+                             projected, ignored_identity])
+        post = row(issue=254, project=pre["project"],milestone=secrets["milestone"],
+                   closed_at="2026-11-30T00:00:00Z",artifacts=[
+                       process(secrets["other_execution"], 13, "source-known-in-other-issue")
+                   ])
+        return bundle(pre,post,periods=["2026-11-29..2026-11-29","2026-11-30..2026-11-30"]), secrets.values()
+
+    def assert_private(self, strings, sentinels):
+        for text in strings:
+            for sentinel in sentinels:
+                self.assertFalse(sentinel.casefold() in text.casefold(), "sentinela vazou da projeção")
+
+    def output_strings(self, value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                yield key
+                yield from self.output_strings(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from self.output_strings(item)
+        elif isinstance(value, str):
+            yield value
+
+    def test_ca12_full_projections_are_private_without_changing_measurements(self):
+        document, sentinels = self.adversarial_document()
+        outputs = {}
+        for fmt in ("json","text","summary"):
+            result = cli(document,fmt)
+            self.assertEqual((result.returncode,result.stderr),(0,b""))
+            self.assert_private([result.stdout.decode(),result.stderr.decode()],sentinels)
+            outputs[fmt] = result.stdout
+        safe = json.loads(outputs["json"])
+        self.assert_private(self.output_strings(safe),sentinels)
+        issue = safe["issues"][0]
+        self.assertTrue(safe["comparisons"] and safe["groups"])
+        obs = [item for item in issue["occurrences"] if item["execution_id"]]
+        self.assertEqual(len(obs),2)
+        self.assertEqual(len({item["execution_id"] for item in obs}),2)
+        self.assertEqual(len({item["occurrence_id"] for item in issue["occurrences"]}),len(issue["occurrences"]))
+        measure = series(issue,"input","process")
+        self.assertEqual(measure["known_sum"],13)
+        self.assertEqual(sum(item["attempt_evidence"] for item in obs),2)
+        self.assertEqual(series(issue,"output","process")["known_sum"],22)
+        self.assertTrue(all(gap["ref"].startswith("ocorrencia~") for gap in measure["coverage"]["gaps"]))
+        session, = issue["session_snapshots"]
+        self.assertEqual(session["deltas"][0]["counters"]["reported_total"],1)
+        self.assertIn(session["latest_observation"], {item["occurrence_id"] for item in issue["occurrences"]})
+        for fmt, expected in outputs.items():
+            document["issues"].reverse()
+            for row_ in document["issues"]:
+                row_["artifacts"].reverse()
+            self.assertEqual(cli(document,fmt).stdout,expected)
+
+    def test_ca12_no_resolution_of_external_paths_and_closed_errors(self):
+        document, sentinels = self.adversarial_document()
+        normalized = decode(document)
+        with patch("os.open", side_effect=AssertionError("acesso a arquivo")), \
+             patch("builtins.open", side_effect=AssertionError("acesso a arquivo")), \
+             patch("socket.socket", side_effect=AssertionError("acesso a rede")), \
+             patch("subprocess.Popen", side_effect=AssertionError("execução de processo")):
+            report = costs.diagnose(normalized)
+        self.assert_private(self.output_strings(report), sentinels)
+        stdout, stderr = StringIO(), StringIO()
+        with patch.object(source, "read_bundle", side_effect=source.InputError("sentinela arbitrária de erro")), \
+             redirect_stdout(stdout), redirect_stderr(stderr):
+            self.assertEqual(costs.diagnostic_cli(["--diagnostic", "local.json"]), 2)
+        self.assertEqual((stdout.getvalue(), stderr.getvalue()), ("", "invalid_envelope\n"))
+        raw = b'{"extra":"ca12-\\u00eaxito-\\u2603","nested":{"key":[{"x":"\\ud800"}]}}'
+        for fmt in ("json","text","summary"):
+            result = cli(raw,fmt)
+            self.assertEqual((result.returncode,result.stdout,result.stderr),(2,b"",b"invalid_json\n"))
+
+    def test_ca9_summary_uses_same_results_and_counts_omissions(self):
+        historical = json.loads(Path(__file__).with_name("historico-134.json").read_bytes())
+        json_report = json.loads(cli(historical).stdout)
+        text = cli(historical,"text").stdout.decode()
+        summary = cli(historical,"summary").stdout.decode()
+        self.assertEqual(series(json_report["issues"][0],"subagent_tokens")["known_sum"],577667)
+        self.assertIn("conhecido 577667",summary)
+        self.assertIn("total não medido",summary)
+        self.assertIn("Medidas de grupo omitidas",summary)
+        self.assertIn("partial_measurement",summary)
+        self.assertIn("collection_unavailable",summary)
+        self.assertIn("--format text",summary)
+        self.assertLess(len(summary),len(text))
+        collected = json.loads(Path(__file__).with_name("historico-253.json").read_bytes())
+        summary = cli(collected,"summary").stdout.decode()
+        self.assertIn("ocorrências no inventário 2",summary)
+        self.assertIn("séries de sessão 1",summary)
+        self.assertIn("conhecido 379000",summary)
+        self.assertIn("conhecido 117000",summary)
 
 
 if __name__ == "__main__":

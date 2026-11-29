@@ -53,7 +53,7 @@ Rode as consultas independentes em paralelo, menos as buscas repetidas por repos
 
 ## 4. Executar o diagnóstico
 
-`python3 <diretório base desta skill>/costs.py --diagnostic <coleta.json>` produz JSON. Acrescente `--format text` para a projeção em Markdown do mesmo conjunto de resultados. A chamada histórica com dois arquivos de comentários continua disponível para consumidores legados. O diagnóstico usa o módulo auxiliar `<diretório base desta skill>/diagnostic_input.py` da mesma instalação.
+`python3 <diretório base desta skill>/costs.py --diagnostic <coleta.json>` produz JSON. Acrescente `--format text` para a projeção detalhada em Markdown. Para o relatório no chat, rode diretamente com `--format text --summary`. O resumo usa as mesmas medidas, agrupa diagnósticos e lacunas e diz quantos itens ficaram no relatório detalhado. Evite carregar o JSON ou o texto completo na sessão para montar o resumo. A chamada histórica com dois arquivos de comentários continua disponível para consumidores legados. O diagnóstico usa o módulo auxiliar `<diretório base desta skill>/diagnostic_input.py` da mesma instalação.
 
 - Mostre soma conhecida, total verificável e cobertura por etapa, contador, runtime e modelo. Identidade configurada tem fonte e dimensão próprias. Inclua os grupos com runtime ou modelo não informados.
 - Mantenha o escopo das séries. A janela legada é o intervalo declarado no marcador. Separar janela, execução e espera. O total de uma sessão, seus snapshots e o uso de uma tentativa têm escopos próprios. Preserve o significado dos campos de cache e raciocínio. Estimativa e cobrança usam categorias distintas.
@@ -62,7 +62,7 @@ Rode as consultas independentes em paralelo, menos as buscas repetidas por repos
 
 ## 5. Responder
 
-Inclua a projeção diagnóstica, os recortes consultados e o resumo do fluxo por repositório e marco. Use as medianas das medidas disponíveis de abertura ao merge, espera pelo usuário e tempo com o agente. Indique o número de issues e a cobertura do recorte.
+Inclua a projeção resumida, os recortes consultados e o resumo do fluxo por repositório e marco. Informe que a coleta temporária permite gerar as projeções detalhadas. Use a referência pública retornada no relatório para citar uma ocorrência. Use as medianas das medidas disponíveis de abertura ao merge, espera pelo usuário e tempo com o agente. Indique o número de issues e a cobertura do recorte.
 
 Para os indicadores por repositório, rode `python3 <diretório base desta skill>/quality.py <prs-merged.json> <bugs.json> --prs-entregues <n1> <n2> ...`. Use `-` no lugar de uma busca indisponível. Mantenha PRs revertidos, issues reabertas, bugs pós-merge e lições por issue. Em comparação de períodos, use os resultados de cada recorte e sinalize um período vazio. Informe repositórios cortados no limite ou ausentes por limite de taxa.
 

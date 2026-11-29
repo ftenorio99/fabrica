@@ -30,11 +30,13 @@ python3 -B "$root/skills/metricas/costs.py" "$tmp/comments.json" - >"$tmp/legacy
 for format in json text; do
   python3 -B "$root/skills/metricas/costs.py" --diagnostic "$fixture" --format "$format" >"$tmp/$format"
 done
+python3 -B "$root/skills/metricas/costs.py" --diagnostic "$fixture" --format text --summary >"$tmp/summary"
 for path in "$tmp/packages/claude" "$tmp/packages/opencode" "$tmp/packages/antigravity" "$tmp/packages/codex/plugins/fabrica"; do
   entry="$path/skills/metricas/costs.py"
   python3 -B "$entry" "$tmp/comments.json" - | cmp - "$tmp/legacy"
   for format in json text; do
     python3 -B "$entry" --diagnostic "$fixture" --format "$format" | cmp - "$tmp/$format"
   done
+  python3 -B "$entry" --diagnostic "$fixture" --format text --summary | cmp - "$tmp/summary"
   printf 'ok %s\n' "${path#"$tmp/packages/"}"
 done
