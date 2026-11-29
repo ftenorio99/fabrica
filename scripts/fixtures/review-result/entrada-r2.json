@@ -1,0 +1,103 @@
+{
+  "kind": "review_input",
+  "version": 1,
+  "projeto": {
+    "repo": "exemplo/projeto",
+    "repo_id": 123456
+  },
+  "issue": 900,
+  "pr": 901,
+  "serie": "feat/900-issue-state-json",
+  "rodada": 2,
+  "tentativa": null,
+  "head": "2222222222222222222222222222222222222222",
+  "head_anterior": "1111111111111111111111111111111111111111",
+  "base": {
+    "ref": "origin/main",
+    "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "merge_base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "drift": "atras-sem-sobreposicao 2"
+  },
+  "spec": {
+    "tipo": "completa",
+    "caminho": "specs/SPEC-900.md",
+    "blob": "5555555555555555555555555555555555555555",
+    "comentario_id": null,
+    "hash_conteudo": null
+  },
+  "spec_aprovada": {
+    "blob": "5555555555555555555555555555555555555555",
+    "comentario_id": null,
+    "hash_conteudo": null,
+    "fonte": "registro da aprovação"
+  },
+  "cas_esperados": [
+    "CA1",
+    "CA2",
+    "CA3"
+  ],
+  "execucao": {
+    "fonte": "execution_result_v1",
+    "id": "exec-r2",
+    "status": "succeeded"
+  },
+  "arvore": {
+    "head_antes": "2222222222222222222222222222222222222222",
+    "head_depois": "2222222222222222222222222222222222222222",
+    "status_antes": "",
+    "status_depois": "",
+    "temporarios_permitidos": [
+      "screenshots/"
+    ]
+  },
+  "ambiente_atual": {
+    "executor": "etapa",
+    "isolamento": "sbx",
+    "ferramentas": {
+      "python": "3.12.7"
+    },
+    "entradas_ignoradas": [
+      {
+        "id": "IG1",
+        "caminho": "build/issue-state-fixtures.json",
+        "origem": "gerado das fixtures versionadas pelo make test",
+        "sensibilidade": "nao-sensivel",
+        "verificavel": true,
+        "integridade_antes": {
+          "algoritmo": "sha256",
+          "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        "integridade_depois": {
+          "algoritmo": "sha256",
+          "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        "conferencia_rodada": "igual",
+        "condicao": "igual ao gerado das fixtures do head"
+      }
+    ],
+    "dependencias_externas": []
+  },
+  "dod_blob": null,
+  "ci": {
+    "situacao": "obrigatorio",
+    "runs": [
+      {
+        "run_url": "https://github.com/exemplo/projeto/actions/runs/1",
+        "head_sha": "2222222222222222222222222222222222222222",
+        "status": "completed",
+        "conclusao": "success"
+      }
+    ]
+  },
+  "verificacoes_usuario": [],
+  "pedidos_pendentes": 0,
+  "labels": [],
+  "motivo_rodada": "correcao",
+  "politica_publicacao": {
+    "publicar": false,
+    "visibilidade": "desconhecida",
+    "entradas_nao_sensiveis": [
+      "build/issue-state-fixtures.json"
+    ]
+  }
+}

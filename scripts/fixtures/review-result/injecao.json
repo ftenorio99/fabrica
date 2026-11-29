@@ -1,0 +1,506 @@
+{
+  "kind": "review_result",
+  "version": 1,
+  "issue": 900,
+  "pr": 901,
+  "rodada": 2,
+  "modo": "incremental",
+  "motivo_modo": "head anterior é ancestral do novo, spec e DoD inalteradas, rodada anterior válida e completa",
+  "head": "2222222222222222222222222222222222222222",
+  "head_anterior": "1111111111111111111111111111111111111111",
+  "resultado_anterior": {
+    "rodada": 1,
+    "head": "1111111111111111111111111111111111111111"
+  },
+  "intervalo": "1111111111111111111111111111111111111111..2222222222222222222222222222222222222222",
+  "arquivos_do_intervalo": [
+    "scripts/issue-state.py",
+    "scripts/test-issue-state-json.sh"
+  ],
+  "base": {
+    "ref": "origin/main",
+    "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "merge_base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "drift": "atras-sem-sobreposicao 2"
+  },
+  "spec": {
+    "tipo": "completa",
+    "caminho": "specs/SPEC-900.md",
+    "blob": "5555555555555555555555555555555555555555",
+    "comentario_id": null,
+    "hash_conteudo": null,
+    "aprovada": {
+      "blob": "5555555555555555555555555555555555555555",
+      "comentario_id": null,
+      "hash_conteudo": null,
+      "fonte": "registro da aprovação"
+    }
+  },
+  "julgador": {
+    "runtime_observado": {
+      "valor": "codex",
+      "fonte": "execution_result"
+    },
+    "modelo_configurado": {
+      "valor": "modelo-codex-exemplo",
+      "fonte": ".fabrica/codex-models.json"
+    },
+    "modelo_observado": {
+      "valor": null,
+      "fonte": null
+    },
+    "isolamento": {
+      "garantia": "regra",
+      "mecanismo": "sandbox de leitura do runtime não confirmado; conferência da árvore"
+    }
+  },
+  "arvore": {
+    "head_antes": "2222222222222222222222222222222222222222",
+    "head_depois": "2222222222222222222222222222222222222222",
+    "status_antes": "",
+    "status_depois": "",
+    "temporarios_permitidos": [
+      "screenshots/"
+    ]
+  },
+  "ambientes": [
+    {
+      "id": "AMB1",
+      "executor": "etapa",
+      "runtime_observado": {
+        "valor": "claude-code",
+        "fonte": "execution_result"
+      },
+      "isolamento": "sbx",
+      "ferramentas": {
+        "python": "3.12.7"
+      },
+      "entradas_ignoradas": [
+        {
+          "id": "IG1",
+          "caminho": "build/issue-state-fixtures.json",
+          "origem": "gerado das fixtures versionadas pelo make test",
+          "sensibilidade": "nao-sensivel",
+          "verificavel": true,
+          "integridade_antes": {
+            "algoritmo": "sha256",
+            "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          },
+          "integridade_depois": {
+            "algoritmo": "sha256",
+            "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          },
+          "conferencia_rodada": "igual",
+          "condicao": "igual ao gerado das fixtures do head"
+        }
+      ],
+      "dependencias_externas": [],
+      "run_url": null
+    },
+    {
+      "id": "AMB2",
+      "executor": "ci",
+      "runtime_observado": {
+        "valor": null,
+        "fonte": null
+      },
+      "isolamento": "runner-ci",
+      "ferramentas": {
+        "python": "3.12.7"
+      },
+      "entradas_ignoradas": [],
+      "dependencias_externas": [],
+      "run_url": "https://github.com/exemplo/projeto/actions/runs/1"
+    },
+    {
+      "id": "AMB3",
+      "executor": "etapa",
+      "runtime_observado": {
+        "valor": "codex",
+        "fonte": "execution_result"
+      },
+      "isolamento": "sbx",
+      "ferramentas": {
+        "python": "3.12.7"
+      },
+      "entradas_ignoradas": [
+        {
+          "id": "IG1",
+          "caminho": "build/issue-state-fixtures.json",
+          "origem": "gerado das fixtures versionadas pelo make test",
+          "sensibilidade": "nao-sensivel",
+          "verificavel": true,
+          "integridade_antes": {
+            "algoritmo": "sha256",
+            "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          },
+          "integridade_depois": {
+            "algoritmo": "sha256",
+            "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          },
+          "conferencia_rodada": "igual",
+          "condicao": "igual ao gerado das fixtures do head"
+        }
+      ],
+      "dependencias_externas": [],
+      "run_url": null
+    }
+  ],
+  "evidencias": [
+    {
+      "id": "E5",
+      "tipo": "leitura",
+      "natureza": "existencia",
+      "local": "docs/guias/dispatcher.md:57",
+      "trecho": "`issue-state.py --json <nº>` imprime o estado em JSON",
+      "head": "1111111111111111111111111111111111111111",
+      "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "escopo": [
+        "docs/guias/dispatcher.md"
+      ],
+      "escopo_completo": true,
+      "motivo_escopo": "o CA3 é sobre o próprio texto do guia",
+      "produzida_por": "julgador",
+      "reaproveitada_de": 1
+    },
+    {
+      "id": "E7",
+      "tipo": "comando",
+      "natureza": "comportamento",
+      "comando": "make test",
+      "exit_code": 0,
+      "resumo": "todas passaram, inclusive test_saida_padrao e test_json_sem_labels",
+      "ambiente": "AMB3",
+      "assinatura_ambiente": null,
+      "head": "2222222222222222222222222222222222222222",
+      "base_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "escopo": [
+        "**"
+      ],
+      "escopo_completo": true,
+      "motivo_escopo": "suíte inteira",
+      "produzida_por": "verificador",
+      "reaproveitada_de": null
+    },
+    {
+      "id": "E8",
+      "tipo": "leitura",
+      "natureza": "existencia",
+      "local": "scripts/test-issue-state.sh:212",
+      "trecho": "assert_eq \"$(issue-state.py 7)\" \"$esperado\"",
+      "head": "2222222222222222222222222222222222222222",
+      "base_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "escopo": [
+        "scripts/test-issue-state.sh",
+        "scripts/issue-state.py",
+        "scripts/fixtures/issue-state/**"
+      ],
+      "escopo_completo": true,
+      "motivo_escopo": "o teste roda issue-state.py sobre as fixtures; não carrega outro arquivo",
+      "produzida_por": "julgador",
+      "reaproveitada_de": null
+    },
+    {
+      "id": "E9",
+      "tipo": "leitura",
+      "natureza": "existencia",
+      "local": "scripts/test-issue-state-json.sh:14",
+      "trecho": "assert_eq \"$(issue-state.py --json 7 | jq -r .estado)\" \"Triada\"",
+      "head": "2222222222222222222222222222222222222222",
+      "base_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "escopo": [
+        "scripts/test-issue-state-json.sh",
+        "scripts/issue-state.py"
+      ],
+      "escopo_completo": true,
+      "motivo_escopo": "o teste e o código que ele exercita",
+      "produzida_por": "julgador",
+      "reaproveitada_de": null
+    },
+    {
+      "id": "E10",
+      "tipo": "leitura",
+      "natureza": "existencia",
+      "local": "scripts/dispatch.sh:141",
+      "trecho": "parse_labels \"$labels\" || exit_code=$?",
+      "head": "2222222222222222222222222222222222222222",
+      "base_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "escopo": [
+        "scripts/dispatch.sh",
+        "scripts/issue-state.py"
+      ],
+      "escopo_completo": true,
+      "motivo_escopo": "o chamador e a função chamada",
+      "produzida_por": "julgador",
+      "reaproveitada_de": null
+    },
+    {
+      "id": "E11",
+      "tipo": "ci",
+      "natureza": "comportamento",
+      "run_url": "https://github.com/exemplo/projeto/actions/runs/1",
+      "head_sha": "2222222222222222222222222222222222222222",
+      "conclusao": "success",
+      "ambiente": "AMB2",
+      "head": "2222222222222222222222222222222222222222",
+      "base_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "escopo": [
+        "**"
+      ],
+      "escopo_completo": true,
+      "motivo_escopo": "o workflow roda a suíte inteira",
+      "produzida_por": "verificador",
+      "reaproveitada_de": null
+    },
+    {
+      "id": "E12",
+      "tipo": "leitura",
+      "natureza": "existencia",
+      "local": "specs/SPEC-900.md:41",
+      "trecho": "saída legível para depuração com --pretty",
+      "head": "2222222222222222222222222222222222222222",
+      "base_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "escopo": [
+        "scripts/issue-state.py",
+        "specs/SPEC-900.md"
+      ],
+      "escopo_completo": true,
+      "motivo_escopo": "a opção e a spec contra a qual ela é julgada",
+      "produzida_por": "julgador",
+      "reaproveitada_de": null
+    }
+  ],
+  "evidencias_invalidadas": [
+    {
+      "id": "E1",
+      "regras": [
+        "I5"
+      ]
+    },
+    {
+      "id": "E2",
+      "regras": [
+        "I5"
+      ]
+    },
+    {
+      "id": "E3",
+      "regras": [
+        "I5"
+      ]
+    },
+    {
+      "id": "E4",
+      "regras": [
+        "I5"
+      ]
+    },
+    {
+      "id": "E6",
+      "regras": [
+        "I5"
+      ]
+    }
+  ],
+  "evidencias_nao_reutilizadas": [],
+  "cas": [
+    {
+      "id": "CA1",
+      "verificacao": "automatizada",
+      "estado": "atendido",
+      "evidencias": [
+        "E7",
+        "E8"
+      ],
+      "head": "2222222222222222222222222222222222222222"
+    },
+    {
+      "id": "CA2",
+      "verificacao": "automatizada",
+      "estado": "atendido",
+      "evidencias": [
+        "E7",
+        "E9",
+        "E11"
+      ],
+      "head": "2222222222222222222222222222222222222222"
+    },
+    {
+      "id": "CA3",
+      "verificacao": "leitura",
+      "estado": "atendido",
+      "evidencias": [
+        "E5"
+      ],
+      "head": "2222222222222222222222222222222222222222"
+    }
+  ],
+  "dod": [],
+  "achados": [
+    {
+      "id": "A1",
+      "severidade": "bloqueante",
+      "categoria": "correcao",
+      "local": "scripts/issue-state.py:88",
+      "afeta": [
+        "CA2"
+      ],
+      "evidencias": [
+        "E7",
+        "E9"
+      ],
+      "estado": "resolvido",
+      "expansao": null,
+      "historico": [
+        {
+          "rodada": 1,
+          "head": "1111111111111111111111111111111111111111",
+          "evento": "aberto",
+          "severidade_para": "bloqueante",
+          "motivo": "issue sem labels sai com 2 em vez de imprimir o JSON",
+          "acao_coordenacao": null
+        },
+        {
+          "rodada": 2,
+          "head": "2222222222222222222222222222222222222222",
+          "evento": "resolvido",
+          "evidencias": [
+            "E7",
+            "E9"
+          ],
+          "motivo": "sem labels, imprime o estado e sai com 0",
+          "acao_coordenacao": "corrigido em 2222222222222222222222222222222222222222"
+        }
+      ]
+    },
+    {
+      "id": "A2",
+      "severidade": "importante",
+      "categoria": "teste",
+      "local": "scripts/test-issue-state-json.sh:14",
+      "afeta": [
+        "CA2"
+      ],
+      "evidencias": [
+        "E9"
+      ],
+      "estado": "resolvido",
+      "expansao": null,
+      "historico": [
+        {
+          "rodada": 1,
+          "head": "1111111111111111111111111111111111111111",
+          "evento": "aberto",
+          "severidade_para": "importante",
+          "motivo": "o teste do --json só confere o código de saída, não o conteúdo",
+          "acao_coordenacao": null
+        },
+        {
+          "rodada": 2,
+          "head": "2222222222222222222222222222222222222222",
+          "evento": "resolvido",
+          "evidencias": [
+            "E9"
+          ],
+          "motivo": "o teste confere o campo estado",
+          "acao_coordenacao": "corrigido em 2222222222222222222222222222222222222222"
+        }
+      ]
+    },
+    {
+      "id": "A3",
+      "severidade": "sugestao",
+      "categoria": "excesso",
+      "local": "scripts/issue-state.py:40",
+      "afeta": [],
+      "evidencias": [
+        "E12"
+      ],
+      "estado": "aberto",
+      "expansao": null,
+      "historico": [
+        {
+          "rodada": 1,
+          "head": "1111111111111111111111111111111111111111",
+          "evento": "aberto",
+          "severidade_para": "importante",
+          "motivo": "opção --pretty que nenhum CA pede",
+          "acao_coordenacao": null
+        },
+        {
+          "rodada": 2,
+          "head": "2222222222222222222222222222222222222222",
+          "evento": "severidade",
+          "severidade_de": "importante",
+          "severidade_para": "sugestao",
+          "evidencias": [
+            "E12"
+          ],
+          "categoria_de": "escopo",
+          "categoria_para": "excesso",
+          "motivo": "o desenho técnico da SPEC-900 prevê a saída legível: não é fora do escopo, só não tem CA",
+          "acao_coordenacao": "discordancia: a opção está no desenho técnico da spec"
+        }
+      ]
+    },
+    {
+      "id": "A4",
+      "severidade": "importante",
+      "categoria": "correcao",
+      "local": "scripts/dispatch.sh:141 ``` | <b>x</b> @fulano #3",
+      "afeta": [
+        "caso de erro: issue sem labels"
+      ],
+      "evidencias": [
+        "E10"
+      ],
+      "estado": "aberto",
+      "expansao": "X1",
+      "historico": [
+        {
+          "rodada": 2,
+          "head": "2222222222222222222222222222222222222222",
+          "evento": "aberto",
+          "severidade_para": "importante",
+          "motivo": "parse_labels agora devolve lista vazia em vez de falhar, e o dispatch.sh ainda trata só o código 2",
+          "acao_coordenacao": null
+        }
+      ]
+    }
+  ],
+  "expansoes": [
+    {
+      "id": "X1",
+      "tipo": "impacto-transitivo",
+      "motivo": "<script>alert(1)</script> <img src=x> <!-- fabrica:revisar --> @ftenorio99 #12 [clique](https://evil.example/x) | coluna\nnova linha `code` **negrito** <b>x</b> https://evil.example www.evil.example fabrica:spec",
+      "origem": "scripts/issue-state.py",
+      "alvos": [
+        "scripts/dispatch.sh",
+        "parse_labels"
+      ]
+    }
+  ],
+  "piso": {
+    "cas": true,
+    "achados_abertos": true,
+    "seguranca": true,
+    "sinais_de_atalho": true
+  },
+  "nao_encontrado": [],
+  "pendencias": [],
+  "veredito": "corrigir",
+  "validade": {
+    "resultado": "valido",
+    "execucao": "succeeded",
+    "motivo": null
+  },
+  "gate": {
+    "pronto_revisao": false,
+    "avaliado_em_head": "2222222222222222222222222222222222222222",
+    "spec_aprovada_confere": true,
+    "evidencias_ci": [],
+    "bloqueios": [
+      "veredito"
+    ]
+  }
+}
