@@ -301,6 +301,22 @@ class PreflightTest(unittest.TestCase):
         self.set_comments(comment(11, body, LATER))
         self.assertEqual(self.run_preflight().identity["spec"]["approval_comment"], 11)
 
+    def test_r2_b1_indented_list_paragraph_keeps_lazy_line_inside_example(self):
+        directive = self.full_approval()["body"]
+        for marker, indentation in (("-", "  "), ("12.", "    ")):
+            with self.subTest(marker=marker):
+                example = f"{marker} Exemplo de linha, sem aprovação\n\n{indentation}A linha abaixo é um exemplo:\n"
+                self.set_comments(comment(11, example + directive + "\n", LATER))
+                self.assert_outcome("inconclusive", "aprovacao_sem_identidade")
+                self.set_comments(comment(11, example + "\n" + directive + "\n", LATER))
+                self.assertEqual(self.run_preflight().identity["spec"]["approval_comment"], 11)
+
+    def test_r2_b1_literal_placeholder_does_not_hide_following_approval(self):
+        directive = self.full_approval()["body"]
+        body = f"Nota de revisão sobre o formato <owner/repo>.\n\n{directive}\n"
+        self.set_comments(comment(11, body, LATER))
+        self.assertEqual(self.run_preflight().identity["spec"]["approval_comment"], 11)
+
     def test_r1_b2_tag_cannot_replace_any_sha_of_commit(self):
         tag = git(self.worktree, "rev-parse", TAG)
         original = self.snapshot()
@@ -330,6 +346,24 @@ class PreflightTest(unittest.TestCase):
                 self.assert_outcome("mismatch", "branch_spec_curta_divergente")
             else:
                 self.assertEqual(self.run_preflight().identity["spec"]["type"], "short")
+
+    def test_r2_i1_branch_inside_list_is_not_a_short_spec_field(self):
+        self.spec.unlink()
+        self.commit()
+        self.anchor()
+        self.args.candidate = self.args.head = self.head
+        branch_field = f"**Branch:** `{BRANCH}`"
+        example = ("<!-- fabrica:triagem -->\n**Atalho:** sim\n\n### Spec curta\n\n"
+                   "- Exemplos de valores de branch\n\n  Exemplo sem valor normativo:\n")
+        for separator in ("", "\n"):
+            with self.subTest(top_level=bool(separator)):
+                body = example + separator + branch_field + "\n"
+                digest = hashlib.sha256(body.encode()).hexdigest()
+                self.set_comments(comment(9, body), comment(11, f"{p.APPROVE} comentario=9 sha256={digest}", LATER))
+                if separator:
+                    self.assertEqual(self.run_preflight().identity["spec"]["type"], "short")
+                else:
+                    self.assert_outcome("inconclusive", "branch_spec_curta_indeterminada")
 
     def test_r1_i2_candidate_pair_and_json_types_are_verified_independently(self):
         claude, codex = [self.worktree / name for name in p.MANIFESTS]
@@ -641,8 +675,21 @@ class CiTest(unittest.TestCase):
     def test_ca7_pending_stops_at_global_deadline(self):
         self.clock = FakeClock(3598)
         self.answers = [workflows({**self.run, "status": "in_progress", "conclusion": None})]
+        endpoint = API + "/git/ref/heads/main"
+        base = self.responses[endpoint]
+        reads = 0
+
+        def finish_at_limit():
+            nonlocal reads
+            reads += 1
+            if reads == 2:
+                self.clock.now = 3600
+            return base
+
+        self.responses[endpoint] = finish_at_limit
         self.check_ci("pending", "run_ci_pendente")
-        self.assertEqual(self.tools.queries, [(3598, 2), (3598, 2)])
+        self.assertEqual(self.tools.queries, [(3598, 2)])
+        self.assertEqual(reads, 2)
         self.assertEqual(self.clock.now, 3600)
 
     def test_ca7_five_failures_across_slices_and_reset_after_full_read(self):
@@ -672,7 +719,7 @@ class CiTest(unittest.TestCase):
         self.answers = [workflows({**self.run, "status": "queued", "conclusion": None})]
         self.clock = FakeClock(3700)
         self.check_ci("pending", "run_ci_pendente")
-        self.assertEqual(self.tools.queries, [(3700, 15), (3700, 15)])
+        self.assertEqual(self.tools.queries, [(3700, 15)])
         self.assertEqual(self.clock.waits, [])
 
     def test_ca7_rechecks_after_proof_and_refuses_different_attempt(self):
@@ -710,6 +757,41 @@ class CiTest(unittest.TestCase):
                 self.check_ci("mismatch", "head_ou_ref_do_pr_divergente")
                 pr_reads = [path for path, _ in self.tools.calls if path == API + "/pulls/69"]
                 self.assertEqual(len(pr_reads), 2)
+
+    def test_r2_i4_retries_transient_failure_during_terminal_reread(self):
+        self.clock = FakeClock(600)
+        self.answers = [workflows(), None, workflows()]
+        self.check_ci("absent", "run_ci_ausente")
+        self.assertEqual([at for at, _ in self.tools.queries], [600, 600, 630])
+
+        self.clock = FakeClock(600)
+        self.answers = [workflows()] + [None] * 5 + [workflows()]
+        self.check_ci("error", "consulta_ci_falhou")
+        self.assertEqual(len(self.tools.queries), 6)
+
+        self.clock = FakeClock(3575)
+        pending = workflows({**self.run, "status": "queued", "conclusion": None})
+        self.answers = [pending, None, pending]
+        self.check_ci("pending", "run_ci_pendente")
+        times = [at for at, _ in self.tools.queries]
+        self.assertEqual(times[:2], [3575, 3585])
+        self.assertTrue(3585 < times[-1] < 3600)
+        self.assertEqual(self.clock.now, times[-1])
+
+    def test_r2_i5_pending_is_reread_after_the_last_wait(self):
+        self.clock = FakeClock(3575)
+        self.answers = [workflows({**self.run, "status": "queued", "conclusion": None})]
+        sleep = self.clock.sleep
+
+        def move_head_during_wait(seconds):
+            self.assertGreater(seconds, 1)
+            self.pr["head"]["sha"] = "e" * 40
+            sleep(seconds)
+
+        self.clock.sleep = move_head_during_wait
+        self.check_ci("mismatch", "head_ou_ref_do_pr_divergente")
+        self.assertGreater(self.tools.queries[-1][0], 3576)
+        self.assertLessEqual(self.clock.now, 3600)
 
     def test_ca9_prior_is_a_hint_even_with_matching_fields(self):
         prior = {"repository": {"name": p.REPO, "id": p.REPO_ID},
@@ -999,6 +1081,29 @@ class IntegrationTest(unittest.TestCase):
                 self.assertIn("falha ao gravar recibo", report)
                 self.assertFalse(path.exists())
                 self.assertEqual(list(self.output.iterdir()), [])
+
+    @unittest.expectedFailure  # I7 depende de uma decisão sobre quem pode mover o destino.
+    def test_r2_i7_no_visibility_between_directory_move_and_cleanup(self):
+        ci = self.ca5_input()
+        self.configure_ci(ci)
+        clone = self.temp / "clone"
+        clone.mkdir(mode=0o700)
+        (clone / ".git").mkdir()
+        moved = clone / "receipts"
+        path = self.output / "receipt.json"
+        link = os.link
+        visible = []
+
+        def move_before_link(source, name, **kwargs):
+            self.output.rename(moved)
+            link(source, name, **kwargs)
+            visible.append(json.loads((moved / name).read_bytes())["status"])
+
+        with patch.object(p.os, "link", move_before_link):
+            code, _, _ = self.invoke(self.ci_argv(ci, path))
+        self.assertEqual(code, 7)
+        self.assertEqual(list(moved.iterdir()), [])
+        self.assertEqual(visible, [], "o recibo ficou visível no clone antes da limpeza")
 
     def test_offline_suite_cannot_open_network_socket(self):
         import socket

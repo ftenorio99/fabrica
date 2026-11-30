@@ -44,7 +44,9 @@ python3 -I /copia/confiavel/scripts/publication-check.py ci \
 
 A observação prova a tentativa vigente e o checkout do workflow conhecido `.github/workflows/ci.yml`, no evento `pull_request`. A API de steps entrega somente o log do checkout do job identificado na tentativa. O fallback lê uma entrada isolada do ZIP da tentativa quando ela existe no formato conhecido. O SHA testado pode ser o merge sintético do PR. Seus pais precisam ser a base e o head, nessa ordem. [Logs de steps no GitHub Actions](https://docs.github.com/en/rest/actions/workflow-jobs#download-step-logs-for-a-workflow-run-job)
 
-O modo optativo de `ci-wait.sh` fornece os limites e a listagem do workflow. A CLI mantém 30 s entre consultas, fatias de até 100 s, até 15 s por consulta, 600 s para ausência e 3600 s para pendência. O saldo disponível desde a entrada da CLI inclui autenticação e releitura final. Uma chamada que cruza o prazo mantém o orçamento original. Uma retomada iniciada depois dele permite uma observação pontual limitada, sem nova espera. A quinta falha de leitura consecutiva encerra a espera, mesmo quando a sequência atravessa fatias. A invocação legada de três argumentos mantém suas saídas e regras.
+O modo optativo de `ci-wait.sh` fornece os limites e a listagem do workflow. A CLI consulta normalmente a cada 30 s, em fatias de até 100 s e com até 15 s por consulta. O saldo disponível desde a entrada inclui autenticação e releitura. Aos 600 s, a ausência de run passa por confirmação. Para um run pendente, a última observação começa nos 15 s finais do teto de 3600 s e a CLI responde assim que a releitura termina. Se a releitura ultrapassar esse teto, o resultado é `error`.
+
+A quinta falha consecutiva encerra a espera, inclusive em releituras e entre fatias. Uma falha transitória pode ter nova tentativa dentro do saldo restante. Uma chamada que cruza o prazo mantém o orçamento original. Uma retomada iniciada depois dele permite uma observação pontual limitada, sem nova espera. A invocação legada de três argumentos mantém suas saídas e regras.
 
 ## Estados, recibo e retomada
 

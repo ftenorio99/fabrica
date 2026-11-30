@@ -582,19 +582,56 @@ def order(row):
     return date, ident
 
 
-HTML_START = re.compile(r"<!--|<!\[CDATA\[|<\?|<![A-Z]|<(/?)([A-Za-z][A-Za-z0-9-]*)(?=[ \t/>]|$)")
+HTML_START = re.compile(r"<!--|<!\[CDATA\[|<\?|<![A-Z]|<(/?)([A-Za-z][A-Za-z0-9-]*)(?=[ \t]|/?>|$)")
 HTML_END = re.compile(r"""(?:[^"'<>]|"[^"]*"|'[^']*')*>""")
 HTML_BLOCK_END = {"<!--": "-->", "<![CDATA[": "]]>", "<?": "?>"}
 VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
              "meta", "param", "source", "track", "wbr"}
-MARKDOWN_CONTAINER = re.compile(r"(?: {0,3}(?:>|[-+*][ \t]|[0-9]+[.)][ \t])| {4}|\t)")
+LIST_ITEM = re.compile(r"^( {0,3})([-+*]|[0-9]{1,9}[.)])( +|$)")
+QUOTE = re.compile(r"^ {0,3}>")
+ATX_HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
 INLINE_CODE = re.compile(r"(?<![\\`])`+(?!`)")
 
 
+class MarkdownContainers:
+    """Segue a indentação do item e suas continuações de parágrafo."""
+
+    def __init__(self):
+        self.list_indent = None
+        self.lazy = False
+
+    def contains(self, line):
+        if not line.strip():
+            # Uma linha em branco encerra o parágrafo, mas não o item de lista.
+            self.lazy = False
+            return False
+        line = line.expandtabs(4)
+        indentation = len(line) - len(line.lstrip(" "))
+        if self.list_indent is not None and indentation >= self.list_indent:
+            self.lazy = True
+            return True
+        marker = LIST_ITEM.match(line)
+        if marker:
+            padding = len(marker[3])
+            self.list_indent = marker.end(2) + (padding if 1 <= padding <= 4 else 1)
+            self.lazy = True
+            return True
+        if QUOTE.match(line):
+            self.list_indent = None
+            self.lazy = True
+            return True
+        if indentation < 4 and self.lazy and not ATX_HEADING.match(line):
+            return True
+        self.list_indent = None
+        self.lazy = False
+        return indentation >= 4
+
+
 def declarative_lines(body):
     """Expõe só linhas em contexto textual de nível superior."""
-    fence, html_block, container, code_span = None, None, False, None
+    fence, html_block, code_span = None, None, None
+    containers = MarkdownContainers()
     tags = []
     for line in body.splitlines():
         delimiter = FENCE.match(line)
@@ -634,10 +671,8 @@ def declarative_lines(body):
             elif tag not in VOID_TAGS:
                 tags.append(tag)
         if not line.strip():
-            container = False
             code_span = None
-        elif MARKDOWN_CONTAINER.match(line):
-            container = True
+        container = containers.contains(line)
         if plain and not container:
             if code_span is None:
                 yield line
@@ -892,6 +927,7 @@ class CiBudget:
         if self.spot:
             self.deadline = start + limits["query_timeout"]
         self.slice_end = start + limits["slice"]
+        self.final_window = self.deadline - limits["query_timeout"]
 
     def timeout(self):
         left = self.deadline - self.clock.monotonic()
@@ -922,7 +958,16 @@ class CiBudget:
                 self.clock.sleep(delay)
 
     def pause(self, started, *, absent=False):
-        self.sleep_until(self.next_poll(started, absent=absent))
+        until = self.next_poll(started, absent=absent)
+        self.sleep_until(min(until, self.final_window))
+
+    def retry(self, started):
+        until = self.next_poll(started)
+        now = self.clock.monotonic()
+        # Preserve a chance de releitura quando o intervalo normal não cabe.
+        if until >= self.deadline:
+            until = now + (self.deadline - now) / 2
+        self.sleep_until(until)
 
 
 def own_repo(data):
@@ -1214,11 +1259,18 @@ def evidence_ci(obs, args, pr, selected, workflow, budget):
 
 def recheck_ci(obs, args, prior, pr, workflow_id, budget):
     try:
+        obs.stage("recheck")
+        run = latest_run(obs, args, pr, workflow_id, budget)
         require(read_pr(obs, args, budget, prior) == pr, "pr_mudou")
         obs.stage("recheck")
-        return latest_run(obs, args, pr, workflow_id, budget)
+        return run
     except WaitExpired:
         raise ObservationError("error", "releitura_ci_fora_do_prazo") from None
+
+
+def discard_checkout(obs):
+    obs.checks = [check for check in obs.checks if check["id"] != "checkout"]
+    obs.identity.update(job=None, tested_sha=None, checkout_source=None)
 
 
 def ci(obs, args, prior=None, clock=Clock, *, entered=None):
@@ -1241,70 +1293,67 @@ def ci(obs, args, prior=None, clock=Clock, *, entered=None):
     obs.identity["event"] = "pull_request"
     obs.record("workflow_conferido", obs.identity["workflow"])
 
+    confirming = False
+    proof = None
     while True:
         obs.stage("wait")
         started = clock.monotonic()
+        final_window = budget.spot or started >= budget.final_window
+        rechecking = confirming or final_window
         try:
-            run = latest_run(obs, args, pr, workflow_id, budget)
+            run = (recheck_ci(obs, args, prior, pr, workflow_id, budget) if rechecking
+                   else latest_run(obs, args, pr, workflow_id, budget))
         except WaitExpired:
             raise ObservationError("error", "prazo_consulta_ci_esgotado") from None
         except ObservationError as exc:
-            if exc.status != "error":
+            if exc.status != "error" or clock.monotonic() >= budget.deadline:
                 raise
             failures += 1
-            if failures >= limits["failures"] or budget.spot or clock.monotonic() >= budget.deadline:
+            if failures >= limits["failures"] or budget.spot:
                 raise ObservationError("error", "consulta_ci_falhou") from None
-            budget.pause(started)
+            budget.retry(started)
             continue
         failures = 0
         obs.identity["run"] = run_projection(run) if run else None
-        now = clock.monotonic()
-        concluding_absence = run is None and (now >= budget.absence or budget.spot)
-        concluding_pending = run is not None and run["status"] != "completed" and (
-            budget.spot or budget.next_poll(started) >= budget.deadline
-        )
-        if concluding_absence or concluding_pending:
-            run = recheck_ci(obs, args, prior, pr, workflow_id, budget)
-            obs.identity["run"] = run_projection(run) if run else None
-            if run is None:
-                raise ObservationError("absent", "run_ci_ausente")
-            if run["status"] != "completed" and (concluding_pending or budget.spot):
-                budget.sleep_until(budget.deadline)
-                raise ObservationError("pending", "run_ci_pendente")
+
+        if proof is not None:
+            tested_run, outcome, evidence_error = proof
+            proof = None
+            if run and run["status"] != "completed":
+                discard_checkout(obs)
+            elif not run or run_projection(run) != run_projection(tested_run) or (
+                pr_link(run, args.pr, pr) != pr_link(tested_run, args.pr, pr)
+            ):
+                discard_checkout(obs)
+                raise ObservationError("mismatch", "tentativa_ci_mudou")
+            else:
+                if evidence_error is not None:
+                    obs.stage("checkout")
+                    raise evidence_error
+                obs.record("fontes_revalidadas")
+                if outcome == "failed":
+                    obs.stage("result")
+                    raise ObservationError("failed", "ci_obrigatorio_falhou")
+                return
 
         if run and run["status"] == "completed":
             try:
-                outcome = evidence_ci(obs, args, pr, run, workflow_id, budget)
-                evidence_error = None
+                proof = (run, evidence_ci(obs, args, pr, run, workflow_id, budget), None)
             except ObservationError as exc:
-                outcome, evidence_error = None, exc
+                proof = (run, None, exc)
             except WaitExpired:
                 raise ObservationError("error", "prova_ci_fora_do_prazo") from None
-            latest = recheck_ci(obs, args, prior, pr, workflow_id, budget)
-            if latest and latest["status"] != "completed":
-                # A nova tentativa invalida as observações do checkout anterior.
-                obs.checks = [check for check in obs.checks if check["id"] != "checkout"]
-                obs.identity.update(run=run_projection(latest), job=None, tested_sha=None, checkout_source=None)
-                if budget.spot or budget.next_poll(started) >= budget.deadline:
-                    budget.sleep_until(budget.deadline)
-                    raise ObservationError("pending", "run_ci_pendente")
-                budget.pause(started)
-                continue
-            if not latest or run_projection(latest) != run_projection(run) or (
-                pr_link(latest, args.pr, pr) != pr_link(run, args.pr, pr)
-            ):
-                obs.checks = [check for check in obs.checks if check["id"] != "checkout"]
-                obs.identity.update(run=run_projection(latest) if latest else None, job=None,
-                                    tested_sha=None, checkout_source=None)
-                raise ObservationError("mismatch", "tentativa_ci_mudou")
-            if evidence_error is not None:
-                obs.stage("checkout")
-                raise evidence_error
-            obs.record("fontes_revalidadas")
-            if outcome == "failed":
-                obs.stage("result")
-                raise ObservationError("failed", "ci_obrigatorio_falhou")
-            return
+            confirming = True
+            continue
+        if run is None and (clock.monotonic() >= budget.absence or budget.spot):
+            if rechecking:
+                raise ObservationError("absent", "run_ci_ausente")
+            confirming = True
+            continue
+        if run and final_window:
+            raise ObservationError("pending", "run_ci_pendente")
+
+        confirming = False
         budget.pause(started, absent=run is None)
 
 
