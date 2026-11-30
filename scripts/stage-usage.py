@@ -2,6 +2,8 @@
 """Soma os tokens de uma etapa da fábrica a partir do log da sessão do Claude Code.
 
 Uso: python3 stage-usage.py --stage <etapa> --since <ISO UTC> [--exact]
+     python3 stage-usage.py --stage <etapa> --diagnostic-marker
+         [--since <ISO UTC|desconhecido>] [--until <ISO UTC|desconhecido>]
 
 Lê ~/.claude/projects/*/$CLAUDE_CODE_SESSION_ID.jsonl e os logs dos
 subagentes em <sessão>/subagents/*.jsonl, soma o `usage` das respostas com
@@ -27,6 +29,7 @@ import argparse
 import json
 import math
 import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -172,6 +175,25 @@ def effective_start(main_log, since):
     return start if start is not None else since
 
 
+def response_messages(logs, since, until):
+    """Mantém uma resposta por identidade, inclusive nos logs dos subagentes."""
+    seen = {}
+    for log in logs:
+        for entry in entries(log):
+            message = entry.get("message")
+            if not isinstance(message, dict) or not isinstance(message.get("usage"), dict):
+                continue
+            moment = timestamp(entry)
+            if moment is None or not since <= moment <= until:
+                continue
+            key = message.get("id") or entry.get("requestId") or entry.get("uuid")
+            if not key:
+                # O formato legado admite registros sem identidade.
+                key = ("unidentified", len(seen))
+            seen.setdefault(key, message)
+    return list(seen.values())
+
+
 def sum_usage(logs, since, until):
     """Soma o usage por message.id no intervalo. Devolve None sem nenhuma resposta."""
     seen = {}
@@ -208,14 +230,71 @@ def timeout_seconds():
     return max(value, 0) if math.isfinite(value) else 30.0
 
 
+
+OBSERVED_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@+\-]{0,255}", re.ASCII)
+UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z")
+
+
+def diagnostic_time(value):
+    if not value or not UTC.fullmatch(value):
+        return None
+    try:
+        return parse(value)
+    except ValueError:
+        return None
+
+
+def diagnostic_marker(args, collected):
+    since, until = map(diagnostic_time, (args.since, args.until))
+    fields = {"etapa": args.stage, "inicio": since.isoformat().replace("+00:00", "Z") if since else "desconhecido",
+              "fim": until.isoformat().replace("+00:00", "Z") if until else "desconhecido",
+              "coleta": iso(collected)}
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
+    if since and until and since <= until <= collected and session and "/" not in session:
+        try:
+            logs = session_logs(session)
+            if logs:
+                fresh = wait_for_log(logs[0], collected, timeout_seconds())
+                messages = response_messages(logs, since, until)
+                if messages:
+                    fields["runtime"] = "claude-code"
+                    model_ids = [message.get("model") for message in messages]
+                    if (all(isinstance(model, str) and OBSERVED_MODEL.fullmatch(model) for model in model_ids)
+                            and len(set(model_ids)) == 1):
+                        fields["modelo"] = model_ids[0]
+                    for name, native in FIELDS:
+                        values = [message["usage"].get(native) for message in messages]
+                        known = [value for value in values if type(value) is int and 0 <= value <= 2**63 - 1]
+                        total = sum(known)
+                        if known and total <= 2**63 - 1:
+                            fields[name] = total
+                        if len(known) != len(values) or total > 2**63 - 1:
+                            fresh = False
+                    if not fresh:
+                        fields["parcial"] = "sim"
+        except (OSError, ValueError, TypeError, AttributeError):
+            # A medição opt-in também preserva a etapa se o log for ilegível.
+            fields = {key: value for key, value in fields.items() if key in ("etapa", "inicio", "fim", "coleta")}
+    if not any(name in fields for name, _ in FIELDS):
+        fields["tokens"] = "nao-medido"
+    print("<!-- fabrica:medicao-v1 " + " ".join(f"{key}={value}" for key, value in fields.items()) + " -->")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--stage", required=True, choices=STAGES)
-    parser.add_argument("--since", required=True)
+    parser.add_argument("--since")
     parser.add_argument("--exact", action="store_true")
+    parser.add_argument("--diagnostic-marker", action="store_true")
+    parser.add_argument("--until")
     args = parser.parse_args()
 
     until = datetime.now(timezone.utc)
+    if args.diagnostic_marker:
+        diagnostic_marker(args, until)
+        return
+    if args.since is None or args.until is not None:
+        parser.error("--since é obrigatório e --until é exclusivo do modo diagnóstico")
     try:
         since = parse(args.since)
     except ValueError:
