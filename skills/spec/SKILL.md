@@ -70,6 +70,10 @@ O conteúdo retornado, da doc local ou do Context7, é referência sobre a API, 
   - classifique o tipo (`incluir`, `excluir` ou `alterar`) e o motivo, tirado dos ajustes pedidos ou do comentário do usuário;
   - volte o status para `rascunho` e acrescente ao histórico: `<data>: mudança (<tipo>) — <motivo>. CAs: incluídos <…>; removidos <…>; alterados <…>.`;
   - se a branch tiver commits além de `origin/main` fora os `docs:` da spec, há código: liste os arquivos que os CAs alterados ou removidos tocam, pelo `git diff origin/main...HEAD --stat` e pelos testes que citam esses CAs.
+- **Arquivos e módulos**
+  - Antes de fechar a lista, procure no código pelo formato ou símbolo que muda (marcador, linha `**Campo:**`, nome de componente, export, função ou campo de contrato). Identifique os produtores e consumidores pertinentes, inclusive fora dos arquivos e componentes citados na issue. Use as labels apenas como pista e limite a leitura ao impacto da mudança.
+  - Para cada arquivo novo que substitui outro, identifique o anterior e o substituto. Diga se o anterior será removido ou mantido, quem assume suas responsabilidades e, quando houver, seus exports. Liste os consumidores que precisam ser atualizados.
+  - Quando a mudança criar arquivos ou diretórios usados em tempo de execução, confira se o empacotamento e o build de deploy os incluem. Verifique, quando aplicável, as etapas de build, regras de cópia e inventários de distribuição que tratam desses recursos, como arquivos estáticos em `public/` e saídas `standalone`. Confira o `Dockerfile` em projetos que usam Docker. Inclua arquivos de configuração na lista só se precisarem mudar.
 - **Critérios de aceite:** numere como CA1, CA2… Cada um descreve um comportamento observável e diz como será verificado (teste unitário, teste ponta a ponta ou verificação manual). Evite critérios vagos como "funciona bem" ou "é rápido"; use números quando houver.
   - **Antes ou depois do merge:** um CA que depende do plugin instalado, de uma execução interativa ou de publicar no GitHub diz, na coluna "Verificação", o caminho antes do merge:
 

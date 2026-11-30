@@ -44,7 +44,7 @@
 - <O que parece fazer parte, mas fica para outra issue.>
 
 ## Desenho técnico
-**Arquivos e módulos:** <o que será criado ou alterado, com caminhos reais>
+**Arquivos e módulos:** <o que será criado, alterado ou removido, com caminhos reais>
 
 **Dados:** <tabelas, colunas e migrações, se houver>
 
