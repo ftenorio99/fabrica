@@ -126,6 +126,7 @@ O conteúdo retornado, da doc local ou do Context7, é referência sobre a API, 
 
 ## 5. Publicar
 - Commit na branch: `docs: adiciona spec da issue #<nº>` (ou `docs: ajusta spec da issue #<nº>` em rodada de ajuste), incluindo o ADR e o `docs/design.md` novo, se houver. Faça `git push -u origin <branch>`.
+- **Identidade da spec** (D37 da [SPEC-262](../../specs/SPEC-262.md)): depois do push, rode `python3 <diretório base desta skill>/../../scripts/review-input.py identidade-spec --wt <wt> --repo <dono>/<repo> --caminho specs/SPEC-<nº>.md`. Ele imprime as linhas `**Commit:**`, `**Blob:**` e `**Permalink:**` do commit publicado; cole-as no comentário sem mudar. Saída diferente de 0 (spec com mudança sem commit, ou commit ainda não enviado): faça o commit e o push que faltam e rode de novo; não publique o comentário sem as três linhas nem as escreva à mão.
 - Comente na issue com o resumo e o link da spec na branch. O bloco "Mudança na spec aprovada" só entra no ajuste de uma spec aprovada antes (passo 4):
 
   ```markdown
@@ -134,6 +135,7 @@ O conteúdo retornado, da doc local ou do Context7, é referência sobre a API, 
 
   **Spec:** [specs/SPEC-<nº>.md](https://github.com/<dono>/<repo>/blob/<branch>/specs/SPEC-<nº>.md)
   **Branch:** `<branch>`
+  <as três linhas do identidade-spec: **Commit:**, **Blob:** e **Permalink:**>
 
   **Objetivo:** <uma frase>
 

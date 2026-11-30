@@ -36,6 +36,15 @@ exige a referência da evidência de execução completa e coerente com o review
 (`execucao.evidencia`, D40), que o `build` preenche com `--reserva` e `--execucao`. Nenhum caminho
 de `decide` pede uma rodada nova, e política ou sanitização indeterminadas nunca publicam.
 `decide` sai com 0 ao decidir e com 2 por uso incorreto.
+
+  processado --repo <dono/nome> --tipo comentario|review|linha --id <n> [--pr <n>]
+             --acao ajuste|nao-procede|mudanca-de-escopo --commit <sha|->
+  identidade-spec --wt <worktree> --repo <dono/nome> --caminho specs/SPEC-<n>.md
+
+Produtores das linhas estruturadas (262.3). `processado` imprime a linha `**Pedido processado:**`
+(D36) com o SHA-256 do corpo lido agora do GitHub; o registro não autoriza nada sozinho.
+`identidade-spec` imprime as linhas `**Commit:**`, `**Blob:**` e `**Permalink:**` do comentário
+`fabrica:spec` (D37), do commit já enviado à branch remota.
 """
 
 import argparse
@@ -241,6 +250,10 @@ def _pedido_do_comentario(wt, c, caminho_spec):
     perm = RE_PERMALINK.search(corpo)
     if commit is None and perm:
         commit = perm.group(1)
+    elif commit is not None and perm and perm.group(1) != commit:
+        # D37: identidades explícitas incompatíveis entre si bloqueiam; nada é escolhido
+        return {"comentario_id": c["id"], "criado_em": c["created_at"], "atualizado_em": c["updated_at"],
+                "commit": None, "blob": None}
     if commit is not None:
         # o blob também sai do commit citado, quando o pedido só cita o commit e o caminho da spec
         derivado = git_opcional(wt, ["rev-parse", "--verify", "-q", f"{commit}:{perm.group(2) if perm else caminho_spec}"])
@@ -424,6 +437,8 @@ def calcular_ciclo(envs, itens, ancoras, permissoes, mod):
             it = por_chave.get((tipo, rid))
             if it is None or not _usuario(it) or rid in ids_usados:
                 continue   # apagado antes da abertura, ou com marcador, ou já usado
+            if sha256_texto(it["corpo"]) != sha:
+                continue   # D36: editado depois do registro, ou registro de outro corpo
             if it["t"] >= a["t"] or (anterior is not None and it["t"] <= anterior["ref"]):
                 continue   # anterior à referência da âncora anterior (inclui o editado depois)
             candidatos.append((it["t"], tipo, rid, sha, it))
@@ -927,6 +942,68 @@ def cmd_decide(a):
     return EXIT_OK
 
 
+# ---------------------------------------------------------------------------
+# Produtores das linhas estruturadas (262.3): D36 e D37
+# ---------------------------------------------------------------------------
+
+ROTAS_PEDIDO = {"comentario": "repos/{repo}/issues/comments/{id}",
+                "linha": "repos/{repo}/pulls/comments/{id}",
+                "review": "repos/{repo}/pulls/{pr}/reviews/{id}"}
+
+
+def linha_processado(repo, pr, tipo, rid, acao, commit):
+    """A linha `**Pedido processado:**` (D36), com o SHA-256 do corpo lido agora do GitHub.
+    O registro não autoriza nada sozinho: quem abre ciclo é o `build`, pela D14."""
+    if not RE_REPO.match(repo or "") or tipo not in ROTAS_PEDIDO or not isinstance(rid, int) or rid < 1:
+        raise Falha(EXIT_USO, "processado: repo, tipo ou id inválido")
+    if tipo == "review" and not (isinstance(pr, int) and pr > 0):
+        raise Falha(EXIT_USO, "processado: review exige --pr")
+    if acao == "ajuste" and not (isinstance(commit, str) and RE_SHA.match(commit)):
+        raise Falha(EXIT_USO, "processado: ajuste exige o commit da correção")
+    if acao != "ajuste" and commit != "-":
+        raise Falha(EXIT_USO, f"processado: {acao} vai com commit -")
+    obj = gh_objeto(ROTAS_PEDIDO[tipo].format(repo=repo, pr=pr, id=rid))
+    if obj is None or obj.get("id") != rid or not isinstance(obj.get("body"), str):
+        raise Falha(EXIT_FONTE, f"processado: {tipo}#{rid} indisponível")
+    linha = f"**Pedido processado:** {tipo}#{rid} sha256 {sha256_texto(obj['body'])} acao {acao} commit {commit}"
+    assert RE_PROCESSADO.match(linha)
+    return linha
+
+
+def cmd_processado(a):
+    print(linha_processado(a.repo, a.pr, a.tipo, a.id, a.acao, a.commit))
+    return EXIT_OK
+
+
+def linhas_identidade_spec(wt, repo, caminho):
+    """As linhas `**Commit:**`, `**Blob:**` e `**Permalink:**` do comentário `fabrica:spec`
+    (D37), do commit publicado da branch. Recusa a árvore suja na spec e o commit não publicado:
+    a identidade citada é sempre a que está no remoto."""
+    if not RE_REPO.match(repo or "") or not re.match(r"^specs/[A-Za-z0-9._/-]+\.md$", caminho or ""):
+        raise Falha(EXIT_USO, "identidade-spec: repo ou caminho da spec inválido")
+    commit = git_texto(wt, ["rev-parse", "--verify", "HEAD^{commit}"])
+    if git_texto(wt, ["status", "--porcelain=v1", "--", caminho]):
+        raise Falha(EXIT_GIT, "identidade-spec: a spec tem mudança sem commit")
+    remoto = git_opcional(wt, ["rev-parse", "--verify", "-q", "@{upstream}^{commit}"])
+    if remoto is None or remoto.decode().strip() != commit:
+        raise Falha(EXIT_GIT, "identidade-spec: o commit da spec ainda não foi enviado (push) para a branch remota")
+    blob = git_opcional(wt, ["rev-parse", "--verify", "-q", f"{commit}:{caminho}"])
+    if blob is None:
+        raise Falha(EXIT_GIT, "identidade-spec: a spec não existe no commit")
+    blob = blob.decode().strip()
+    linhas = [f"**Commit:** `{commit}`", f"**Blob:** `{blob}`",
+              f"**Permalink:** https://github.com/{repo}/blob/{commit}/{caminho}"]
+    corpo = "\n".join(linhas)
+    assert (RE_COMMIT_CITADO.search(corpo).group(1), RE_BLOB_CITADO.search(corpo).group(1),
+            RE_PERMALINK.search(corpo).group(1)) == (commit, blob, commit)
+    return linhas
+
+
+def cmd_identidade_spec(a):
+    print("\n".join(linhas_identidade_spec(a.wt, a.repo, a.caminho)))
+    return EXIT_OK
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="review-input.py", description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -964,12 +1041,24 @@ def main(argv=None):
     d.add_argument("--politica", choices=("ok", "indeterminada"), default="ok")
     d.add_argument("--sanitizacao", choices=("ok", "falha"), default="ok")
     d.add_argument("--apos-label", choices=("convergente", "divergente"), default="convergente")
+    pp = sub.add_parser("processado")
+    pp.add_argument("--repo", required=True)
+    pp.add_argument("--pr", type=int)
+    pp.add_argument("--tipo", choices=tuple(ROTAS_PEDIDO), required=True)
+    pp.add_argument("--id", type=int, required=True)
+    pp.add_argument("--acao", choices=("ajuste", "nao-procede", "mudanca-de-escopo"), required=True)
+    pp.add_argument("--commit", required=True)
+    isp = sub.add_parser("identidade-spec")
+    isp.add_argument("--wt", required=True)
+    isp.add_argument("--repo", required=True)
+    isp.add_argument("--caminho", required=True)
     try:
         a = p.parse_args(argv)
     except SystemExit as e:
         return EXIT_USO if e.code else EXIT_OK
     try:
-        return {"build": cmd_build, "decide": cmd_decide}[a.cmd](a)
+        return {"build": cmd_build, "decide": cmd_decide, "processado": cmd_processado,
+                "identidade-spec": cmd_identidade_spec}[a.cmd](a)
     except Falha as f:
         say(f.motivo)
         return f.codigo

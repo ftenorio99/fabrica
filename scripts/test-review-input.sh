@@ -478,6 +478,71 @@ check CA17 "ciclo que pula números dá entrada-incoerente" "entrada-incoerente"
 check CA17 "ciclo cujo corpo repete o de um ciclo anterior dá entrada-incoerente" "entrada-incoerente" \
   "$(gate_ciclo "$c5" '.ciclo={"id":3,"abertura":{"comentario_id":9,"autor":"u","criado_em":"2026-11-22T10:00:00Z","sha256_corpo":"'"$sha_req"'"},"fonte":"solicitacao-humana"}')"
 
+echo "== D36 e D37: produtores das linhas estruturadas e leitores conservadores (262.3)"
+base_gh
+# --- D36: o registro só vale para o corpo que ele cita ---------------------------------------------------------
+pr_comentarios "$(comentario 7001 2026-11-21T10:00:00Z 2026-11-21T10:50:00Z "$body_req (editado)")" \
+  "$(ancora 7002 2026-11-21T11:00:00Z 2026-11-21T10:30:00Z "$(registro 7001 "$sha_req")")"
+chk_nao "D36: pedido editado depois do registro (o sha256 registrado não é mais o do corpo) não abre ciclo"
+pr_comentarios "$(req_base)" "$(ancora 7002 2026-11-21T11:00:00Z 2026-11-21T10:30:00Z "$(registro 7001 "$(printf 'a%.0s' {1..64})")")"
+chk_nao "D36: registro com o sha256 de outro corpo não abre ciclo"
+gh_set "$R/issues/comments/7001" "$(req_base)"
+linha36="$(ri processado --repo exemplo/projeto --tipo comentario --id 7001 --acao ajuste --commit "$H2" 2>"$tmp/err")"
+check D36 "processado: a linha sai no formato do RE_PROCESSADO, com o sha256 do corpo lido agora do GitHub" "$(registro 7001 "$sha_req")" "$linha36"
+pr_comentarios "$(req_base)" "$(ancora 7002 2026-11-21T11:00:00Z 2026-11-21T10:30:00Z "$linha36")"
+check D36 "a linha produzida abre o ciclo pela D14, como o registro de referência" "$esperado_aberto" "$(ciclo_de "$c1")"
+linha36n="$(ri processado --repo exemplo/projeto --tipo comentario --id 7001 --acao nao-procede --commit - 2>/dev/null)"
+pr_comentarios "$(req_base)" "$(ancora 7002 2026-11-21T11:00:00Z 2026-11-21T10:30:00Z "$linha36n")"
+chk_nao "D36: a linha produzida com nao-procede não abre ciclo (o registro não autoriza sozinho)"
+check D36 "processado: ajuste sem o commit da correção é uso incorreto (2)" 2 "$(rc ri processado --repo exemplo/projeto --tipo comentario --id 7001 --acao ajuste --commit -)"
+check D36 "processado: nao-procede com commit é uso incorreto (2)" 2 "$(rc ri processado --repo exemplo/projeto --tipo comentario --id 7001 --acao nao-procede --commit "$H2")"
+check D36 "processado: pedido que não existe no GitHub é fonte indisponível (7), sem linha" "7 0" \
+  "$(rc ri processado --repo exemplo/projeto --tipo comentario --id 7999 --acao mudanca-de-escopo --commit -) $(wc -c <"$tmp/out" | tr -d ' ')"
+check D36 "processado: review sem --pr é uso incorreto (2)" 2 "$(rc ri processado --repo exemplo/projeto --tipo review --id 8001 --acao ajuste --commit "$H2")"
+gh_set "$R/pulls/77/reviews/8001" '{"id":8001,"body":"corpo da review"}'
+gh_set "$R/pulls/comments/8101" '{"id":8101,"body":"corpo da linha"}'
+check D36 "processado: review e comentário em linha pelas rotas próprias" \
+  "review#8001 $(printf '%s' 'corpo da review' | sha256sum | cut -d' ' -f1) linha#8101 $(printf '%s' 'corpo da linha' | sha256sum | cut -d' ' -f1)" \
+  "$(ri processado --repo exemplo/projeto --pr 77 --tipo review --id 8001 --acao ajuste --commit "$H2" | awk '{print $3, $5}') $(ri processado --repo exemplo/projeto --tipo linha --id 8101 --acao ajuste --commit "$H2" | awk '{print $3, $5}')"
+gh_set "$R/issues/comments/7002" '{"id":7003,"body":"x"}'
+check D36 "processado: resposta do GitHub com outro id é recusada (7)" 7 "$(rc ri processado --repo exemplo/projeto --tipo comentario --id 7002 --acao nao-procede --commit -)"
+
+# --- D37: identidade normativa explícita no fabrica:spec ------------------------------------------------------
+o37="$tmp/o37.git"; git init -q --bare -b main "$o37"; w37="$tmp/w37"
+git clone -q "$p" "$w37" 2>/dev/null; git -C "$w37" checkout -q "$serie"; git -C "$w37" remote set-url origin "$o37"
+git -C "$w37" push -q -u origin "$serie" 2>/dev/null
+ids() { ri identidade-spec --wt "$w37" --repo exemplo/projeto --caminho specs/SPEC-900.md; }
+check D37 "identidade-spec: commit, blob e permalink completos do commit publicado" \
+  "**Commit:** \`$H2\`|**Blob:** \`$SPEC_BLOB\`|**Permalink:** https://github.com/exemplo/projeto/blob/$H2/specs/SPEC-900.md" "$(ids 2>"$tmp/err" | paste -sd'|')"
+echo extra >>"$w37/specs/SPEC-900.md"
+check D37 "identidade-spec: spec com mudança sem commit é recusada (6), sem linhas" "6 0" "$(rc ids) $(wc -c <"$tmp/out" | tr -d ' ')"
+git -C "$w37" commit -qam 'docs: ajusta'
+check D37 "identidade-spec: commit não enviado (push) é recusado (6)" 6 "$(rc ids)"
+check D37 "identidade-spec: caminho fora de specs/ é uso incorreto (2)" 2 "$(rc ri identidade-spec --wt "$w37" --repo exemplo/projeto --caminho README.md)"
+git -C "$w37" reset -q --hard "origin/$serie"
+corpo37="<!-- fabrica:spec -->
+## Spec pronta para aprovação
+
+$(ids)"
+gh_set "$R/issues/900/comments" "$(jq -n --arg b "$corpo37" '[{"id":5001,"created_at":"2026-11-20T11:00:00Z","updated_at":"2026-11-20T11:00:00Z","user":{"login":"autor"},"body":$b}]')"
+build --pr 77 >/dev/null
+check D37 "o build lê as linhas produzidas: pedido com o commit e o blob citados, e spec_aprovada pelo blob" \
+  "[\"$H2\",\"$SPEC_BLOB\",true,\"$SPEC_BLOB\"]" "$(campo '[.aprovacao.pedido.commit,.aprovacao.pedido.blob,.aprovacao.blob_existe,.spec_aprovada.blob]')"
+corpo37x="<!-- fabrica:spec -->
+**Commit:** \`$SPEC_COMMIT\`
+**Permalink:** https://github.com/exemplo/projeto/blob/$EDIT_COMMIT/specs/SPEC-900.md"
+gh_set "$R/issues/900/comments" "$(jq -n --arg b "$corpo37x" '[{"id":5001,"created_at":"2026-11-20T11:00:00Z","updated_at":"2026-11-20T11:00:00Z","user":{"login":"autor"},"body":$b}]')"
+build --pr 77 >/dev/null
+check D37 "commit explícito e permalink de outro commit: incompatíveis, nada é escolhido (pedido sem commit nem blob, spec_aprovada null)" \
+  "[null,null,null]" "$(campo '[.aprovacao.pedido.commit,.aprovacao.pedido.blob,.spec_aprovada]')"
+check D37 "o gate trata a identidade incompatível como spec-indeterminada" "sim" "$(codigos_spec "$tmp/in.json" | grep -q spec-indeterminada && echo sim)"
+corpo37b="<!-- fabrica:spec -->
+**Spec:** [specs/SPEC-900.md](https://github.com/exemplo/projeto/blob/$serie/specs/SPEC-900.md)"
+gh_set "$R/issues/900/comments" "$(jq -n --arg b "$corpo37b" '[{"id":5001,"created_at":"2026-11-20T11:00:00Z","updated_at":"2026-11-20T11:00:00Z","user":{"login":"autor"},"body":$b}]')"
+build --pr 77 >/dev/null
+check D37 "comentário histórico só com o link da branch: nenhuma identidade deduzida (spec_aprovada null)" "[null,null]" "$(campo '[.aprovacao.pedido.blob,.spec_aprovada]')"
+base_gh
+
 echo "== CA17: pedidos pendentes (coleta do passo 2 do revisar)"
 pr_comentarios "$(req_base)" "$(ancora 7002 2026-11-21T11:00:00Z 2026-11-21T10:30:00Z)" \
   "$(comentario 7010 2026-11-21T11:30:00Z 2026-11-21T11:30:00Z "outro pedido")" \
@@ -525,8 +590,9 @@ N_D="$(printf 'd%.0s' {1..32})"; EV_SESSAO="5e55a110-0000-4000-8000-000000000001
 jq -n --arg h "$H2" --arg n "$N_D" --arg s "$EV_SESSAO" --arg a "$(printf '7%.0s' {1..64})" --arg b "$(printf '8%.0s' {1..64})" --arg e "$(printf '9%.0s' {1..64})" \
   '{head:$h,rodada:2,tentativa:1,nonce:$n,execucao:{fonte:"claude-code:artefato-nativo",id:"a1",status:"succeeded",
     evidencia:{sha256:$e,artefato_sha256:$a,bruto_sha256:$b,nonce:$n,sessao:$s,rodada:2,tentativa:1}}}' >"$ent_d"
-mkgate() { # mkgate <arquivo> <filtro jq sobre o gate pronto>
-  jq -n --arg h "$H2" '{pronto_revisao:true,avaliado_em_head:$h,rodada:2,tentativa:1,bloqueios:[],escalonar:false,correcoes_total_issue:1,correcoes_ciclo:1,ciclo:{id:1,fonte:"inicial"},catalogo_versao:1}' | jq "$2" >"$1"; }
+esha() { python3 -I -c 'import json,sys,hashlib;o=json.load(open(sys.argv[1]));print(hashlib.sha256((json.dumps(o,ensure_ascii=False,sort_keys=True,separators=(",",":"))+"\n").encode()).hexdigest())' "$1"; }
+mkgate() { # mkgate <arquivo> <filtro jq sobre o gate pronto> [entrada vinculada, padrão a do caminho feliz]
+  jq -n --arg h "$H2" --arg e "$(esha "${3:-$ent_d}")" '{pronto_revisao:true,avaliado_em_head:$h,rodada:2,tentativa:1,bloqueios:[],escalonar:false,correcoes_total_issue:1,correcoes_ciclo:1,ciclo:{id:1,fonte:"inicial"},catalogo_versao:1,entrada_sha256:$e}' | jq "$2" >"$1"; }
 g_ok="$tmp/dec-gate-ok.json"; mkgate "$g_ok" '.'
 dj() { jq -cS "$@" "$tmp/dec.json"; }
 dd() { # dd chave=valor...: o caminho feliz de concordancia com as mudanças pedidas; imprime o código de saída
@@ -616,8 +682,9 @@ check D39 "sombra: ok-sem-ancora-previa só registra (efeitos [], autoriza false
 check D39 "a projeção não é liberada pela concordância com ok-sem-ancora-previa" "false" "$(dd snap=ok-sem-ancora-previa >/dev/null; dj .publicar)"
 
 # --- D40: fonte, id e status não bastam; a referência da evidência precisa estar completa e coerente -------------
-d40() { # d40 <filtro jq sobre a entrada do caminho feliz> -> ação, motivo e autoriza em concordancia
-  jq "$1" "$ent_d" >"$tmp/dec-ent40.json"; dd ent="$tmp/dec-ent40.json" >/dev/null; echo "$(dj -r .acao) $(dj -r .motivo) $(dj .autoriza)"; }
+d40() { # d40 <filtro jq sobre a entrada do caminho feliz> -> ação, motivo e autoriza em concordancia (gate da mesma entrada)
+  jq "$1" "$ent_d" >"$tmp/dec-ent40.json"; mkgate "$tmp/dec-g40.json" '.' "$tmp/dec-ent40.json"
+  dd ent="$tmp/dec-ent40.json" gate="$tmp/dec-g40.json" >/dev/null; echo "$(dj -r .acao) $(dj -r .motivo) $(dj .autoriza)"; }
 NEG40="escalonar execucao-sem-evidencia-vinculada false"
 check D40 "sem a referência (só fonte, id e status, como nos envelopes antigos): não autoriza" "$NEG40" "$(d40 'del(.execucao.evidencia)')"
 check D40 "referência nula: não autoriza" "$NEG40" "$(d40 '.execucao.evidencia=null')"
@@ -630,8 +697,10 @@ check D40 "tentativa da referência diferente da entrada: não autoriza" "$NEG40
 check D40 "rodada da referência diferente da entrada: não autoriza" "$NEG40" "$(d40 '.execucao.evidencia.rodada=1')"
 check D40 "hash fora do formato: não autoriza" "$NEG40" "$(d40 '.execucao.evidencia.sha256="x"')"
 check D40 "controle: a referência completa e coerente autoriza" "permitir-pronto-revisao gate-e-regra-atual-concordam true" "$(d40 '.')"
-jq 'del(.execucao.evidencia)' "$ent_d" >"$tmp/dec-ent40.json"; dd ent="$tmp/dec-ent40.json" modo=sombra >/dev/null
+jq 'del(.execucao.evidencia)' "$ent_d" >"$tmp/dec-ent40.json"; mkgate "$tmp/dec-g40.json" '.' "$tmp/dec-ent40.json"
+dd ent="$tmp/dec-ent40.json" gate="$tmp/dec-g40.json" modo=sombra >/dev/null
 check D40 "sombra sem a referência: só registro, efeitos [] e autoriza false" 'registrar-gate [] false' "$(dj -r .acao) $(dj -c .efeitos_legado) $(dj .autoriza)"
+
 
 # --- D25: o que nunca autoriza ------------------------------------------------------------------------------
 nao_autoriza() { # nao_autoriza <descrição> <chave=valor do dd...>
@@ -705,10 +774,7 @@ def gate(**mut):
 gates = {"ok": gate(), "bloqueado": gate(pronto_revisao=False, bloqueios=["ci-vermelho"]), "espera": gate(pronto_revisao=False, bloqueios=["ci-pendente"]),
          "limite": gate(pronto_revisao=False, bloqueios=["limite-correcoes"], escalonar=True), "incoerente": gate(bloqueios=["x"]), "ausente": None}
 arq = {}
-for nome, g in gates.items():
-    arq[nome] = os.path.join(tmp, f"comb-{nome}.json")
-    if g is not None:
-        json.dump(g, open(arq[nome], "w"))
+canon = lambda o: (json.dumps(o, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode()
 nonce = "d" * 32
 ev = {"sha256": "9" * 64, "artefato_sha256": "7" * 64, "bruto_sha256": "8" * 64, "nonce": nonce,
       "sessao": "5e55a110-0000-4000-8000-000000000001", "rodada": 2, "tentativa": 1}
@@ -716,6 +782,12 @@ base = {"head": h2, "rodada": 2, "tentativa": 1, "nonce": nonce,
         "execucao": {"fonte": "claude-code:artefato-nativo", "id": "a1", "status": "succeeded"}}
 entradas = {"completa": dict(base, execucao=dict(base["execucao"], evidencia=ev)), "sem-evidencia": base,
             "incoerente": dict(base, execucao=dict(base["execucao"], evidencia=dict(ev, tentativa=2)))}
+import hashlib
+for nome, g in gates.items():
+    for evid, e in entradas.items():
+        arq[(nome, evid)] = os.path.join(tmp, f"comb-{nome}-{evid}.json")
+        if g is not None:
+            json.dump(dict(g, entrada_sha256=hashlib.sha256(canon(e)).hexdigest()), open(arq[(nome, evid)], "w"))
 n = viola_efeito = viola_rodada = viola_pronto = viola_sem_pub = autorizou = 0
 for modo, g, put, reg, snap, estp, regra, cont, gs, (pol, san), apos, evid in itertools.product(
         ri.MODOS, gates, (0, 3, 5, 6, 12, 14), (True, False),
@@ -723,7 +795,7 @@ for modo, g, put, reg, snap, estp, regra, cont, gs, (pol, san), apos, evid in it
         ("valido", "julgamento-invalido", "parcial"), ("pronto", "nao"), ("comprovada", "incerta"), (0, 6, None),
         ((True, True), (False, True), (True, False)), ("convergente", "divergente"), entradas):
     n += 1
-    r = ri.decidir(modo, put, arq[g], gs, regra, entradas[evid], estp, reg, 1, snap, cont, pol, san, apos)
+    r = ri.decidir(modo, put, arq[(g, evid)], gs, regra, entradas[evid], estp, reg, 1, snap, cont, pol, san, apos)
     if modo != "concordancia" and r["efeitos_legado"] != []:
         viola_efeito += 1
     if r["rodada_nova"] is not False:
