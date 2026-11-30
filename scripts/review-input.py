@@ -35,16 +35,38 @@ em `pronto`, o snapshot verificado e a continuidade comprovada (D30) chegam a
 exige a referência da evidência de execução completa e coerente com o review_input
 (`execucao.evidencia`, D40), que o `build` preenche com `--reserva` e `--execucao`. Nenhum caminho
 de `decide` pede uma rodada nova, e política ou sanitização indeterminadas nunca publicam.
+O gate registra o `entrada_sha256` (SHA-256 canônico da entrada que avaliou), e o `decide`
+só aceita o gate cuja identidade é igual à da `--entrada` que recebe: entrada divergente ou
+gate sem a identidade valem como gate indisponível, em todos os modos (262.3).
 `decide` sai com 0 ao decidir e com 2 por uso incorreto.
 
   processado --repo <dono/nome> --tipo comentario|review|linha --id <n> [--pr <n>]
              --acao ajuste|nao-procede|mudanca-de-escopo --commit <sha|->
   identidade-spec --wt <worktree> --repo <dono/nome> --caminho specs/SPEC-<n>.md
+  ponteiro --put <saída do store put> --custodia <dir> --issue <n> --serie <branch>
+
+  modo [--arquivo <caminho>]
+  refresh --entrada <review_input julgado> --wt <worktree> --saida <arquivo>
+  janela --modo <m> --entrada <review_input julgado> --wt <worktree> --custodia <dir>
+         --resultado <envelope> --dir <pasta> --regra-atual pronto|nao [--remoto <url>]
+         [--put-saida <n>] [--put-estado <e>] [--continuidade comprovada|incerta]
+         [--politica ok|indeterminada] [--sanitizacao ok|falha]
+  base --modo <m> --drift "<linha do base-drift.sh>"
+
+Coordenação da 262.3. `modo` lê `skills/revisar/modo-gate.txt` (só `desligado`, `sombra` ou
+`concordancia`; outra coisa sai com 7, e quem chama trata como `desligado`). `refresh` relê só a
+observação fresca do review_input julgado, inclusive a `aprovacao`, que pega a revogação depois do
+julgamento. `janela` é a janela da label de D18 em `concordancia`: revalidação (refresh, snapshot
+novo, gate e decide sobre a mesma entrada), aplicação de `pronto-revisao`, verificação logo depois e
+compensação; em `sombra` e `desligado` não faz nada. `base` é a ação da coordenação para a linha do
+`base-drift.sh` (CA23).
 
 Produtores das linhas estruturadas (262.3). `processado` imprime a linha `**Pedido processado:**`
 (D36) com o SHA-256 do corpo lido agora do GitHub; o registro não autoriza nada sozinho.
 `identidade-spec` imprime as linhas `**Commit:**`, `**Blob:**` e `**Permalink:**` do comentário
-`fabrica:spec` (D37), do commit já enviado à branch remota.
+`fabrica:spec` (D37), do commit já enviado à branch remota. `ponteiro` imprime a linha
+`**Review Result:** <caminho> (sha256 <hash>, local|publicado)` do comentário `fabrica:revisar`
+(CA22), com o SHA-256 canônico do envelope relido da custódia.
 """
 
 import argparse
@@ -546,6 +568,47 @@ def ler_historico(mod, raiz, issue, serie, remoto):
         raise Falha(EXIT_FONTE, f"histórico da série inacessível: {f.motivo}")
 
 
+def ler_base(wt, base_ref):
+    """`base` observada agora: fetch, SHA da base, merge-base e a linha do `base-drift.sh`."""
+    git(wt, ["fetch", "-q", "origin"])
+    base_sha = git_texto(wt, ["rev-parse", "--verify", f"{base_ref}^{{commit}}"])
+    merge_base = git_texto(wt, ["merge-base", "HEAD", base_ref])
+    drift = "indisponivel"
+    bin_drift = os.environ.get("FABRICA_BASE_DRIFT_BIN") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "base-drift.sh")
+    try:
+        proc = subprocess.run(["bash", bin_drift, "local", base_ref], cwd=wt, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=120)
+        linhas = proc.stdout.decode("utf-8", "replace").strip().splitlines()
+        if proc.returncode == 0 and len(linhas) == 1 and linhas[0].split() and \
+                linhas[0].split()[0] in ("em-dia", "atras-sem-sobreposicao", "sobreposicao", "conflito"):
+            drift = linhas[0].strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return {"ref": base_ref, "sha": base_sha, "merge_base": merge_base, "drift": drift}
+
+
+def ler_projeto(repo):
+    info = gh_objeto(f"repos/{repo}")
+    if info is None or not isinstance(info.get("id"), int) or not RE_REPO.match(info.get("full_name") or ""):
+        raise Falha(EXIT_FONTE, "gh api repos/{dono}/{repo} não devolveu full_name e id: `projeto` não aceita null")
+    visib = info.get("visibility")
+    if visib not in ("private", "public", "internal"):
+        visib = ("private" if info.get("private") is True else "public" if info.get("private") is False
+                 else "desconhecida")
+    return {"repo": info["full_name"], "repo_id": info["id"]}, visib
+
+
+def ler_labels(repo, issue, todas=False):
+    """Labels da issue: o conjunto fechado do review_input, ou todas (`todas`). None se falhar."""
+    obj_issue = gh_objeto(f"repos/{repo}/issues/{issue}")
+    if obj_issue is None or not isinstance(obj_issue.get("labels"), list):
+        return None
+    nomes = [lb.get("name") if isinstance(lb, dict) else lb for lb in obj_issue["labels"]]
+    if not all(isinstance(n, str) for n in nomes):
+        return None
+    return sorted(set(nomes)) if todas else sorted(n for n in set(nomes) if n in LABELS_FECHADAS)
+
+
 def ler_json_arquivo(caminho):
     try:
         with open(caminho, "rb") as f:
@@ -584,21 +647,9 @@ def cmd_build(a):
         repo = m.group(1)
     if not RE_REPO.match(repo):
         raise Falha(EXIT_USO, "--repo inválido")
-    git(wt, ["fetch", "-q", "origin"])
     base_ref = a.base
-    base_sha = git_texto(wt, ["rev-parse", "--verify", f"{base_ref}^{{commit}}"])
-    merge_base = git_texto(wt, ["merge-base", "HEAD", base_ref])
-    drift = "indisponivel"
-    bin_drift = os.environ.get("FABRICA_BASE_DRIFT_BIN") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "base-drift.sh")
-    try:
-        proc = subprocess.run(["bash", bin_drift, "local", base_ref], cwd=wt, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, timeout=120)
-        linhas = proc.stdout.decode("utf-8", "replace").strip().splitlines()
-        if proc.returncode == 0 and len(linhas) == 1 and linhas[0].split() and \
-                linhas[0].split()[0] in ("em-dia", "atras-sem-sobreposicao", "sobreposicao", "conflito"):
-            drift = linhas[0].strip()
-    except (OSError, subprocess.SubprocessError):
-        pass
+    base_obs = ler_base(wt, base_ref)
+    base_sha, merge_base, drift = base_obs["sha"], base_obs["merge_base"], base_obs["drift"]
     status_depois = git_texto(wt, ["status", "--porcelain=v1", "--untracked-files=all"])
     head_antes, status_antes = head, status_depois
     if a.arvore_antes:
@@ -612,15 +663,8 @@ def cmd_build(a):
               "status_depois": status_depois, "temporarios_permitidos": sorted(set(a.temporario or []))}
 
     # --- gh: projeto e visibilidade ---------------------------------------------
-    info = gh_objeto(f"repos/{repo}")
-    if info is None or not isinstance(info.get("id"), int) or not RE_REPO.match(info.get("full_name") or ""):
-        raise Falha(EXIT_FONTE, "gh api repos/{dono}/{repo} não devolveu full_name e id: `projeto` não aceita null")
-    projeto = {"repo": info["full_name"], "repo_id": info["id"]}
+    projeto, visib = ler_projeto(repo)
     repo = projeto["repo"]
-    visib = info.get("visibility")
-    if visib not in ("private", "public", "internal"):
-        visib = ("private" if info.get("private") is True else "public" if info.get("private") is False
-                 else "desconhecida")
 
     # --- PR ---------------------------------------------------------------------
     pr = a.pr
@@ -694,12 +738,7 @@ def cmd_build(a):
     ancoras = ancoras_do_pr(itens) if itens is not None else []
     pedidos = contar_pedidos_pendentes(itens, ancoras) if itens is not None else None
     ciclo = calcular_ciclo(envs, itens, ancoras, permissoes, mod)
-    obj_issue = gh_objeto(f"repos/{repo}/issues/{a.issue}")
-    labels = None
-    if obj_issue is not None and isinstance(obj_issue.get("labels"), list):
-        nomes = [lb.get("name") if isinstance(lb, dict) else lb for lb in obj_issue["labels"]]
-        if all(isinstance(n, str) for n in nomes):
-            labels = sorted(n for n in set(nomes) if n in LABELS_FECHADAS)
+    labels = ler_labels(repo, a.issue)
     ponteiros = ler_ponteiros(repo, a.issue, pr)
 
     # --- execução, ambiente, verificações, política -----------------------------
@@ -828,6 +867,13 @@ def _ler_gate(caminho, saida_gate, entrada, rr):
     if cat != rr.CATALOGO_VERSAO or (head, rod, tent) != (entrada.get("head"), entrada.get("rodada"),
                                                            entrada.get("tentativa")):
         return None, "identidade-incoerente"
+    # vinculação (262.3): o gate e o decide usam a mesma entrada, provada pelo SHA-256 canônico
+    # que o gate registra; entrada divergente, ou gate sem a identidade, nunca vale
+    esh = gate.get("entrada_sha256")
+    if not (isinstance(esh, str) and re.fullmatch(r"[0-9a-f]{64}", esh)):
+        return None, "entrada-do-gate-sem-identidade"
+    if esh != rr.sha256_hex(rr.canonico(entrada)):
+        return None, "entrada-divergente-do-gate"
     return gate, None
 
 
@@ -943,6 +989,246 @@ def cmd_decide(a):
 
 
 # ---------------------------------------------------------------------------
+# Coordenação da 262.3: modo, observação fresca, janela da label (D18) e base (CA23)
+# ---------------------------------------------------------------------------
+
+ARQUIVO_MODO = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "skills", "revisar", "modo-gate.txt")
+LABELS_IMPEDITIVAS = ("escalonado", "acao-externa", "precisa-info")
+
+
+def ler_modo(caminho=None):
+    """O modo do gate (`skills/revisar/modo-gate.txt`): só `desligado`, `sombra` ou `concordancia`,
+    numa linha. Qualquer outra coisa é None: quem chama trata como `desligado` (o legado decide)."""
+    try:
+        with open(caminho or ARQUIVO_MODO, "rb") as f:
+            dados = f.read(65)
+    except OSError:
+        return None
+    m = re.fullmatch(rb"(desligado|sombra|concordancia)\n?", dados)
+    return m.group(1).decode() if m else None
+
+
+def cmd_modo(a):
+    modo = ler_modo(a.arquivo)
+    if modo is None:
+        say("modo-gate.txt ausente ou inválido: só desligado, sombra ou concordancia; trate como desligado")
+        return EXIT_FONTE
+    print(modo)
+    return EXIT_OK
+
+
+def ler_head_pr(repo, pr):
+    bruto = gh_bruto(["pr", "view", str(pr), "--json", "headRefOid", "-R", repo])
+    try:
+        dados = json.loads(bruto) if bruto else None
+    except ValueError:
+        return None
+    h = dados.get("headRefOid") if isinstance(dados, dict) else None
+    return h if isinstance(h, str) and RE_SHA.match(h) else None
+
+
+def observar_de_novo(wt, entrada):
+    """O review_input revalidado (D18, passo 7 do fluxo): a entrada julgada, com só a observação
+    fresca relida agora (base, CI, pedidos, labels, ponteiros, política e a `aprovacao`, que pega
+    a revogação). Os campos do julgamento, inclusive o `spec_aprovada` (D20), não mudam."""
+    mod = carregar_rr()
+    repo, issue, pr = entrada["projeto"]["repo"], entrada["issue"], entrada["pr"]
+    if git_texto(wt, ["rev-parse", "HEAD"]) != entrada["head"]:
+        raise Falha(EXIT_GIT, "a worktree não está no head julgado")
+    projeto, visib = ler_projeto(repo)
+    if projeto["repo_id"] != entrada["projeto"]["repo_id"]:
+        raise Falha(EXIT_FONTE, "o repositório mudou de identidade desde o julgamento")
+    nova = json.loads(json.dumps(entrada))
+    nova["base"] = ler_base(wt, entrada["base"]["ref"])
+    nova["ci"] = montar_ci(wt, repo, entrada["head"])
+    itens = coletar_pr(repo, pr) if pr is not None else None
+    ancoras = ancoras_do_pr(itens) if itens is not None else []
+    nova["pedidos_pendentes"] = contar_pedidos_pendentes(itens, ancoras) if itens is not None else None
+    nova["labels"] = ler_labels(repo, issue)
+    nova["ponteiros_publicados"] = ler_ponteiros(repo, issue, pr)
+    nova["aprovacao"] = montar_aprovacao(wt, repo, issue, entrada["spec"]["caminho"], Permissoes(repo))
+    nova["politica_publicacao"] = montar_politica(wt, visib)
+    erros = mod.Erros()
+    mod.checar_esquema_entrada(nova, erros)
+    if erros:
+        raise Falha(EXIT_FONTE, "o review_input revalidado não passa no esquema")
+    return nova
+
+
+def _gravar_json(caminho, obj):
+    with open(caminho, "x", encoding="utf-8") as f:
+        f.write(json.dumps(obj, ensure_ascii=False, sort_keys=True, indent=2) + "\n")
+
+
+def cmd_refresh(a):
+    entrada = ler_json_arquivo(a.entrada)
+    if not isinstance(entrada, dict) or entrada.get("kind") != "review_input":
+        raise Falha(EXIT_USO, "--entrada não é um review_input")
+    _gravar_json(a.saida, observar_de_novo(os.path.abspath(a.wt), entrada))
+    print(json.dumps({"saida": a.saida}, ensure_ascii=False))
+    return EXIT_OK
+
+
+def _rodar_rr(mod, argv):
+    """Roda um subcomando do review-result.py em processo: (código, stdout)."""
+    import contextlib
+    import io
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            rc = mod.main(argv)
+        except SystemExit as e:
+            rc = e.code if isinstance(e.code, int) else EXIT_USO
+    return rc, out.getvalue()
+
+
+def verificar_depois(wt, repo, issue, pr, head_autorizado, caminho_spec):
+    """Passo 3 de D18: relê o head, as labels, os pedidos e a aprovação. Devolve os motivos de
+    divergência (lista vazia: convergente). Uma leitura que falha é divergência."""
+    motivos = []
+    head = ler_head_pr(repo, pr)
+    if head != head_autorizado:
+        motivos.append("head-mudou" if head else "head-ilegivel")
+    labels = ler_labels(repo, issue, todas=True)
+    if labels is None:
+        motivos.append("labels-ilegiveis")
+    else:
+        motivos += [f"label-{x}" for x in LABELS_IMPEDITIVAS if x in labels]
+        if "spec-aprovada" not in labels:
+            motivos.append("sem-spec-aprovada")
+    itens = coletar_pr(repo, pr)
+    if itens is None:
+        motivos.append("pedidos-ilegiveis")
+    elif contar_pedidos_pendentes(itens, ancoras_do_pr(itens)):
+        motivos.append("pedido-novo")
+    aprov = montar_aprovacao(wt, repo, issue, caminho_spec, Permissoes(repo))
+    if not aprov or not aprov.get("evento") or aprov.get("revogada") is not False or aprov.get("substituida"):
+        motivos.append("aprovacao-revogada-ou-substituida")
+    return motivos
+
+
+def janela_da_label(a):
+    """D18 em `concordancia`: revalidação imediatamente anterior (observação fresca, snapshot
+    novo, gate e decide sobre a mesma entrada), aplicação, verificação imediatamente posterior e
+    compensação. Em `sombra` e `desligado` não há janela: o núcleo nunca aplica nem remove label."""
+    registro = {"modo": a.modo, "acao": None, "motivo": None, "head_autorizado": None, "instante": None,
+                "decisao": None, "verificacao": [], "compensacao": None}
+    if a.modo != "concordancia":
+        registro.update(acao="sem-janela", motivo=f"modo-{a.modo}")
+        return registro
+    mod = carregar_rr()
+    wt = os.path.abspath(a.wt)
+    entrada = ler_json_arquivo(a.entrada)
+    if not isinstance(entrada, dict) or entrada.get("kind") != "review_input":
+        raise Falha(EXIT_USO, "--entrada não é um review_input")
+    os.makedirs(a.dir, mode=0o700, exist_ok=True)
+    repo, issue, pr = entrada["projeto"]["repo"], entrada["issue"], entrada["pr"]
+    # 1. revalidação: observação fresca, snapshot novo, gate e decide sobre a mesma entrada
+    try:
+        nova = observar_de_novo(wt, entrada)
+    except Falha as f:
+        registro.update(acao="bloqueado", motivo=f"revalidacao-indisponivel: {f.motivo}")
+        return registro
+    arq_ent = os.path.join(a.dir, "entrada-revalidada.json")
+    _gravar_json(arq_ent, nova)
+    snap = os.path.join(a.dir, "snapshot-revalidado")
+    argv = ["store", "snapshot", "--custodia", a.custodia, "--issue", str(issue), "--serie", entrada["serie"],
+            "--saida", snap] + (["--remoto", a.remoto] if a.remoto else [])
+    rc_snap, out_snap = _rodar_rr(mod, argv)
+    try:
+        estado_snap = json.loads(out_snap).get("estado")
+    except ValueError:
+        estado_snap = None
+    if estado_snap not in ESTADOS_SNAPSHOT_OK + ESTADOS_SNAPSHOT_FALHA:
+        estado_snap = "inacessivel"
+    arq_gate = os.path.join(a.dir, "gate-revalidado.json")
+    rc_gate = None
+    if estado_snap in ESTADOS_SNAPSHOT_OK:
+        rc_gate, out_gate = _rodar_rr(mod, ["gate", "--snapshot", snap, "--custodia", a.custodia, "--repo", wt,
+                                            "--resultado", a.resultado, "--entrada", arq_ent])
+        with open(arq_gate, "w", encoding="utf-8") as f:
+            f.write(out_gate)
+    dec = decidir(a.modo, a.put_saida, arq_gate, rc_gate, a.regra_atual, nova, a.put_estado, False, 1,
+                  estado_snap, a.continuidade, a.politica == "ok", a.sanitizacao == "ok", "convergente")
+    registro["decisao"] = dec
+    if dec["acao"] != "permitir-pronto-revisao":
+        registro.update(acao="bloqueado", motivo=dec["motivo"])
+        return registro
+    with open(arq_gate, "rb") as f:
+        gate = json.loads(f.read())
+    head_pr = ler_head_pr(repo, pr)
+    if head_pr is None or head_pr != gate["avaliado_em_head"]:
+        registro.update(acao="bloqueado", motivo="head-relido-diferente-do-avaliado")
+        return registro
+    # 2. aplicação
+    if gh_bruto(["api", f"repos/{repo}/issues/{issue}/labels", "--method", "POST",
+                 "-f", "labels[]=pronto-revisao"]) is None:
+        registro.update(acao="bloqueado", motivo="aplicacao-falhou")
+        return registro
+    registro["head_autorizado"] = head_pr
+    registro["instante"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # 3. verificação imediatamente posterior
+    motivos = verificar_depois(wt, repo, issue, pr, head_pr, entrada["spec"]["caminho"])
+    registro["verificacao"] = motivos
+    if not motivos:
+        registro.update(acao="aplicado", motivo="gate-e-regra-atual-concordam")
+        return registro
+    # 4. compensação: remove a label; o comentário com o motivo é da skill (corpo por arquivo)
+    comp = decidir(a.modo, a.put_saida, arq_gate, rc_gate, a.regra_atual, nova, a.put_estado, False, 1,
+                   estado_snap, a.continuidade, a.politica == "ok", a.sanitizacao == "ok", "divergente")
+    removida = gh_bruto(["api", f"repos/{repo}/issues/{issue}/labels/pronto-revisao", "--method", "DELETE"]) is not None
+    registro["compensacao"] = {"efeitos": comp["efeitos_legado"], "label_removida": removida}
+    registro.update(acao="compensado" if removida else "compensacao-falhou",
+                    motivo="divergencia-depois-da-label: " + ",".join(motivos))
+    return registro
+
+
+def cmd_janela(a):
+    print(json.dumps(janela_da_label(a), ensure_ascii=False, sort_keys=True, indent=2))
+    return EXIT_OK
+
+
+ACAO_LEGADA_BASE = {"em-dia": "liberar", "atras-sem-sobreposicao": "liberar",
+                    "sobreposicao": "merge-sem-nova-rodada-do-revisor",
+                    "conflito": "merge-com-nova-rodada-do-revisor"}
+
+
+def decidir_base(modo, drift):
+    """CA23: a ação da coordenação para a linha do `base-drift.sh`. Em `concordancia`, depois do
+    merge da base, nova rodada completa sobre o head do merge, com `motivo_rodada: base`, que não
+    conta como correção pelos fatos (CA9 da SPEC-134; o merge com resolução de conflito conta pelos
+    fatos do diff). Em `sombra`, vale a regra atual, e a divergência fica registrada."""
+    tipo = drift.split()[0] if isinstance(drift, str) and drift.split() else None
+    saida = {"modo": modo, "drift": tipo, "acao": None, "motivo_rodada": None, "conta_como_correcao": None,
+             "registro": []}
+    if modo == "desligado":
+        saida["acao"] = "fluxo-legado"
+        return saida
+    if tipo not in ACAO_LEGADA_BASE:
+        saida["acao"] = "nao-liberar"
+        saida["registro"] = ["base indeterminada: sem pronto-revisao"]
+        return saida
+    nova = tipo in ("sobreposicao", "conflito")
+    if modo == "sombra":
+        saida["acao"] = ACAO_LEGADA_BASE[tipo]
+        if nova:
+            saida["registro"] = ["**Gate (sombra):** a concordância faria uma rodada completa nova sobre o head "
+                                 "do merge (motivo base); divergência com a regra atual"]
+        return saida
+    saida["acao"] = "merge-e-nova-rodada-completa" if nova else "liberar"
+    if nova:
+        saida["motivo_rodada"] = "base"
+        saida["conta_como_correcao"] = False if tipo == "sobreposicao" else None
+    return saida
+
+
+def cmd_base(a):
+    print(json.dumps(decidir_base(a.modo, a.drift), ensure_ascii=False, sort_keys=True, indent=2))
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------------------
 # Produtores das linhas estruturadas (262.3): D36 e D37
 # ---------------------------------------------------------------------------
 
@@ -968,6 +1254,38 @@ def linha_processado(repo, pr, tipo, rid, acao, commit):
     linha = f"**Pedido processado:** {tipo}#{rid} sha256 {sha256_texto(obj['body'])} acao {acao} commit {commit}"
     assert RE_PROCESSADO.match(linha)
     return linha
+
+
+def linha_ponteiro(custodia, put, issue, serie):
+    """A linha `**Review Result:** <caminho> (sha256 <hash>, local|publicado)` (CA22, D12), do
+    envelope que o `store put` gravou: o hash é o SHA-256 canônico do envelope relido da custódia,
+    nunca o declarado. O caminho é o publicado na `fabrica-revisoes` ou, sem publicação, o local."""
+    mod = carregar_rr()
+    local = put.get("local") if isinstance(put, dict) else None
+    m = re.fullmatch(r"(local|origem-[0-9a-f]{16})/(r[0-9]{3}-t[0-9]{3}-(?:[0-9a-f]{40}|[0-9a-f]{64})\.json)", local or "")
+    if not m or not isinstance(put.get("tentativa"), int):
+        raise Falha(EXIT_USO, "ponteiro: --put não é a saída de um store put concluído")
+    try:
+        envs = mod.ler_locais(mod.raiz_custodia(custodia), issue, serie, m.group(1))
+    except mod.Falha as f:
+        raise Falha(EXIT_FONTE, f"ponteiro: custódia ilegível: {f.motivo}")
+    alvo = [e for e in envs if mod._nome_local(e) == m.group(2)]
+    if len(alvo) != 1:
+        raise Falha(EXIT_FONTE, "ponteiro: o envelope do put não está na custódia")
+    sha = mod.sha256_hex(mod.canonico(alvo[0]))
+    publicado = put.get("publicado") is True
+    caminho = put.get("caminho") if publicado else local
+    if not isinstance(caminho, str) or not caminho:
+        raise Falha(EXIT_USO, "ponteiro: publicado sem caminho")
+    linha = f"**Review Result:** {caminho} (sha256 {sha}, {'publicado' if publicado else 'local'})"
+    assert RE_PONTEIRO.match(linha)
+    return linha
+
+
+def cmd_ponteiro(a):
+    put = ler_json_arquivo(a.put)
+    print(linha_ponteiro(a.custodia, put, a.issue, a.serie))
+    return EXIT_OK
 
 
 def cmd_processado(a):
@@ -1048,6 +1366,34 @@ def main(argv=None):
     pp.add_argument("--id", type=int, required=True)
     pp.add_argument("--acao", choices=("ajuste", "nao-procede", "mudanca-de-escopo"), required=True)
     pp.add_argument("--commit", required=True)
+    mo = sub.add_parser("modo")
+    mo.add_argument("--arquivo")
+    rf = sub.add_parser("refresh")
+    rf.add_argument("--entrada", required=True)
+    rf.add_argument("--wt", required=True)
+    rf.add_argument("--saida", required=True)
+    jn = sub.add_parser("janela")
+    jn.add_argument("--modo", choices=MODOS, required=True)
+    jn.add_argument("--entrada", required=True)
+    jn.add_argument("--wt", required=True)
+    jn.add_argument("--custodia", required=True)
+    jn.add_argument("--resultado", required=True)
+    jn.add_argument("--dir", required=True)
+    jn.add_argument("--remoto")
+    jn.add_argument("--regra-atual", choices=("pronto", "nao"), required=True)
+    jn.add_argument("--put-saida", type=int, default=0)
+    jn.add_argument("--put-estado", choices=ESTADOS_PUT, default="valido")
+    jn.add_argument("--continuidade", choices=("comprovada", "incerta"), default="incerta")
+    jn.add_argument("--politica", choices=("ok", "indeterminada"), default="ok")
+    jn.add_argument("--sanitizacao", choices=("ok", "falha"), default="ok")
+    ba = sub.add_parser("base")
+    ba.add_argument("--modo", choices=MODOS, required=True)
+    ba.add_argument("--drift", required=True)
+    po = sub.add_parser("ponteiro")
+    po.add_argument("--put", required=True)
+    po.add_argument("--custodia", required=True)
+    po.add_argument("--issue", type=int, required=True)
+    po.add_argument("--serie", required=True)
     isp = sub.add_parser("identidade-spec")
     isp.add_argument("--wt", required=True)
     isp.add_argument("--repo", required=True)
@@ -1058,7 +1404,8 @@ def main(argv=None):
         return EXIT_USO if e.code else EXIT_OK
     try:
         return {"build": cmd_build, "decide": cmd_decide, "processado": cmd_processado,
-                "identidade-spec": cmd_identidade_spec}[a.cmd](a)
+                "identidade-spec": cmd_identidade_spec, "modo": cmd_modo, "refresh": cmd_refresh,
+                "janela": cmd_janela, "base": cmd_base, "ponteiro": cmd_ponteiro}[a.cmd](a)
     except Falha as f:
         say(f.motivo)
         return f.codigo

@@ -4343,6 +4343,9 @@ def cmd_gate(a):
     except Exception as e:  # noqa: BLE001  falha fechada: nunca uma exceção sem tratamento
         say(f"erro interno do gate ({type(e).__name__}); não autorizado")
         return EXIT_GIT
+    # vinculação com o decide (262.3): o SHA-256 canônico da entrada que este gate avaliou;
+    # o decide só aceita o gate da mesma entrada que ele recebe
+    res["entrada_sha256"] = sha256_hex(canonico(entrada))
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return EXIT_OK
 

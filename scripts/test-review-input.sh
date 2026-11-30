@@ -701,6 +701,24 @@ jq 'del(.execucao.evidencia)' "$ent_d" >"$tmp/dec-ent40.json"; mkgate "$tmp/dec-
 dd ent="$tmp/dec-ent40.json" gate="$tmp/dec-g40.json" modo=sombra >/dev/null
 check D40 "sombra sem a referência: só registro, efeitos [] e autoriza false" 'registrar-gate [] false' "$(dj -r .acao) $(dj -c .efeitos_legado) $(dj .autoriza)"
 
+# --- 262.3: gate e decide sobre a mesma entrada, provada pelo SHA-256 canônico -----------------------------------
+vinc() { dd "$@" >/dev/null; echo "$(dj -r .acao) $(dj -r .motivo) $(dj .autoriza) $(dj -c .efeitos_legado)"; }
+jq '.labels=["spec-aprovada","escalonado"]' "$ent_d" >"$tmp/dec-entB.json"
+check VINC "concordancia: gate de outra entrada (a mesma identidade de head, rodada e tentativa) não vale" \
+  'escalonar entrada-divergente-do-gate false ["aplicar-label:escalonado","comentar"]' "$(vinc ent="$tmp/dec-entB.json")"
+check VINC "sombra: gate de outra entrada vira núcleo indisponível, sem efeito" \
+  'registrar-indisponivel entrada-divergente-do-gate false []' "$(vinc ent="$tmp/dec-entB.json" modo=sombra)"
+mkgate "$tmp/dec-gv1.json" 'del(.entrada_sha256)'
+check VINC "concordancia: gate sem a identidade da entrada (formato anterior) não vale" \
+  'escalonar entrada-do-gate-sem-identidade false ["aplicar-label:escalonado","comentar"]' "$(vinc gate="$tmp/dec-gv1.json")"
+mkgate "$tmp/dec-gv2.json" '.entrada_sha256="x"'
+check VINC "concordancia: identidade da entrada fora do formato não vale" \
+  'escalonar entrada-do-gate-sem-identidade false ["aplicar-label:escalonado","comentar"]' "$(vinc gate="$tmp/dec-gv2.json")"
+jq -S . "$ent_d" | jq --indent 7 . >"$tmp/dec-entC.json"
+check VINC "a identidade é a do conteúdo canônico: a mesma entrada reformatada continua vinculada" \
+  'permitir-pronto-revisao gate-e-regra-atual-concordam true ["aplicar-label:pronto-revisao"]' "$(vinc ent="$tmp/dec-entC.json")"
+check VINC "controle: a entrada do gate autoriza" \
+  'permitir-pronto-revisao gate-e-regra-atual-concordam true ["aplicar-label:pronto-revisao"]' "$(vinc)"
 
 # --- D25: o que nunca autoriza ------------------------------------------------------------------------------
 nao_autoriza() { # nao_autoriza <descrição> <chave=valor do dd...>
@@ -1075,6 +1093,8 @@ check D38 "a t2 reconciliada (abandonada) não é recuperável pelo put (3), e a
 check D38 "repetir a recuperação da t1 (custódia, idempotente) não devolve autoridade a ela" "0 tentativa-superada" \
   "$(putr r38h) $(gate_de r38h | grep -o tentativa-superada)"
 
+d="$tmp/ca6-pos"
+check VINC "o gate real registra o SHA-256 canônico da entrada que avaliou" "$(esha "$d/in.json")" "$(jq -r .entrada_sha256 "$d/gate.json" 2>/dev/null)"
 check CA6 "o gh falso só recebeu leituras (nenhum método de escrita, campo ou corpo enviado)" "0" \
   "$(grep -cE -- '(-X|--method)[ =]*(POST|PATCH|PUT|DELETE)|(^| )(-f|-F|--field|--raw-field|--input) ' "$gd/chamadas.log")"
 

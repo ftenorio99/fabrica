@@ -827,8 +827,13 @@ PY
 )"
 check CA15 "AGENTS.md cita o script e o teste" "sim" \
   "$(grep -q 'review-result.py' "$raiz/AGENTS.md" && grep -q 'test-review-result.sh' "$raiz/AGENTS.md" && echo sim)"
-check CA15 "nenhuma skill, agente ou workflow usa o núcleo novo" "" \
-  "$(grep -rl 'review-result' "$raiz/skills" "$raiz/agents" "$raiz/agy-agents" "$raiz/hooks" "$raiz/githooks" "$raiz/templates" "$raiz/opencode" "$raiz/.github" 2>/dev/null | grep -v "/hooks/protect-main.sh$")"  # a recusa do store reconcile (SPEC-262, CA15) é a única menção permitida
+# Desde a 262.3 (SPEC-262, CA20), a coordenação do /fabrica:revisar chama o núcleo, pelo modo do
+# gate. O julgador (agents, agy-agents) e o resto continuam sem chamá-lo; a recusa do store reconcile
+# no protect-main.sh (CA15) é a outra menção permitida.
+check CA15 "fora da coordenação do revisar, nenhuma skill, agente ou workflow usa o núcleo" "" \
+  "$(grep -rl 'review-result' "$raiz/skills" "$raiz/agents" "$raiz/agy-agents" "$raiz/hooks" "$raiz/githooks" "$raiz/templates" "$raiz/opencode" "$raiz/.github" 2>/dev/null | grep -v -e "/hooks/protect-main.sh$" -e "/skills/revisar/coordenacao.md$" -e "/skills/revisar/SKILL.md$")"
+check CA15 "o julgador não chama o núcleo (sem review-result nos dois arquivos do revisor)" "" \
+  "$(grep -l 'review-result' "$raiz/agents/revisor.md" "$raiz/agy-agents/revisor.md" 2>/dev/null)"
 
 echo "== V03 (D12): tentativa recusada por confidencialidade e continuidade das rodadas"
 # cadeia H1 -> X (correção 1) -> Y (correção 2) -> Z (correção 3), só na linha de primeiros pais
