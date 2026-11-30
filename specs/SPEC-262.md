@@ -62,6 +62,8 @@ O modo é um valor fixo do plugin, em `skills/revisar/modo-gate.txt`. Ele só mu
 | `review-input.py build` com campo `null` | Observa com o campo nulo e registra os códigos | O gate bloqueia pelo código; sem `pronto-revisao` |
 | Julgador sem o bloco JSON, ou com o bloco inválido | Registra a tentativa inválida. O legado usa o Markdown como hoje, e a repetição do núcleo não chama o julgador de novo: o orçamento e as rodadas do legado não mudam | Repete na mesma rodada (1ª vez); `escalonado` na 2ª invalidez seguida (ADR 0024, seção 9) |
 | `review-execution.py` com `status` diferente de `succeeded` | Registra `execucao-nao-confirmada` | O gate bloqueia; sem `pronto-revisao` |
+| `extract` sem bruto, com todas as condições da D43 | Registra a tentativa como `malformado` (`execucao-sem-bruto`) e fecha a reserva. O legado segue sem mudança, e o núcleo não chama o julgador de novo | Igual ao julgador inválido: repete na mesma rodada (1ª vez); `escalonado` na 2ª invalidez seguida. Sem ciclo novo, sem correção e sem `pronto-revisao` |
+| `extract` sem bruto, sem alguma condição da D43 (artefato ausente, ambíguo ou ainda ativo, leitura transitória, custódia não comprovada) | A reserva fica `lancada`. O snapshot seguinte sai `pendente`, e o núcleo fica indisponível na série até a reconciliação humana | Reserva aberta; `escalonado` e nenhuma rodada nova até a reconciliação (D13) |
 | `store put` 3, 5, 6, 7, 8, 10 ou 11 | Registra o código. A reserva fica aberta e só bloqueia a observação seguinte do núcleo | Reserva aberta; `escalonado` e nenhuma rodada nova até a reconciliação (D13) |
 | Gate com bloqueios | Registra `**Gate (sombra):** <códigos>` e a divergência com a regra atual | Sem `pronto-revisao`; `escalonado` com os códigos (salvo os bloqueios que a regra atual também trata, como CI pendente, que seguem o fluxo legado de espera) |
 | `limite-correcoes` com `escalonar` | Registra | `escalonado` e lição `achado-pendente`, sem terceira correção |
@@ -76,7 +78,7 @@ Em `sombra`, os passos 1–7 e 9 rodam como observação, e o passo 8 é só reg
 2. **`review-input.py build`:** monta o `review_input` pelas fontes da tabela "Fontes do `review_input`". A rodada e a tentativa vêm do snapshot, e o `nonce` é aleatório, gerado pelo script.
 3. **`store reserve`:** cria a reserva (`reservada`) e a marca `lancada` imediatamente antes de chamar o julgador (D13).
 4. **Julgador:** chamado como hoje, com o `review_input`, o Review Result anterior válido (só leitura, para manter os IDs) e o `nonce` no prompt. A rodada é sempre `completa`.
-5. **`review-execution.py extract`:** extrai do artefato nativo as evidências de identidade, atribuição, conclusão e integridade (D15), e copia o bruto para a custódia com o hash. A reserva passa a `concluida`.
+5. **`review-execution.py extract`:** extrai do artefato nativo as evidências de identidade, atribuição, conclusão e integridade (D15), e copia o bruto para a custódia com o hash. A reserva passa a `concluida`. Sem bruto, essa passagem só acontece pela D43; fora dela, a reserva fica `lancada` (matriz de falhas).
 6. **`store put`:** `persistindo`, depois `persistida`, e fecha a reserva. A publicação remota só acontece pela política (D17).
 7. **`gate`:** sobre o snapshot novo, com o `review_input` atualizado só nos campos de observação fresca (CI, base, pedidos e labels).
 8. **Ação:** pela matriz de falhas e pela janela da label (D18).
@@ -145,8 +147,8 @@ O manifesto e os hashes internos provam só a coerência interna de um snapshot.
 | Estado | Gravado quando | Interrupção neste estado | Recuperação |
 |---|---|---|---|
 | `reservada` | A tentativa foi alocada, com escrita exclusiva | O julgador não foi chamado | `store reserve --retomar` reabre a mesma reserva pelo `nonce`, sem nova tentativa (idempotente) |
-| `lancada` | Imediatamente antes de chamar o julgador | Não se sabe se a execução aconteceu | Busca o artefato nativo pelo `nonce`: achado, segue para `concluida`; ausente ou ambíguo, fica `pendente` e só sai pela reconciliação |
-| `concluida` | O bruto foi copiado para a custódia, com o hash e as evidências de D15; com a classificação (D38) e a referência da evidência de execução (D40) | O `put` não começou | `store put --reserva <nonce>` refaz a persistência a partir do bruto e da classificação custodiados, sem chamar o julgador nem refazer o `classify` |
+| `lancada` | Imediatamente antes de chamar o julgador | Não se sabe se a execução aconteceu | Busca o artefato nativo pelo `nonce`: achado com bruto, segue para `concluida`; achado sem bruto e com todas as condições da D43, segue para `concluida` sem bruto; ausente, ambíguo ou sem alguma condição da D43, fica `pendente` e só sai pela reconciliação |
+| `concluida` | O bruto foi copiado para a custódia, com o hash e as evidências de D15; com a classificação (D38) e a referência da evidência de execução (D40). Pela D43, o bruto é vazio, e a custódia guarda também a cópia verificada do artefato nativo | O `put` não começou | `store put --reserva <nonce>` refaz a persistência a partir do bruto (ou, pela D43, do registro da falha) e da classificação custodiados, sem chamar o julgador nem refazer o `extract` ou o `classify` |
 | `persistindo` | O `put` começou (diário com o SHA-256 do envelope) | Gravação parcial | Repetir o `put` é idempotente: o mesmo conteúdo dá a mesma tentativa |
 | `persistida` | Envelope local gravado e, com a política, o push conferido | A reserva não foi fechada | O fechamento é idempotente |
 | `fechada` | A reserva aponta para o envelope | — | — |
@@ -286,14 +288,16 @@ Salvo indicação, a verificação é unitária, em `bash scripts/test-review-re
 | CA25 | G | **Matriz de conformidade com o ADR 0024.** `scripts/fixtures/review-result/conformidade.json` lista cada item normativo:<br>- do ADR 0024: seção 1 (papéis, árvore, independência), seção 2 (âncora, proveniência, spec), seção 5 (só `completa`), seções 7 e 9 e os cenários adversariais;<br>- do ADR 0027: continuidade, D14 da SPEC-134 e confidencialidade.<br>Cada item tem os testes que o provam, ou `fora: #263`, `fora: B3` ou `condicionado: <autorização>`, com motivo. Cada harness tem `suporte: comprovado` ou `nao-comprovado`, com a natureza da evidência. O `test-review-result.sh` falha com um item sem teste nem marcação, ou com um teste citado que não existe. | unitário |
 | CA26 | — | **Regressões e qualidade.**<br>- Todas as suítes `scripts/test-*.sh` do CI passam (offline);<br>- o eval `bash scripts/test-revisor-quality.sh` acha os 3 defeitos plantados e aprova o controle limpo, e o Review Result das duas branches é `valido`. Ele só roda com autorização específica do usuário, registrada na issue. | CI do PR e condicionado (eval sob demanda) |
 | CA27 | G | **Ativação em PR separado.** O PR desta issue entrega `sombra` e não contém a ativação. A `concordancia` só chega num **PR de ativação separado**, que:<br>- muda só `modo-gate.txt` (e a `version`);<br>- cita o SHA do head do PR desta issue já integrado, com CA1–CA26 evidenciados;<br>- tem a matriz de conformidade com os três harnesses `suporte: comprovado`;<br>- tem um comentário de autorização do usuário na issue que cita esse SHA.<br>A aprovação da SPEC-262 não autoriza a ativação. O rollback é um PR que volta o modo para `sombra` ou `desligado`, sem migração: a custódia, a âncora e a `fabrica-revisoes` ficam. | manual (diff do PR de ativação e comentário de autorização) |
+| **Correção do aceite manual** | | | |
+| CA28 | B, C | **Tentativa inválida sem bruto (D43).** Usa fixtures sintéticas de transcrição e as interfaces reais (`extract`, `build`, `classify`, `store reserve`, `put`, `snapshot`, `gate` e `decide`), offline.<br>- **Positivo,** para cada motivo da lista fechada (`formato-desconhecido`, `bloco-ausente`, `blocos-multiplos`):<br>  - a reserva passa a `concluida` sem bruto;<br>  - o `put` grava `malformado` com `execucao-sem-bruto`, `resultado: null`, `tamanho_bruto: 0` e o hash de zero bytes, e fecha a reserva;<br>  - o snapshot seguinte sai `ok`, e a rodada seguinte reserva e persiste normalmente;<br>  - o gate dá `resultado-invalido` e `execucao-nao-confirmada`, e o `decide` em `sombra` dá `efeitos_legado: []`.<br>- **Negativos:** cada um deixa a reserva `lancada`, o snapshot `pendente` e o `--retomar` em `reconciliar` (12):<br>  - artefato ausente;<br>  - dois candidatos com o `nonce`;<br>  - candidato ilegível;<br>  - sem retorno à sessão pai;<br>  - `timestamp` da primeira mensagem anterior ao `lancada`;<br>  - outra sessão;<br>  - artefato truncado;<br>  - `fonte-indisponivel`;<br>  - motivo fora da lista;<br>  - execução com bruto ou com `status` diferente de `null`;<br>  - execução de outro `nonce` ou de outra tentativa;<br>  - cópia custodiada ausente ou com SHA-256 diferente.<br>  A reconciliação continua sendo a única saída nesses casos (CA15).<br>- **Idempotência:**<br>  - repetir a passagem a `concluida`, o `put` e a retomada dá o mesmo estado e o mesmo SHA-256 de envelope;<br>  - a interrupção em `concluida`, `persistindo` ou `persistida` recupera sem chamar o julgador nem o `extract`;<br>  - outro conteúdo para a mesma tentativa sai com 3.<br>- **Sem autoridade:**<br>  - com uma tentativa válida anterior que aprova, a tentativa da D43 dá ao gate da anterior `tentativa-superada` ou `rodada-superada` (I1, P4);<br>  - o envelope nunca é anterior válido;<br>  - `correcoes_total_issue`, `correcoes_ciclo` e o ciclo não mudam;<br>  - em `concordancia`, nenhum caminho leva a `pronto-revisao`, e a repetição segue a linha do julgador inválido.<br>- **Esquema:** o envelope passa no esquema `review_attempt` atual, sem campo novo, e o `gate --catalogo` continua igual ao golden. | `bash scripts/test-review-result.sh`, `bash scripts/test-review-execution.sh` e `bash scripts/test-review-input.sh` |
 
-**Casos adversariais não aplicáveis:** todos — a spec não tem CA verificado por `e2e`. Os casos adversariais do contrato estão nos CAs 1–8, 12, 14, 15, 17 e 18.
+**Casos adversariais não aplicáveis:** todos — a spec não tem CA verificado por `e2e`. Os casos adversariais do contrato estão nos CAs 1–8, 12, 14, 15, 17, 18 e 28.
 
 **Demonstração:**
 
 | Forma | CAs |
 |---|---|
-| Offline, no CI ou localmente, sem autenticação nem publicação real | CA1–CA12, CA14–CA19, CA22–CA25, a parte por script do CA20 e do CA21, a parte por suíte do CA26 e o leitor sintético do CA13 |
+| Offline, no CI ou localmente, sem autenticação nem publicação real | CA1–CA12, CA14–CA19, CA22–CA25, CA28, a parte por script do CA20 e do CA21, a parte por suíte do CA26 e o leitor sintético do CA13 |
 | Condicionado a autorização específica do usuário | prova nativa do Claude Code, do OpenCode e do Antigravity (CA12 e CA13, captura de artefato real); manual com `--plugin-dir` numa issue e num PR de teste (CA20 e CA21); eval autenticado (CA26); prova operacional de publicação `https` real (CA18); ativação (CA27, PR separado) |
 
 **Aceite parcial da 262.1 (candidato `e80fc23`, sem publicação):**
@@ -430,12 +434,14 @@ Fora dessas implicações, cada condição dá só o próprio código. O catálo
 - **`store snapshot --custodia … --issue … --serie … [--remoto …] --saida <pasta>`:** `estado` é `ok`, `ok-sem-ancora-previa`, `ausente-comprovado`, `inacessivel`, `corrompido`, `reescrito`, `ambiguo`, `lacuna`, `pendente`, `desatualizado` ou `sem-ancora`. O manifesto registra a execução que o produziu, a custódia, o remoto, o tip, a marca d'água e o SHA-256 de cada arquivo e do conjunto.
 - **`store reserve [--retomar]`, `store put --reserva <nonce> [--classificacao <saída do classify>]`, `store reconcile`;** saídas 12 (`pendente`), 13 (`desatualizado`) e 14 (`sem-ancora`), pela D19.
 - **`store reserve --marcar concluida --bruto <arquivo> [--execucao <saída do extract>] [--entrada <review_input> --classificacao <saída do classify> --repo <wt>] [--remoto <url>]` (D38, D40):** custodia, além do bruto, a classificação e a referência da evidência de execução da tentativa. O `put --reserva` usa o que foi custodiado, sem novo `classify`.
+- **`store reserve --marcar concluida --sem-bruto --execucao <saída do extract> --artefato <transcrição> --entrada <review_input> --classificacao <saída do classify> --repo <wt>` (D43):** só passa a reserva a `concluida` com todas as condições da D43; sem alguma delas, recusa e a reserva fica `lancada`. O `put --reserva` seguinte grava o envelope `malformado` com `execucao-sem-bruto`.
 - **`review-input.py build --issue <n> --wt <wt> [--pr <n>] --saida <arquivo>`;** `review-input.py decide --put-saida <código> --gate <arquivo> --modo <modo> --regra-atual <pronto|nao>`, que devolve `{acao, efeitos_legado}`; `efeitos_legado` é sempre `[]` em `sombra`.
 - **`review-execution.py extract --harness <h> --nonce <n> --saida-bruto <arquivo> --saida-execucao <arquivo>`.**
 - **`review_input` v1 (aditivo, sem mudar a `version`):** `ciclo` (`{id, abertura: {comentario_id, autor, criado_em, sha256_corpo} | null, fonte}`, opcional no esquema histórico e exigido pelo gate); `ponteiros_publicados`; `labels` aceita também `precisa-info` e `spec-aprovada`, e `null` quando a leitura falha; `execucao` ganha as dimensões de D15 como `{valor, fonte, natureza, versao, origem}`; `nonce`; `aprovacao` (D20: `{evento: {id, ator, criado_em} | null, aprovador_permissao, pedido: {comentario_id, criado_em, atualizado_em, commit, blob} | null, blob_existe, revogada, substituida}`, cada `null` uma leitura que falhou); `execucao.evidencia` (D40: `{sha256, artefato_sha256, bruto_sha256, nonce, sessao, rodada, tentativa}`, opcional no esquema e exigida pelo `decide` para a `concordancia`).
 - **Arquivos de custódia fixados na 262.1:** reserva em `…/issue-N/serie-<cod>/reservas/<nonce>.json` (`{kind: "review_reserva", version: 1, nonce, issue, serie, rodada, tentativa, estado, envelope_sha256}`); âncora em `<custódia>/fabrica/revisoes/ancora-<issue>-<serie>.json`, com sufixo `-origem-<hash>` para o remoto; registro do snapshot vigente em `snapshot-<issue>-<serie>-<destino>.json`.
 - **Extensões fixadas no portão de 2026-11-30:**
   - arquivos laterais da reserva, fora do formato publicado dela: `<nonce>.classificacao` (D38) e `<nonce>.execucao` (D40), gravados com escrita exclusiva;
+  - arquivo lateral `<nonce>.artefato` (D43): a cópia do artefato nativo, com escrita exclusiva e permissão 0600. Ele nunca é publicado nem entra no envelope ou na projeção;
   - campo `inicio` da âncora (D39): `ausente-comprovado` ou `sem-ancora-previa`; a âncora antiga sem o campo é tratada como `sem-ancora-previa`.
 
 ### Decisões
@@ -555,6 +561,75 @@ Fora dessas implicações, cada condição dá só o próprio código. O catálo
   - os três harnesses continuam `suporte: nao-comprovado`, e nenhuma prova nativa é feita.
 - **D41, CA14 na #262:** a publicação remota das reservas continua pendente e obrigatória nesta issue. A continuidade distribuída não é declarada comprovada, e o transporte HTTPS real não é implementado. A conformidade operacional depende do fechamento do CA14 quando o escopo exige continuidade entre clones, máquinas ou runners.
 - **D42, texto do CA15:** o CA15 segue a D27. O gate não muda só para trocar um código já correto.
+- **D43, tentativa inválida sem bruto:** a reserva `lancada` cujo `extract` não produziu bruto pode ser registrada e encerrada como tentativa inválida, sem reconciliação, só quando todas as condições abaixo valem juntas. A decisão vem do aceite manual CA20/CA21 de 2026-11-30: um formato de transcrição não reconhecido deixou a reserva aberta, e o núcleo ficou indisponível no resto da série.
+  - **Condições (todas):**
+    1. **Atribuição inequívoca à sessão, à reserva, ao `nonce`, à rodada e à tentativa:**
+       - o artefato fica sob o diretório da sessão `CLAUDE_CODE_SESSION_ID`;
+       - a primeira mensagem do usuário no subagente contém o `nonce` da reserva `lancada`, e o `timestamp` dela é posterior ao `lancada_em`;
+       - todas as linhas que trazem `sessionId` ou `agentId` têm a mesma sessão e um só agente;
+       - a rodada e a tentativa são as da reserva, e o `review_input` foi montado com ela (`build --reserva`, D40).
+    2. **Encerramento positivo da execução:** o resultado da ferramenta Agent foi devolvido à sessão pai para aquele `agentId`, sem erro (sinal de D15). A ausência de falha não basta.
+    3. **Artefato custodiado e verificável:**
+       - a cópia do artefato nativo fica na custódia;
+       - o SHA-256 dela é igual ao `sha256_transcricao` da execução e ao `artefato_sha256` da referência de D40;
+       - a releitura da cópia pelo mesmo leitor reproduz a mesma atribuição e o mesmo motivo de falha.
+    4. **Nenhum candidato conflitante:** um único subagente da sessão tem o `nonce`, e todos os candidatos foram lidos, sem nenhum ilegível.
+    5. **Falha de extração registrada:**
+       - a saída do `extract` tem `status: null` e nenhum bruto;
+       - os motivos de falha vêm só da lista fechada `formato-desconhecido`, `bloco-ausente` e `blocos-multiplos`, que são falhas determinísticas sobre um artefato completo;
+       - qualquer outro motivo derruba a condição.
+    6. **Recuperação idempotente:**
+       - repetir qualquer passo dá o mesmo estado e o mesmo envelope;
+       - a retomada em `concluida`, `persistindo` ou `persistida` refaz o `put` pelo que foi custodiado, sem chamar o julgador nem o `extract` de novo;
+       - outro conteúdo para a mesma tentativa sai com 3.
+  - **Continuam pendentes até a reconciliação humana (D13):**
+    - artefato ausente ou ambíguo;
+    - subagente ainda ativo ou sem retorno à sessão pai;
+    - leitura que falha ou transitória (`fonte-indisponivel` ou candidato ilegível);
+    - artefato truncado;
+    - sessão, reserva ou atribuição divergentes;
+    - custódia não comprovada (cópia ausente ou SHA-256 diferente).
+
+    Nenhuma dessas situações é presumida como falha de extração.
+  - **Registro:**
+    - pela `store reserve --marcar concluida --sem-bruto`, a reserva passa a `concluida` com a cópia do artefato, a evidência de execução (D40) e a classificação (D38);
+    - o `store put --reserva <nonce>` grava um envelope `review_attempt` com estes campos:
+      - `estado: malformado`;
+      - `motivos: ["execucao-sem-bruto", <motivo do extract>]`;
+      - `resultado: null`;
+      - `falha: {codigos: <os mesmos>, tamanho_bruto: 0}`;
+      - `sha256_bruto` igual ao SHA-256 de zero bytes.
+    - depois, o `put` fecha a reserva (`persistindo`, `persistida` e `fechada`).
+  - **Por que `malformado` e `execucao-sem-bruto`:**
+    - o bruto que chega ao `store` é a sequência vazia, que não é JSON. Esse é exatamente o `malformado` do ADR 0027 ("JSON inválido ou fora do esquema", com registro de falha) e do CA7 da SPEC-134;
+    - os outros estados não cabem:
+      - `valido` e `julgamento-invalido` exigem um Review Result estruturalmente válido;
+      - `parcial` afirmaria um teto que não foi observado;
+      - `versao-desconhecida` exige um objeto lido com `kind` ou `version` desconhecidos;
+      - `recusado-confidencialidade` é só do segredo (D12) e tem esquema fechado;
+    - o envelope atual já comporta o registro: o `estado` está no enum, `motivos` e `falha.codigos` são listas de texto, `tamanho_bruto` aceita 0, e o hash de zero bytes tem o formato exigido;
+    - o leitor recalcula `malformado` como `malformado`, porque o estado gravado só restringe (P5);
+    - `execucao-sem-bruto` separa, na auditoria, a falha da extração do JSON inválido escrito pelo julgador. É motivo do envelope, não código do catálogo do gate, que não muda;
+    - **sem mudança de esquema:** o envelope, a reserva publicada, o `review_input` e a saída do `extract` ficam como estão. O único acréscimo é o arquivo lateral `<nonce>.artefato`, fora do formato publicado, como os de D38 e D40.
+  - **Sem autoridade e sem efeito novo:**
+    - **Autoridade:**
+      - o envelope nunca é `valido` e nunca é selecionado como anterior válido. Não fornece IDs nem evidência (D22, ADR 0027);
+      - o gate dá `resultado-invalido` e `execucao-nao-confirmada` (I7, I8), e a evidência sem bruto não é coerente (D40);
+      - como tentativa posterior, ela supera as anteriores (`tentativa-superada` ou `rodada-superada`; D27, I1, P4). Nenhum julgamento anterior é restaurado ou volta a autorizar.
+    - **Contagem:**
+      - a tentativa entra no histórico, na âncora e nas transições de head da contagem, como qualquer tentativa;
+      - não conta como correção, não abre ciclo nem rodada e não reinicia orçamento (D14, D23).
+    - **Por modo:**
+      - em `sombra`, `efeitos_legado: []`. O legado não muda, e o núcleo não chama o julgador de novo (D11);
+      - em `concordancia`, vale a linha já existente do julgador inválido: repete na mesma rodada na 1ª vez e vai a `escalonado` na 2ª, sem `pronto-revisao`.
+  - **Não é reconciliação:**
+    - a D43 não usa `abandonada` nem `store reconcile` e não amplia a autoridade do agente;
+    - sem todas as condições, a reserva fica como está;
+    - limite declarado: com o mesmo UID, um processo pode fabricar artefato e custódia de forma coordenada (D12, D13).
+  - **Alcance:**
+    - vale para o leitor do Claude Code;
+    - os leitores sintéticos do OpenCode e do Antigravity (CA13) ficam fora, porque não têm o sinal positivo de encerramento;
+    - o reconhecimento de formatos novos continua sendo um ajuste do leitor (D15), e a D43 não o substitui.
 
 Nesta spec, `Dn` sem qualificação é uma decisão desta spec. As decisões da SPEC-134 aparecem como "D14 da SPEC-134" e "D15 da SPEC-134".
 
@@ -565,13 +640,15 @@ Nesta spec, `Dn` sem qualificação é uma decisão desta spec. As decisões da 
 3. **ADR 0027:** o snapshot verificado com âncora e ponteiros (D12), os estados da reserva e a reconciliação de autoridade limitada (D13), o destino `https` controlado (D17), a política em `.fabrica/revisoes.json` lida da `main` (D9), a saída 12 e a remoção da frase "Até a #262, o script só aceita um remoto local de teste".
 5. **ADR 0027 (D38, D39, D41):** a classificação custodiada na reserva, o `inicio` da âncora e a pendência da publicação remota das reservas.
 6. **ADR 0024, seção 9 (D40):** a referência compacta da evidência de execução, além de fonte, `id` e `status`.
+7. **ADR 0027 (D43):** a passagem de `lancada` a `concluida` sem bruto, com as condições da D43, e o motivo `execucao-sem-bruto` no estado `malformado`.
 
 **Relação com os ADRs no portão de 2026-11-30 (D35):** este portão não altera o ADR 0024 nem o ADR 0027, e os dois seguem `proposto`. As D27–D42 não contradizem o texto vigente deles:
 - a D40 só restringe a seção 9 do ADR 0024 (execução sem evidência vinculada não autoriza);
 - a D37 preenche o ponto deixado em aberto na seção 2 do ADR 0024 (quem registra a identidade aprovada);
-- a D38 e a D39 detalham a idempotência e a continuidade do ADR 0027 sem mudar o formato publicado dos envelopes.
+- a D38 e a D39 detalham a idempotência e a continuidade do ADR 0027 sem mudar o formato publicado dos envelopes;
+- a D43 usa o estado `malformado` do ADR 0027 como ele está (JSON inválido, com registro de falha) e acrescenta uma transição à reserva, sem mudar o formato publicado dela nem o dos envelopes.
 
-Os itens 1–6 acima são aplicados com a 262.3, depois de aprovação própria.
+Os itens 1–6 acima são aplicados com a 262.3, e o item 7 com a implementação da D43, cada um depois de aprovação própria.
 
 **Fontes da documentação:**
 - `gh 2.105.0`: `gh api --help` (`--jq`, `--method`) e `gh pr view --help` (`comments`, `headRefOid`, `number`).
@@ -677,3 +754,14 @@ O Execution Result v1 e o Usage Record v1 não mudam. A linha de custo continua 
   - **Decisões incluídas:** D27–D30 (decididas durante a 262.2), D31–D35 (portão da 262.2) e D36–D42 (respostas às propostas do handoff da 262.3).
   - **Textos ajustados:** D12 (`ok-sem-ancora-previa`), D13 (`concluida`), CA14 (acréscimos da D38 e da pendência remota, sem retirar nada), CA15 (D42), CA20 (cenário obrigatório de revogação posterior ao julgamento), as interfaces e o "Ajuste proposto aos ADRs".
   - **Nova tabela:** "Situação dos critérios no portão normativo de 2026-11-30". D1–D26, os critérios anteriores, I1–I21, P1–P8 e os requisitos A–G ficam.
+- 2026-11-30: revisão normativa pedida pelo usuário depois do aceite manual CA20/CA21, que terminou sem aceite do CA21 e com aceite parcial do CA20. Feita sobre o commit `bbd3ea5`, sem mudança de código.
+  - **Decisão incluída:** D43, tentativa inválida sem bruto. É a única correção do diagnóstico da campanha que exige revisão normativa.
+  - **Textos ajustados:**
+    - duas linhas na matriz por modo e falha;
+    - o passo 5 do fluxo de uma rodada;
+    - a tabela de D13 (`lancada` e `concluida`);
+    - as interfaces e as extensões da custódia;
+    - a relação com os ADRs e o item 7 do ajuste ao ADR 0027.
+  - **CA novo:** CA28.
+  - **O que fica:** CA1–CA27, D1–D42, I1–I21, P1–P8, o catálogo do gate e os esquemas do envelope, da reserva publicada, do `review_input` e da saída do `extract`.
+  - **Fora desta revisão:** a correção do leitor do Claude Code 2.1.332 e a dos comandos da coordenação, que não exigem revisão normativa.
