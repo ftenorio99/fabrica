@@ -471,32 +471,60 @@ check CA24 "paridade: os harnesses da coordenação são os do extract, e o Code
 check CA24 "paridade: o OpenCode lê o revisor e as skills do próprio repositório (sem cópia a manter)" sim \
   "$(grep -q 'join(root, "agents", "revisor.md")' "$raiz/opencode/server.ts" && grep -q 'join(root, "skills", folder, "SKILL.md")' "$raiz/opencode/server.ts" && echo sim)"
 
-# CA24: a `version` só sobe no portão de publicação, um minor acima da `main` efetiva. Antes dele, os dois
-# manifestos (Claude e Codex) têm a mesma `version`, igual à da `main` já integrada à branch: a do merge-base
-# com a `main` mais recente conhecida (origin/main ou main). A base vem do Git, nunca de um literal da versão
-# corrente, para a verificação sobreviver à `main` avançando. Sem a `main` no histórico local (o clone raso do
-# CI), não há base: só a paridade é conferida, e o incremento fica com o publication-check do portão.
-versao_vs_base() { # versao_vs_base <repo>: igual <v> | incremento <base> <head> | divergente <claude> <codex> | sem-base
-  local r="$1" c x ref mb base="" v
-  c="$(jq -r .version "$r/.claude-plugin/plugin.json")"; x="$(jq -r .version "$r/codex/plugin.json")"
+# CA24: a `version` só sobe no portão de publicação, um minor acima da `main` efetiva, com o mesmo valor
+# nos manifestos do Claude e do Codex. A regressão padrão confere sempre a paridade e a validade semver,
+# sem depender de refs locais potencialmente desatualizadas ou ausentes no clone raso do CI. A verificação
+# contextual contra a baseline real usa FABRICA_CA24_BASELINE (SHA ou ref explícita) e FABRICA_CA24_POLITICA
+# (same|bump), sem inferir autorização humana pelo formato do commit ou pela versão.
+versao_ca24() { # versao_ca24 <repo> [baseline_ref] [same|bump]
+  local r="$1" base_ref="${2-}" politica="${3:-same}" c x mb v esperado changed
+  c="$(jq -r .version "$r/.claude-plugin/plugin.json")"
+  x="$(jq -r .version "$r/codex/plugin.json")"
+  if [[ ! $c =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! $x =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "invalida $c $x"; return
+  fi
   [[ "$c" == "$x" ]] || { echo "divergente $c $x"; return; }
-  for ref in refs/remotes/origin/main refs/heads/main; do
-    mb="$(git -C "$r" merge-base HEAD "$ref" 2>/dev/null)" || continue
-    if [[ -z $base ]] || git -C "$r" merge-base --is-ancestor "$base" "$mb"; then base="$mb"; fi
-  done
-  [[ -n $base ]] || { echo sem-base; return; }
-  v="$(git -C "$r" show "$base:.claude-plugin/plugin.json" | jq -r .version)"
-  [[ "$c" == "$v" ]] && echo "igual $c" || echo "incremento $v $c"
+  [[ -n $base_ref ]] || { echo "sem-base-explicita $c"; return; }
+  mb="$(git -C "$r" merge-base HEAD "$base_ref" 2>/dev/null)" || { echo base-indisponivel; return; }
+  v="$(git -C "$r" show "$mb:.claude-plugin/plugin.json" 2>/dev/null | jq -r .version)" || { echo base-indisponivel; return; }
+  if [[ $politica == same ]]; then
+    [[ "$c" == "$v" ]] && echo "igual $c" || echo "incremento $v $c"
+    return
+  fi
+  [[ $politica == bump ]] || { echo "politica-invalida $politica"; return; }
+  esperado="$(python3 -I -c 'import sys; a,b,_=map(int,sys.argv[1].split(".")); print(f"{a}.{b+1}.0")' "$v")"
+  [[ "$c" == "$esperado" ]] || { echo "bump-invalido $v $c $esperado"; return; }
+  changed="$(git -C "$r" diff-tree --no-commit-id --name-only -r HEAD 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')"
+  if [[ "$changed" != ".claude-plugin/plugin.json codex/plugin.json " ]] || ! python3 -I -c '
+import json, subprocess, sys
+r = sys.argv[1]
+for p in (".claude-plugin/plugin.json", "codex/plugin.json"):
+    old = json.loads(subprocess.check_output(["git", "-C", r, "show", f"HEAD~1:{p}"]))
+    new = json.loads(open(f"{r}/{p}").read())
+    old.pop("version", None); new.pop("version", None)
+    if old != new: sys.exit(1)
+' "$r"; then
+    echo "commit-nao-exclusivo $v $c"; return
+  fi
+  echo "bump-valido $v $c"
 }
-vb="$(versao_vs_base "$raiz")"
-if [[ $vb == sem-base ]]; then
-  check CA24 "versão: manifestos em paridade; sem a main no histórico local, o incremento fica com o portão de publicação" sem-base "$vb"
+
+ca24_pol="${FABRICA_CA24_POLITICA:-same}"
+ca24_base="${FABRICA_CA24_BASELINE-}"
+vb="$(versao_ca24 "$raiz" "$ca24_base" "$ca24_pol")"
+if [[ -z $ca24_base ]]; then
+  check CA24 "paridade e semver dos manifestos conferidas (verificação contextual omitida sem FABRICA_CA24_BASELINE)" \
+    "sem-base-explicita $(jq -r .version "$raiz/.claude-plugin/plugin.json")" "$vb"
+  printf 'info  CA24  ausência de evidência contextual: defina FABRICA_CA24_BASELINE=<sha|ref> e FABRICA_CA24_POLITICA=same|bump\n'
+elif [[ $ca24_pol == bump ]]; then
+  check CA24 "versão do plugin: incremento exclusivo de um minor a partir da baseline explícita ($ca24_base)" \
+    "bump-valido" "${vb%% *}"
 else
-  check CA24 "versão do plugin inalterada antes do portão de publicação: a da main integrada, nos dois manifestos" \
+  check CA24 "versão do plugin igual à baseline explícita ($ca24_base), nos dois manifestos" \
     "igual $(jq -r .version "$raiz/.claude-plugin/plugin.json")" "$vb"
 fi
 
-# A mesma verificação sobre um repositório sintético, com versões fictícias (desacopladas da versão da fabrica).
+# A mesma lógica sobre repositório sintético, com versões fictícias (desacopladas da versão real da Fábrica).
 vr="$tmp/versao"; git init -q -b main "$vr"; mkdir -p "$vr/.claude-plugin" "$vr/codex"
 manifestos() { # manifestos <claude> [codex]
   printf '{"name":"fabrica","version":"%s"}\n' "$1" >"$vr/.claude-plugin/plugin.json"
@@ -505,28 +533,48 @@ manifestos() { # manifestos <claude> [codex]
 commit_vr() { git -C "$vr" add -A && git -C "$vr" commit -qm "$1"; }
 manifestos 2.9.9; commit_vr base
 git -C "$vr" switch -qc feat/1-x; echo x >"$vr/x"; commit_vr feat
-check CA24 "fixture: branch que não mexe na versão fica igual à base" "igual 2.9.9" "$(versao_vs_base "$vr")"
+check CA24 "fixture: versão igual à baseline explícita (same)" "igual 2.9.9" "$(versao_ca24 "$vr" main same)"
 manifestos 2.10.0
-check CA24 "fixture: incremento antes do portão é recusado, mesmo com os dois manifestos iguais" "incremento 2.9.9 2.10.0" "$(versao_vs_base "$vr")"
+check CA24 "fixture: incremento prematuro em verificação contextual same é recusado" "incremento 2.9.9 2.10.0" "$(versao_ca24 "$vr" main same)"
 manifestos 2.9.9 2.10.0
-check CA24 "fixture: manifestos do Claude e do Codex divergentes são recusados" "divergente 2.9.9 2.10.0" "$(versao_vs_base "$vr")"
+check CA24 "fixture: manifestos divergentes são recusados (com ou sem baseline)" "divergente 2.9.9 2.10.0" "$(versao_ca24 "$vr" "" same)"
 git -C "$vr" checkout -q -- .
 git -C "$vr" switch -q main; manifestos 2.10.0; commit_vr "main 2.10.0"; git -C "$vr" switch -q feat/1-x
-check CA24 "fixture: a main avançou sem integração; a base é o merge-base, não a ponta da main" "igual 2.9.9" "$(versao_vs_base "$vr")"
+check CA24 "fixture: main avançada sem integração; merge-base preserva 2.9.9" "igual 2.9.9" "$(versao_ca24 "$vr" main same)"
 git -C "$vr" merge -q --no-edit main
-check CA24 "fixture: depois de integrar a main, a versão herdada dela passa" "igual 2.10.0" "$(versao_vs_base "$vr")"
+check CA24 "fixture: main avançada e integrada herda 2.10.0" "igual 2.10.0" "$(versao_ca24 "$vr" main same)"
 nova="$(git -C "$vr" rev-parse main)" velha="$(git -C "$vr" rev-parse main~1)"
-git -C "$vr" update-ref refs/remotes/origin/main "$nova"; git -C "$vr" update-ref refs/heads/main "$velha"
-check CA24 "fixture: main local desatualizada; vale o merge-base mais recente (origin/main)" "igual 2.10.0" "$(versao_vs_base "$vr")"
-git -C "$vr" update-ref refs/remotes/origin/main "$velha"; git -C "$vr" update-ref refs/heads/main "$nova"
-check CA24 "fixture: origin/main desatualizada; vale o merge-base mais recente (main)" "igual 2.10.0" "$(versao_vs_base "$vr")"
-manifestos 2.11.0
-check CA24 "fixture: incremento depois da integração também é recusado" "incremento 2.10.0 2.11.0" "$(versao_vs_base "$vr")"
-git -C "$vr" checkout -q -- .
-git -C "$vr" update-ref -d refs/heads/main; git -C "$vr" update-ref -d refs/remotes/origin/main
-check CA24 "fixture: sem a main no histórico local (clone raso), não há base" sem-base "$(versao_vs_base "$vr")"
+git -C "$vr" update-ref refs/heads/main "$velha"
+check CA24 "fixture: ref local main desatualizada é ignorada quando baseline explícita é o SHA autorizado" "igual 2.10.0" "$(versao_ca24 "$vr" "$nova" same)"
+check CA24 "fixture: sem baseline explícita, ref local desatualizada não gera falso positivo" "sem-base-explicita 2.10.0" "$(versao_ca24 "$vr" "" same)"
+git -C "$vr" update-ref refs/heads/main "$nova"
+# Cenários de publicação (bump de exatamente +1 minor em commit filho exclusivo)
+manifestos 2.11.0; commit_vr "chore: bump 2.11.0"
+check CA24 "fixture: incremento legítimo de um minor em commit exclusivo passa em bump" "bump-valido 2.10.0 2.11.0" "$(versao_ca24 "$vr" main bump)"
+check CA24 "fixture: após bump legítimo, regressão padrão (sem baseline explícita) continua verde" "sem-base-explicita 2.11.0" "$(versao_ca24 "$vr" "" same)"
+git -C "$vr" reset -q --hard HEAD~1
+manifestos 2.10.1; commit_vr "bump patch"
+check CA24 "fixture: incremento patch (2.10.1) é recusado pelo CA24" "bump-invalido 2.10.0 2.10.1 2.11.0" "$(versao_ca24 "$vr" main bump)"
+git -C "$vr" reset -q --hard HEAD~1
+manifestos 2.12.0; commit_vr "bump +2 minor"
+check CA24 "fixture: incremento +2 minor (2.12.0) é recusado pelo CA24" "bump-invalido 2.10.0 2.12.0 2.11.0" "$(versao_ca24 "$vr" main bump)"
+git -C "$vr" reset -q --hard HEAD~1
+manifestos 3.0.0; commit_vr "bump major"
+check CA24 "fixture: incremento major (3.0.0) é recusado pelo CA24" "bump-invalido 2.10.0 3.0.0 2.11.0" "$(versao_ca24 "$vr" main bump)"
+git -C "$vr" reset -q --hard HEAD~1
+echo extra >"$vr/extra"; manifestos 2.11.0; commit_vr "bump nao exclusivo"
+check CA24 "fixture: commit de bump que altera outro arquivo é recusado" "commit-nao-exclusivo 2.10.0 2.11.0" "$(versao_ca24 "$vr" main bump)"
+git -C "$vr" reset -q --hard HEAD~1
+printf '{"name":"outro","version":"2.11.0"}\n' >"$vr/.claude-plugin/plugin.json"
+printf '{"name":"fabrica","version":"2.11.0"}\n' >"$vr/codex/plugin.json"
+commit_vr "bump campo extra"
+check CA24 "fixture: commit de bump que altera outro campo do manifesto é recusado" "commit-nao-exclusivo 2.10.0 2.11.0" "$(versao_ca24 "$vr" main bump)"
+git -C "$vr" reset -q --hard HEAD~1
+git -C "$vr" update-ref -d refs/heads/main
+check CA24 "fixture: clone raso sem baseline explícita retorna sem-base-explicita" "sem-base-explicita 2.10.0" "$(versao_ca24 "$vr" "" same)"
+check CA24 "fixture: clone raso com baseline explícita indisponível falha fechado" "base-indisponivel" "$(versao_ca24 "$vr" main same)"
 manifestos 2.10.0 2.10.1
-check CA24 "fixture: sem base, a divergência dos manifestos continua recusada" "divergente 2.10.0 2.10.1" "$(versao_vs_base "$vr")"
+check CA24 "fixture: sem baseline, divergência dos manifestos continua recusada" "divergente 2.10.0 2.10.1" "$(versao_ca24 "$vr" "" same)"
 
 echo
 echo "$((total - failures))/$total verificações passaram"
