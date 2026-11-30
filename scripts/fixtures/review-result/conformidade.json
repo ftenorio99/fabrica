@@ -680,12 +680,25 @@
       "requisito": "Cenário adversarial C27 do ADR 0024.",
       "testes": [
         {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "spec curta editada depois da aprovação, julgada já editada: spec-diverge (C27)"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "spec curta editada depois do julgamento: spec-diverge (C27)"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "spec curta com o hash aprovado: sem bloqueio de spec (controle do C27)"
+        },
+        {
           "arquivo": "scripts/test-review-input.sh",
           "verificacao": "nenhum pedido fabrica:spec antes do evento: spec-indeterminada"
         }
       ],
-      "marca": "fora: B3",
-      "motivo": "a SPEC-262 só monta a spec completa; uma issue de atalho (spec curta, sem fabrica:spec) fica spec-indeterminada e nunca autoriza; a identidade da spec curta no núcleo fica para a conformidade plena do ADR 0024"
+      "marca": null,
+      "motivo": null,
+      "lacuna": "o build da SPEC-262 só monta a spec completa, e a D16/D37 só definem a aprovação pelo comentário fabrica:spec. Não há produtor da identidade da spec curta (comentario_id e hash_conteudo) nem fonte da aprovação dela: uma issue de atalho fica spec-indeterminada e nunca autoriza, nem depois de reaprovada. Nenhuma marca do CA25 descreve isso: não é a #263 nem a B3, e nenhuma autorização a fecha. Fica para uma spec própria, sem dependência inventada"
     },
     {
       "id": "ADR0024-C28",
@@ -1154,5 +1167,46 @@
       "marca": "condicionado: PR de ativação separado, com os três harnesses comprovados e autorização na issue",
       "motivo": "a ativação da concordancia não faz parte do PR desta issue"
     }
-  ]
+  ],
+  "execucoes": [
+    {
+      "id": "262.3-consolidada",
+      "commit": "2fc3adf",
+      "escopo": "as 36 suítes scripts/test-*.sh do CI, as propriedades do gate e o codex/test-codex.py",
+      "resultados": {
+        "scripts/test-review-execution.sh": "151/151",
+        "scripts/test-review-gate-properties.py": "596237/596237",
+        "scripts/test-review-input.sh": "309/309",
+        "scripts/test-review-result.sh": "788/790",
+        "scripts/test-revisar-coordenacao.sh": "77/77",
+        "scripts/test-revisor-agent.sh": "43/43"
+      }
+    },
+    {
+      "id": "262.3-validacao-final",
+      "commit": "862b477",
+      "escopo": "só a suíte afetada pela correção do guarda do CA15",
+      "resultados": {
+        "scripts/test-review-result.sh": "790/790"
+      }
+    },
+    {
+      "id": "262.4-direcionada",
+      "commit": "df389e7",
+      "escopo": "só as suítes afetadas pelos ajustes dos ADRs e pela matriz",
+      "resultados": {
+        "scripts/test-review-result.sh": "801/801",
+        "scripts/test-revisar-coordenacao.sh": "77/77"
+      }
+    },
+    {
+      "id": "262.4-fechamento",
+      "commit": "checkpoint/262.4-c-fechamento",
+      "escopo": "só a suíte afetada pelo C27 e pelo registro das execuções, sobre a árvore deste checkpoint",
+      "resultados": {
+        "scripts/test-review-result.sh": "808/808"
+      }
+    }
+  ],
+  "execucoes_nota": "Declaração do que rodou, conferida só na forma e na cobertura dos arquivos citados: o validador não reexecuta nada. A reprodução é o CI do PR. Resultado é verificações aprovadas/total, e vale a última execução de cada arquivo."
 }

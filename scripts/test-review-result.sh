@@ -2482,6 +2482,27 @@ prop_out="$(python3 "$raiz/scripts/test-review-gate-properties.py" 2>&1)"; prop_
 printf '%s\n' "$prop_out" | grep -E '^(FALHOU|semente=|[0-9]+/[0-9]+ verifica|[0-9]+ falhas)' | head -20
 check CA9 "enumeração exaustiva, 10.000 séries aleatórias com semente fixa, pares da matriz, P1 a P8 (determinístico)" 0 "$prop_rc"
 
+echo "== SPEC-262.4: identidade da spec curta no núcleo (C27)"
+# O núcleo compara a spec curta pelo comentario_id e pelo hash_conteudo (seção 2 do ADR 0024). O build
+# da SPEC-262 só monta a spec completa: uma issue de atalho fica spec-indeterminada (test-review-input.sh).
+c27_py="$(cat <<'PY'
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("rrmod", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+ent = json.load(open(sys.argv[2], encoding="utf-8")); caso = sys.argv[3]
+HA, HB = "a" * 64, "b" * 64
+def curta(h): return {"tipo": "curta", "caminho": None, "blob": None, "comentario_id": 5001, "hash_conteudo": h}
+ent["spec_aprovada"] = {"blob": None, "comentario_id": 5001, "hash_conteudo": HA, "fonte": "registro da aprovação"}
+julgada, atual = {"controle": (HA, HA), "editada": (HB, HB), "editada-depois": (HA, HB)}[caso]
+ent["spec"] = curta(atual)
+print(",".join(sorted(m._codigos_spec({"spec": curta(julgada)}, ent, None, ent["labels"]))))
+PY
+)"
+c27() { python3 -I -c "$c27_py" "$script" "$fx/entrada-r2.json" "$1"; }
+check CA8 "spec curta com o hash aprovado: sem bloqueio de spec (controle do C27)" "" "$(c27 controle)"
+check CA8 "spec curta editada depois da aprovação, julgada já editada: spec-diverge (C27)" "spec-diverge" "$(c27 editada)"
+check CA8 "spec curta editada depois do julgamento: spec-diverge (C27)" "spec-diverge" "$(c27 editada-depois)"
+
 echo "== SPEC-262.4: matriz de conformidade com os ADRs 0024 e 0027 (CA25)"
 # scripts/fixtures/review-result/conformidade.json liga cada item normativo e cada CA a verificações
 # existentes (arquivo e trecho literal da descrição) ou a uma marca fechada com motivo. O validador
@@ -2534,6 +2555,29 @@ for h in ("claude-code", "opencode", "antigravity"):
     if not (isinstance(x.get("natureza"), str) and x["natureza"]): erros.append(f"{h}: sem natureza da evidência")
     if x.get("suporte") == "comprovado" and x.get("natureza") != "nativa-observada":
         erros.append(f"{h}: comprovado exige evidência nativa-observada")
+# lacuna: o que a SPEC não cobre e nenhuma marca descreve; registro, nunca no lugar de teste ou marca
+for e in d["itens"] + d["criterios"]:
+    rot = e.get("id") or e.get("ca")
+    if "lacuna" in e and not (isinstance(e["lacuna"], str) and e["lacuna"].strip()):
+        erros.append(f"{rot}: lacuna vazia")
+    if e.get("lacuna") and not (e.get("testes") or e.get("marca")):
+        erros.append(f"{rot}: lacuna sem teste nem marca")
+# referência (o teste existe) é diferente de execução (o teste rodou e passou num commit registrado)
+ultima = {}
+for x in d.get("execucoes") or []:
+    if not (isinstance(x.get("commit"), str) and re.fullmatch(r"[0-9a-f]{7,40}|checkpoint/[0-9a-z.-]+", x["commit"])):
+        erros.append(f"execução {x.get('id')!r}: commit fora do formato"); continue
+    for a, r in (x.get("resultados") or {}).items():
+        mm = re.fullmatch(r"(\d+)/(\d+)", r) if isinstance(r, str) else None
+        if not mm:
+            erros.append(f"execução {x.get('id')!r}: resultado fora do formato em {a}"); continue
+        ultima[a] = (x["id"], mm.group(1) == mm.group(2) and int(mm.group(2)) > 0)
+citados = sorted({t.get("arquivo") for e in d["itens"] + d["criterios"] for t in e.get("testes") or []} - {None})
+for a in citados:
+    if a not in ultima:
+        erros.append(f"referência sem execução registrada: {a}")
+    elif not ultima[a][1]:
+        erros.append(f"última execução registrada não passou: {a} ({ultima[a][0]})")
 print("\n".join(erros))
 PY
 )"
@@ -2555,6 +2599,14 @@ jq 'del(.itens[]|select(.id=="ADR0024-C17"))' "$cfx" >"$tmp/cf6.json"
 check CA25 "cenário adversarial ausente da matriz: falha" "item normativo ausente: ADR0024-C17" "$(conf "$tmp/cf6.json")"
 jq '(.harnesses[]|select(.harness=="opencode")|.suporte)="comprovado"' "$cfx" >"$tmp/cf7.json"
 check CA25 "harness comprovado com evidência sintética: falha" "opencode: comprovado exige evidência nativa-observada" "$(conf "$tmp/cf7.json")"
+jq '.execucoes|=map(.resultados|=del(.["scripts/test-revisor-agent.sh"]))' "$cfx" >"$tmp/cf8.json"
+check CA25 "teste referenciado sem execução registrada: falha" "referência sem execução registrada: scripts/test-revisor-agent.sh" "$(conf "$tmp/cf8.json")"
+jq '.execucoes+=[{"id":"x","commit":"abcdef0","resultados":{"scripts/test-review-input.sh":"308/309"}}]' "$cfx" >"$tmp/cf9.json"
+check CA25 "última execução registrada que não passou: falha" "última execução registrada não passou: scripts/test-review-input.sh (x)" "$(conf "$tmp/cf9.json")"
+jq '(.itens[]|select(.id=="ADR0024-C27")) |= (.testes=[] | .marca=null)' "$cfx" >"$tmp/cf10.json"
+check CA25 "lacuna não substitui teste nem marca: falha" sim "$(conf "$tmp/cf10.json" | grep -q '^ADR0024-C27: lacuna sem teste nem marca' && echo sim)"
+check CA25 "C27: testes do núcleo e da falha fechada, sem marca, com a lacuna do produtor registrada" "4 null sim" \
+  "$(jq -r '.itens[]|select(.id=="ADR0024-C27")|"\(.testes|length) \(.marca) \(if (.lacuna//"")|test("build") then "sim" else "não" end)"' "$cfx")"
 check CA25 "os três harnesses continuam nao-comprovado, com a natureza da evidência" "claude-code:nao-comprovado:sintetica opencode:nao-comprovado:sintetica antigravity:nao-comprovado:sintetica" \
   "$(jq -r '[.harnesses[]|select(.harness!="codex")|"\(.harness):\(.suporte):\(.natureza)"]|join(" ")' "$cfx")"
 check CA25 "as pendências condicionadas estão marcadas (CA12, CA13, CA14, CA18, CA20, CA21, CA24, CA26, CA27)" "" \
