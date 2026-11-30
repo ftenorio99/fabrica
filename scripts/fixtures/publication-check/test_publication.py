@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""Fixtures offline da SPEC-270."""
+
+import ctypes
+import errno
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[3]
+MODULE = importlib.util.spec_from_file_location("publication_check", ROOT / "scripts/publication-check.py")
+p = importlib.util.module_from_spec(MODULE)
+MODULE.loader.exec_module(p)
+BRANCH = "feat/42-confere-publicacao"
+TAG = "refs/tags/checkpoint/42-candidato"
+ISSUE = f"repos/{p.REPO}/issues/42"
+API = f"repos/{p.REPO}"
+OWNER = 36052283
+SENTINEL = "dado-neutro-8dad975cf8"
+ENV = p.isolated_env()
+WHEN = "2026-11-30T10:00:00Z"
+LATER = "2026-11-30T10:01:00Z"
+LATEST = "2026-11-30T10:02:00Z"
+
+
+def deny_network():
+    # A regra é herdada por Git, gh simulado e pelo builder das fixtures.
+    lib = ctypes.CDLL("libseccomp.so.2")
+    lib.seccomp_init.argtypes = [ctypes.c_uint32]
+    lib.seccomp_init.restype = ctypes.c_void_p
+    lib.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
+    lib.seccomp_rule_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint]
+    lib.seccomp_load.argtypes = [ctypes.c_void_p]
+    lib.seccomp_release.argtypes = [ctypes.c_void_p]
+    ctx = lib.seccomp_init(0x7fff0000)
+    if not ctx:
+        raise RuntimeError("filtro offline indisponível")
+    try:
+        for syscall in (b"socket", b"connect", b"io_uring_setup"):
+            number = lib.seccomp_syscall_resolve_name(syscall)
+            if lib.seccomp_rule_add(ctx, 0x00050000 | errno.EACCES, number, 0):
+                raise RuntimeError("regra offline indisponível")
+        if lib.seccomp_load(ctx):
+            raise RuntimeError("isolamento offline indisponível")
+    finally:
+        lib.seccomp_release(ctx)
+
+
+def git(cwd, *args):
+    result = subprocess.run(["git", *args], cwd=cwd, env=ENV, capture_output=True, check=True)
+    return result.stdout.decode("utf-8").strip()
+
+
+def ref(branch, oid):
+    return {"ref": f"refs/heads/{branch}", "object": {"type": "commit", "sha": oid}}
+
+
+def comment(ident, body, when=WHEN, author=OWNER):
+    return {"id": ident, "created_at": when, "updated_at": when, "body": body, "user": {"id": author}}
+
+
+def label(ident, state="labeled", when=LATEST):
+    return {"id": ident, "event": state, "created_at": when,
+            "label": {"name": "spec-aprovada"}, "actor": {"id": OWNER}}
+
+
+class OfflineTools(p.Tools):
+    def __init__(self, scratch, responses):
+        super().__init__(scratch)
+        self.responses = responses
+        self.calls = []
+
+    def api(self, endpoint, **kwargs):
+        self.api_requests += 1
+        self.calls.append((endpoint, kwargs))
+        if endpoint not in self.responses:
+            raise AssertionError(f"unexpected local fixture query {endpoint}")
+        value = self.responses[endpoint]
+        return value() if callable(value) else value
+
+
+class PreflightTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.temp = Path(self.temp.name)
+        self.home = self.temp / "home"
+        self.home.mkdir()
+        env = patch.dict(os.environ, {"HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.clone = self.temp / "clone"
+        self.clone.mkdir()
+        self.scratch = self.temp / "scratch"
+        self.scratch.mkdir(mode=0o700)
+        git(self.clone, "init", "-b", "main", "--template=")
+        git(self.clone, "config", "user.name", "Pessoa da fixture")
+        git(self.clone, "config", "user.email", "fixture@example.invalid")
+        git(self.clone, "remote", "add", "origin", f"https://github.com/{p.REPO}.git")
+        paths = set(json.loads((ROOT / "codex/resources.json").read_bytes())["files"])
+        paths.update((*p.MANIFESTS, p.BUILDER, ".claude-plugin/marketplace.json", "codex/resources.json"))
+        for name in paths:
+            target = self.clone / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, target)
+        (self.clone / ".gitignore").write_text(".worktrees/\nignored.txt\n")
+        git(self.clone, "add", ".")
+        git(self.clone, "commit", "-m", "baseline")
+        self.base = git(self.clone, "rev-parse", "HEAD")
+        self.worktree = self.clone / ".worktrees/42"
+        git(self.clone, "worktree", "add", "-b", BRANCH, self.worktree, self.base)
+        self.spec = self.worktree / "specs/SPEC-42.md"
+        self.spec.parent.mkdir(exist_ok=True)
+        self.spec.write_text("# Spec aprovada\n")
+        (self.worktree / "feature.txt").write_text("candidato\n")
+        self.commit()
+        self.anchor()
+        self.responses = {
+            API: {"id": p.REPO_ID, "full_name": p.REPO, "owner": {"id": OWNER}},
+            API + "/git/ref/heads/main": ref("main", self.base),
+            API + f"/git/matching-refs/heads/{BRANCH}?per_page=100": [[]],
+            ISSUE: {"state": "open", "number": 42, "labels": [{"name": "spec-aprovada"}], "comments": 1},
+            ISSUE + "/comments?per_page=100": [[self.full_approval()]],
+            ISSUE + "/timeline?per_page=100": [[label(10)]],
+        }
+        self.args = SimpleNamespace(worktree=self.worktree, issue=42, branch=BRANCH, checkpoint=TAG,
+                                    baseline=self.base, candidate=self.head, head=self.head,
+                                    remote_head="absent", approval_comment=11,
+                                    expected_version="0.70.0", version_policy="same")
+
+    def commit(self):
+        git(self.worktree, "add", "-A")
+        git(self.worktree, "commit", "-m", "candidato")
+        self.head = git(self.worktree, "rev-parse", "HEAD")
+
+    def anchor(self):
+        git(self.worktree, "tag", "-f", "-a", TAG.removeprefix("refs/tags/"), self.head, "-m", "candidato")
+
+    def full_approval(self):
+        blob = p.sha_of_blob(self.spec.read_bytes())
+        return comment(11, f"{p.APPROVE} caminho=specs/SPEC-42.md blob={blob}", LATER)
+
+    def set_comments(self, *comments):
+        self.responses[ISSUE]["comments"] = len(comments)
+        self.responses[ISSUE + "/comments?per_page=100"] = [list(comments)]
+
+    def run_preflight(self):
+        obs = p.Observation("preflight", OfflineTools(self.scratch, self.responses), {})
+        p.preflight(obs, self.args)
+        return obs
+
+    def assert_outcome(self, status, reason):
+        with self.assertRaises(p.ObservationError) as captured:
+            self.run_preflight()
+        self.assertEqual((captured.exception.status, captured.exception.reason), (status, reason))
+
+    def snapshot(self):
+        common = self.clone / ".git"
+        candidates = [common / "worktrees/42/index"]
+        candidates.extend(path for folder in ("objects", "refs")
+                          for path in (common / folder).rglob("*") if path.is_file())
+        return {path.relative_to(common): hashlib.sha256(path.read_bytes()).digest()
+                for path in candidates}
+
+    def test_ca1_complete_and_ca2_original_git_untouched(self):
+        (self.worktree / "ignored.txt").write_text(SENTINEL)
+        snapshot = self.snapshot()
+        obs = self.run_preflight()
+        self.assertEqual(obs.identity["spec"]["blob"], p.sha_of_blob(self.spec.read_bytes()))
+        self.assertEqual(obs.identity["checkpoint"]["target"], self.head)
+        self.assertEqual(obs.identity["version"]["generated_marker"], "0.70.0")
+        self.assertEqual(snapshot, self.snapshot())
+        self.assertEqual(sum(endpoint == ISSUE for endpoint, _ in obs.tools.calls), 2)
+
+    def test_ca1_short_and_ca3_edited_short(self):
+        self.spec.unlink()
+        self.commit()
+        self.anchor()
+        self.args.head = self.args.candidate = self.head
+        body = "<!-- fabrica:triagem -->\n**Atalho:** sim\n### Spec curta\ncontrato\n"
+        triage = comment(9, body)
+        digest = hashlib.sha256(body.encode()).hexdigest()
+        approval = comment(11, f"{p.APPROVE} comentario=9 sha256={digest}", LATER)
+        self.set_comments(triage, approval)
+        self.assertEqual(self.run_preflight().identity["spec"]["content_sha256"], digest)
+        triage["updated_at"] = LATEST
+        self.assert_outcome("mismatch", "spec_curta_divergente")
+
+    def test_ca1_publication_commit_only_changes_versions(self):
+        for manifest in p.MANIFESTS:
+            path = self.worktree / manifest
+            value = json.loads(path.read_bytes())
+            value["version"] = "0.70.1"
+            path.write_text(json.dumps(value) + "\n")
+        self.commit()
+        self.args.head, self.args.expected_version, self.args.version_policy = self.head, "0.70.1", "bump"
+        obs = self.run_preflight()
+        self.assertEqual(obs.identity["checkpoint"]["target"], self.args.candidate)
+        self.assertEqual(obs.identity["version"]["generated_marker"], "0.70.1")
+        (self.worktree / "feature.txt").write_text("mudança de escopo\n")
+        self.commit()
+        self.args.head = self.head
+        self.assert_outcome("mismatch", "delta_publicacao_divergente")
+
+    def test_ca2_detects_dirty_index_and_assume_unchanged(self):
+        path = self.worktree / "feature.txt"
+        path.write_text("outro\n")
+        git(self.worktree, "add", "feature.txt")
+        self.assert_outcome("mismatch", "worktree_suja")
+        git(self.worktree, "reset", "--hard", "HEAD")
+        git(self.worktree, "update-index", "--assume-unchanged", "feature.txt")
+        path.write_text("outro\n")
+        self.assert_outcome("mismatch", "worktree_suja")
+
+    def test_ca2_untracked_branch_and_checkpoint(self):
+        path = self.worktree / "untracked.txt"
+        path.write_text("novo\n")
+        self.assert_outcome("mismatch", "worktree_suja")
+        path.unlink()
+        self.args.branch = "feat/42-outra"
+        self.assert_outcome("mismatch", "branch_local_divergente")
+        self.args.branch = BRANCH
+        git(self.worktree, "tag", "-f", "-a", TAG.removeprefix("refs/tags/"), self.base, "-m", "antigo")
+        self.assert_outcome("mismatch", "checkpoint_divergente")
+
+    def test_ca2_origin_worktree_remote_and_baseline(self):
+        git(self.clone, "remote", "set-url", "--push", "origin", "https://example.invalid/fabrica.git")
+        self.assert_outcome("mismatch", "origem_divergente")
+        git(self.clone, "config", "--unset", "remote.origin.pushurl")
+        self.args.worktree = self.clone
+        self.assert_outcome("mismatch", "worktree_divergente")
+        self.args.worktree = self.worktree
+        branch_endpoint = API + f"/git/matching-refs/heads/{BRANCH}?per_page=100"
+        self.responses[branch_endpoint] = [[ref(BRANCH, self.base)]]
+        self.assert_outcome("mismatch", "branch_remota_divergente")
+        self.responses[branch_endpoint] = [[]]
+        self.responses[API + "/git/ref/heads/main"] = ref("main", self.head)
+        snapshot = self.snapshot()
+        self.assert_outcome("mismatch", "baseline_divergente")
+        self.assertEqual(snapshot, self.snapshot())
+
+    def test_ca2_rereads_remote(self):
+        endpoint = API + "/git/ref/heads/main"
+        observations = iter((self.base, self.head))
+        self.responses[endpoint] = lambda: ref("main", next(observations))
+        self.assert_outcome("mismatch", "fontes_mudaram")
+
+    def test_ca3_approval_is_owner_label_and_exact_identity(self):
+        self.set_comments(comment(11, self.full_approval()["body"], LATER, author=1))
+        self.assert_outcome("inconclusive", "aprovacao_sem_identidade")
+        self.set_comments(comment(11, self.full_approval()["body"].replace(p.sha_of_blob(self.spec.read_bytes()),
+                                                                         "a" * 40), LATER))
+        self.assert_outcome("mismatch", "spec_divergente")
+        self.set_comments(self.full_approval())
+        self.responses[ISSUE + "/timeline?per_page=100"][0].append(label(12, "unlabeled"))
+        self.assert_outcome("mismatch", "aprovacao_ausente_ou_revogada")
+        self.responses[ISSUE + "/timeline?per_page=100"] = [[label(10)]]
+        self.set_comments(comment(12, self.full_approval()["body"], LATER))
+        self.assert_outcome("inconclusive", "comentario_aprovacao_divergente")
+
+    def test_ca3_quoted_or_agent_approval_is_not_a_declaration(self):
+        line = self.full_approval()["body"]
+        self.set_comments(comment(11, "~~~text\n" + line + "\n~~~"), comment(12, "<!-- fabrica:spec -->\n" + line))
+        self.assert_outcome("inconclusive", "aprovacao_sem_identidade")
+        item = self.full_approval()
+        self.set_comments(comment(11, item["body"] + "\n" + item["body"], LATER))
+        self.assert_outcome("inconclusive", "aprovacao_ambigua")
+
+    def prepare_change(self, path, content):
+        (self.worktree / path).write_text(content)
+        self.commit()
+        self.anchor()
+        self.args.head = self.args.candidate = self.head
+
+    def test_ca4_invalid_manifest_marketplace_and_inventory(self):
+        path = self.worktree / p.MANIFESTS[0]
+        original = path.read_text()
+        self.prepare_change(p.MANIFESTS[0], original.replace("0.70.0", "0.70.1"))
+        self.assert_outcome("mismatch", "manifestos_divergentes")
+        self.prepare_change(p.MANIFESTS[0], original)
+        self.args.version_policy = "bump"
+        self.assert_outcome("mismatch", "politica_versao_divergente")
+        self.args.version_policy = "same"
+        market = ".claude-plugin/marketplace.json"
+        original = (self.worktree / market).read_text()
+        self.prepare_change(market, original.replace('"./"', '"/tmp"'))
+        self.assert_outcome("mismatch", "marketplace_divergente")
+        self.prepare_change(market, original)
+        self.prepare_change("codex/resources.json", '{"files":["../../fora"]}')
+        self.assert_outcome("mismatch", "inventario_invalido")
+
+    def test_ca4_ca8_candidate_cannot_run_builder_filter_or_fsmonitor(self):
+        marker = self.temp / SENTINEL
+        hook = self.temp / "hook"
+        hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
+        hook.chmod(0o755)
+        git(self.clone, "config", "core.fsmonitor", str(hook))
+        git(self.clone, "config", "filter.exec.clean", str(hook))
+        (self.worktree / ".gitattributes").write_text("feature.txt filter=exec\n")
+        # Configuração usada apenas para criar a fixture é desativada no Git de preparação.
+        git(self.clone, "config", "--unset", "filter.exec.clean")
+        git(self.clone, "config", "--unset", "core.fsmonitor")
+        resource = "scripts/check-gh.sh"
+        self.prepare_change(resource, f"#!/bin/sh\ntouch {marker}\n")
+        git(self.clone, "config", "core.fsmonitor", str(hook))
+        git(self.clone, "config", "filter.exec.clean", str(hook))
+        with patch.dict(os.environ, {"PATH": str(self.temp), "BASH_ENV": str(hook),
+                                     "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.fsmonitor",
+                                     "GIT_CONFIG_VALUE_0": str(hook)}):
+            self.run_preflight()
+        self.assertFalse(marker.exists())
+        git(self.clone, "config", "--unset", "core.fsmonitor")
+        git(self.clone, "config", "--unset", "filter.exec.clean")
+        self.prepare_change(p.BUILDER, f"open({str(marker)!r}, 'w').close()\n")
+        self.assert_outcome("inconclusive", "builder_candidato_divergente")
+        self.assertFalse(marker.exists())
+
+
+if __name__ == "__main__":
+    deny_network()
+    unittest.main()
