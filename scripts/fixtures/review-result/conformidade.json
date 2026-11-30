@@ -3,8 +3,8 @@
   "version": 1,
   "spec": "SPEC-262",
   "spec_normativa": {
-    "commit": "bbd3ea524019978900b0ae6842af14286e0101be",
-    "blob": "10df53b3a696fea3bb18d47507ad5389437f2fca"
+    "commit": "94874cfcc2f266c5c5a042f1a27cc062b69215f6",
+    "blob": "8c8ab850908c4228105b9ed58d5f146d7c99086b"
   },
   "marcas": [
     "fora: #263",
@@ -804,6 +804,39 @@
       ],
       "marca": "condicionado: prova operacional com HTTPS real (CA18)",
       "motivo": "o transporte https é provado só com transporte simulado"
+    },
+    {
+      "id": "ADR0027-D43-sem-bruto",
+      "fonte": "ADR 0027, ajuste da SPEC-262 (D43)",
+      "requisito": "A reserva lancada sem bruto passa a concluida só com todas as condições da D43; o envelope é malformado com execucao-sem-bruto, sem autoridade; sem alguma condição, fica lancada até a reconciliação.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "a reserva passa a concluida sem bruto"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "envelope malformado, execucao-sem-bruto, sem resultado, bruto vazio"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "artefato ausente (nenhum candidato com o nonce)"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "sem autoridade: a anterior que aprovava fica superada e sem pronto (I1, P4)"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "cópia custodiada adulterada: o put sai com 4, a reserva fica concluida e o snapshot pendente"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "envelope: malformado, execucao-sem-bruto antes do motivo"
+        }
+      ],
+      "marca": null,
+      "motivo": null
     }
   ],
   "criterios": [
@@ -962,10 +995,18 @@
         {
           "arquivo": "scripts/test-review-execution.sh",
           "verificacao": "custódia: hash da transcrição confere"
+        },
+        {
+          "arquivo": "scripts/test-review-execution.sh",
+          "verificacao": "2.1.332: succeeded só pelos sinais positivos"
+        },
+        {
+          "arquivo": "scripts/test-review-execution.sh",
+          "verificacao": "tipo desconhecido sem timestamp: formato-desconhecido"
         }
       ],
       "marca": "condicionado: prova nativa autenticada do Claude Code",
-      "motivo": "captura de artefato real sob autorização; o formato da transcrição não é contrato estável"
+      "motivo": "captura de artefato real sob autorização; o formato da transcrição não é contrato estável. A campanha de 2026-11-30 achou a incompatibilidade com o Claude Code 2.1.332 (C262-01), corrigida e coberta com fixture sintética da mesma estrutura; a prova nativa autenticada continua pendente"
     },
     {
       "ca": "CA13",
@@ -1070,10 +1111,18 @@
         {
           "arquivo": "scripts/test-revisar-coordenacao.sh",
           "verificacao": "revogação 4-6/6, revogação, releitura e bloqueio"
+        },
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "R1 (primeira rodada): todos os blocos do documento saem com 0"
+        },
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "a tabela de falhas: cada decide traz --modo, --gate, --regra-atual e --put-saida"
         }
       ],
       "marca": "condicionado: aceite manual com o plugin (claude --plugin-dir, issue e PR de teste)",
-      "motivo": "a parte da skill com harness real depende de autorização"
+      "motivo": "a parte da skill com harness real depende de autorização. A campanha de 2026-11-30 deu aceite parcial (C262-03: comandos ambíguos, corrigidos e testados offline); o aceite manual continua pendente"
     },
     {
       "ca": "CA21",
@@ -1082,10 +1131,18 @@
         {
           "arquivo": "scripts/test-revisar-coordenacao.sh",
           "verificacao": "a rodada 2 traz cada achado da rodada 1 com o mesmo ID e o estado atual"
+        },
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "R2 (segunda rodada, ci-pendente): todos os blocos saem com 0"
+        },
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "R2: ANTERIOR é o envelope válido da R1 no snapshot do passo 1"
         }
       ],
       "marca": "condicionado: aceite manual com o plugin (o mesmo do CA20)",
-      "motivo": "a segunda rodada com o revisor real depende de autorização"
+      "motivo": "a segunda rodada com o revisor real depende de autorização. A campanha de 2026-11-30 não aceitou o CA21 (C262-01 e C262-02, corrigidos e testados offline); o aceite manual continua pendente"
     },
     {
       "ca": "CA22",
@@ -1166,6 +1223,66 @@
       ],
       "marca": "condicionado: PR de ativação separado, com os três harnesses comprovados e autorização na issue",
       "motivo": "a ativação da concordancia não faz parte do PR desta issue"
+    },
+    {
+      "ca": "CA28",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "o extract real dá status null, sem bruto, e comprova atribuição, encerramento e completude"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "artefato ausente (nenhum candidato com o nonce)"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "dois candidatos com o nonce"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "sem retorno à sessão pai"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "artefato truncado"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "execução de outro nonce (outra tentativa)"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "idempotência: repetir o put dá o mesmo envelope e um só registro"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "a retomada manda refazer o put pela custódia, sem julgador nem extract"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "sem autoridade: correções, ciclo e orçamento não mudam"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "esquema: o catálogo do gate continua igual ao golden"
+        },
+        {
+          "arquivo": "scripts/test-review-execution.sh",
+          "verificacao": "formato-desconhecido: status null, a atribuição, o retorno ao pai e a completude comprovados"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "envelope: o caminho da D43 recusa bruto não vazio (3)"
+        },
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "R3 (sem bloco, D43): todos os blocos saem com 0 pelo ramo --sem-bruto"
+        }
+      ],
+      "marca": null,
+      "motivo": null
     }
   ],
   "execucoes": [
@@ -1205,6 +1322,40 @@
       "escopo": "só a suíte afetada pelo C27 e pelo registro das execuções, sobre a árvore deste checkpoint",
       "resultados": {
         "scripts/test-review-result.sh": "808/808"
+      }
+    },
+    {
+      "id": "262.4-g-regressao",
+      "commit": "checkpoint/262.4-g-regressao",
+      "escopo": "regressão integrada das correções C262-01 a C262-03: as suítes scripts/test-*.sh do CI (sem os aceites e o eval sob demanda), as propriedades do gate e os testes Python do codex, sobre a árvore deste checkpoint; todas saíram com 0, e os resultados listam as que imprimem aprovadas/total",
+      "resultados": {
+        "scripts/test-base-drift.sh": "41/41",
+        "scripts/test-check-gh.sh": "25/25",
+        "scripts/test-ci-wait.sh": "58/58",
+        "scripts/test-costs.sh": "5/5",
+        "scripts/test-dispatch.sh": "174/174",
+        "scripts/test-durations.sh": "10/10",
+        "scripts/test-harness.sh": "34/34",
+        "scripts/test-issue-state.sh": "84/84",
+        "scripts/test-job-isolation.sh": "164/164",
+        "scripts/test-migrate-native-sandbox.sh": "109/109",
+        "scripts/test-protect-production.sh": "28/28",
+        "scripts/test-publish-screenshots.sh": "42/42",
+        "scripts/test-quality.sh": "7/7",
+        "scripts/test-review-execution.sh": "181/181",
+        "scripts/test-review-gate-properties.py": "596237/596237",
+        "scripts/test-review-input.sh": "368/368",
+        "scripts/test-review-result.sh": "812/812",
+        "scripts/test-revisar-coordenacao.sh": "102/102",
+        "scripts/test-revisor-agent.sh": "43/43",
+        "scripts/test-sbx-context.sh": "27/27",
+        "scripts/test-setup-ci.sh": "90/90",
+        "scripts/test-setup-dispatcher.sh": "35/35",
+        "scripts/test-setup-isolation.sh": "58/58",
+        "scripts/test-skill-frontmatter.sh": "39/39",
+        "scripts/test-stage-model.sh": "75/75",
+        "scripts/test-stage-usage.sh": "32/32",
+        "scripts/test-statusline.sh": "18/18"
       }
     }
   ],

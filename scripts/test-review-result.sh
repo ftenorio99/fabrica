@@ -2540,12 +2540,12 @@ ids = [i["id"] for i in d["itens"]]
 if len(ids) != len(set(ids)): erros.append("itens repetidos")
 obrig = ["ADR0024-S1-papeis", "ADR0024-S1-arvore", "ADR0024-S1-independencia", "ADR0024-S2-ancora", "ADR0024-S2-proveniencia",
          "ADR0024-S2-spec", "ADR0024-S5-completa", "ADR0024-S7-achados", "ADR0024-S9-validade", "ADR0024-S9-catalogo",
-         "ADR0027-continuidade", "ADR0027-D14-SPEC134", "ADR0027-confidencialidade"] + [f"ADR0024-C{n}" for n in range(1, 30)]
+         "ADR0027-continuidade", "ADR0027-D14-SPEC134", "ADR0027-confidencialidade", "ADR0027-D43-sem-bruto"] + [f"ADR0024-C{n}" for n in range(1, 30)]
 for o in obrig:
     if o not in ids: erros.append(f"item normativo ausente: {o}")
 for i in d["itens"]: conferir(i["id"], i)
 cas = [c["ca"] for c in d["criterios"]]
-if cas != [f"CA{n}" for n in range(1, 28)]: erros.append("criterios não são CA1 a CA27, em ordem e sem repetição")
+if cas != [f"CA{n}" for n in range(1, 29)]: erros.append("criterios não são CA1 a CA28, em ordem e sem repetição")
 for c in d["criterios"]: conferir(c["ca"], c)
 hs = {h["harness"]: h for h in d["harnesses"]}
 for h in ("claude-code", "opencode", "antigravity"):
@@ -2611,7 +2611,10 @@ check CA25 "os três harnesses continuam nao-comprovado, com a natureza da evid�
   "$(jq -r '[.harnesses[]|select(.harness!="codex")|"\(.harness):\(.suporte):\(.natureza)"]|join(" ")' "$cfx")"
 check CA25 "as pendências condicionadas estão marcadas (CA12, CA13, CA14, CA18, CA20, CA21, CA24, CA26, CA27)" "" \
   "$(jq -r '.criterios[]|select(.ca|IN("CA12","CA13","CA14","CA18","CA20","CA21","CA24","CA26","CA27"))|select((.marca//"")|startswith("condicionado: ")|not)|.ca' "$cfx")"
-check CA25 "a matriz cita a SPEC normativa aprovada e o modo entregue (CA27)" "bbd3ea524019978900b0ae6842af14286e0101be 10df53b3a696fea3bb18d47507ad5389437f2fca sombra $(cat "$raiz/skills/revisar/modo-gate.txt")" \
+check CA25 "CA28 demonstrado offline, sem marca; o item da D43 no ADR 0027 tem testes; CA12, CA20 e CA21 seguem condicionados" \
+  "demonstrado-offline null 6 sintetico demonstrado-offline demonstrado-offline" \
+  "$(jq -r '[(.criterios[]|select(.ca=="CA28")|.situacao,(.marca|tostring)),(.itens[]|select(.id=="ADR0027-D43-sem-bruto")|.testes|length),(.criterios[]|select(.ca|IN("CA12","CA20","CA21"))|.situacao)]|map(tostring)|join(" ")' "$cfx")"
+check CA25 "a matriz cita a SPEC normativa aprovada e o modo entregue (CA27)" "94874cfcc2f266c5c5a042f1a27cc062b69215f6 8c8ab850908c4228105b9ed58d5f146d7c99086b sombra $(cat "$raiz/skills/revisar/modo-gate.txt")" \
   "$(jq -r '"\(.spec_normativa.commit) \(.spec_normativa.blob) \(.modo_entregue)"' "$cfx") $(cat "$raiz/skills/revisar/modo-gate.txt")"
 
 echo "== D43 (CA28): envelope da tentativa inválida sem bruto, pela função do núcleo"
