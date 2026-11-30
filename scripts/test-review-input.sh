@@ -518,6 +518,222 @@ check CA11 "reserva inexistente: fonte indisponível (7)" 7 "$(build --pr 77 --c
 printf '{"kind":"review_execucao","nonce":"%s","entrada_execucao":{"fonte":"claude-code:artefato-nativo","id":"a1","status":"succeeded"}}' "$(printf 'f%.0s' {1..32})" >"$tmp/exec-outro.json"
 check CA11 "execução de outro nonce não é usada: execucao null" "null" "$(build --pr 77 --custodia "$cr" --reserva "$nonce" --execucao "$tmp/exec-outro.json" >/dev/null; campo .execucao)"
 
+echo "== SPEC-262.2-D: decide por modo e falha (D11, D25, D30, CA16)"
+ent_d="$tmp/dec-ent.json"; jq -n --arg h "$H2" '{head:$h,rodada:2,tentativa:1}' >"$ent_d"
+mkgate() { # mkgate <arquivo> <filtro jq sobre o gate pronto>
+  jq -n --arg h "$H2" '{pronto_revisao:true,avaliado_em_head:$h,rodada:2,tentativa:1,bloqueios:[],escalonar:false,correcoes_total_issue:1,correcoes_ciclo:1,ciclo:{id:1,fonte:"inicial"},catalogo_versao:1}' | jq "$2" >"$1"; }
+g_ok="$tmp/dec-gate-ok.json"; mkgate "$g_ok" '.'
+dj() { jq -cS "$@" "$tmp/dec.json"; }
+dd() { # dd chave=valor...: o caminho feliz de concordancia com as mudanças pedidas; imprime o código de saída
+  local modo=concordancia put=0 gate="$g_ok" gsaida=0 regra=pronto ent="$ent_d" cont=comprovada snap=ok estp=valido reg=nao inval=1 pol=ok san=ok apos=convergente kv
+  for kv in "$@"; do printf -v "${kv%%=*}" '%s' "${kv#*=}"; done
+  local args=(--gate "$gate" --regra-atual "$regra" --continuidade "$cont" --put-saida "$put" --put-registrado "$reg" --snapshot-estado "$snap"
+              --put-estado "$estp" --invalidas-seguidas "$inval" --politica "$pol" --sanitizacao "$san" --apos-label "$apos" --modo "$modo")
+  [[ $gsaida != none ]] && args+=(--gate-saida "$gsaida")
+  [[ $ent != none ]] && args+=(--entrada "$ent")
+  ri decide "${args[@]}" >"$tmp/dec.json" 2>"$tmp/err"; echo $?
+}
+resumo() { dj '[.acao,.efeitos_legado,.autoriza,.rodada_nova]' | tr -d ' '; }
+ESC='["escalonar",["aplicar-label:escalonado","comentar"],false,false]'
+
+# --- concordância: a única autorização --------------------------------------------------------
+dd >/dev/null
+check CA16 "concordancia: gate sem bloqueio, regra atual pronto, snapshot ok e continuidade comprovada autorizam" \
+  '["permitir-pronto-revisao",["aplicar-label:pronto-revisao"],true,false]' "$(resumo)"
+dd regra=nao >/dev/null
+check CA16 "concordancia: a regra atual não concorda: sem pronto-revisao" '["sem-pronto-revisao",["comentar"],false,false]' "$(resumo)"
+mkgate "$tmp/dec-g1.json" '.pronto_revisao=false|.bloqueios=["ci-vermelho","pedido-pendente"]'
+dd gate="$tmp/dec-g1.json" >/dev/null
+check CA16 "concordancia: gate com bloqueios: escalonado com os códigos, sem pronto-revisao" \
+  "$ESC gate-bloqueado:ci-vermelho,pedido-pendente" "$(resumo) $(dj -r .motivo)"
+mkgate "$tmp/dec-g2.json" '.pronto_revisao=false|.bloqueios=["ci-pendente"]'
+dd gate="$tmp/dec-g2.json" >/dev/null
+check CA16 "concordancia: só ci-pendente segue o fluxo legado de espera (sem label)" '["aguardar-fluxo-legado",[],false,false]' "$(resumo)"
+mkgate "$tmp/dec-g2b.json" '.pronto_revisao=false|.bloqueios=["ci-pendente","ci-vermelho"]'
+dd gate="$tmp/dec-g2b.json" >/dev/null
+check CA16 "concordancia: ci-pendente junto com outro bloqueio escala" "escalonar" "$(dj -r .acao)"
+mkgate "$tmp/dec-g3.json" '.pronto_revisao=false|.bloqueios=["limite-correcoes","resultado-invalido"]|.escalonar=true'
+dd gate="$tmp/dec-g3.json" >/dev/null
+check CA16 "concordancia: limite-correcoes com escalonar: escalonado e lição achado-pendente, sem terceira correção" \
+  "escalonar achado-pendente true false" "$(dj -r .acao) $(dj -r .licao) $(dj -r .escalonar) $(dj -r .rodada_nova)"
+mkgate "$tmp/dec-g4.json" '.pronto_revisao=false|.bloqueios=["entrada-incompleta:labels"]'
+dd gate="$tmp/dec-g4.json" >/dev/null
+check CA16 "concordancia: build com campo null: o gate bloqueia pelo código e a decisão escala" "escalonar" "$(dj -r .acao)"
+mkgate "$tmp/dec-g5.json" '.pronto_revisao=false|.bloqueios=["execucao-nao-confirmada"]'
+dd gate="$tmp/dec-g5.json" >/dev/null
+check CA16 "concordancia: execucao-nao-confirmada bloqueia: sem pronto-revisao" "escalonar false" "$(dj -r .acao) $(dj .autoriza)"
+dd apos=divergente >/dev/null
+check CA16 "concordancia: divergência depois da label (D18): compensação remove pronto-revisao" '["compensar-remover-pronto-revisao",["remover-label:pronto-revisao","comentar"],false,false]' "$(resumo)"
+
+# --- concordância: o julgador sem JSON válido, a repetição e a 2ª invalidez ---------------------------
+for est in julgamento-invalido malformado versao-desconhecida parcial; do
+  dd estp="$est" inval=1 >/dev/null
+  check CA16 "concordancia: $est na 1ª vez repete na mesma rodada, sem rodada nova" '["repetir-na-mesma-rodada",["repetir-julgador-mesma-rodada"],false,false]' "$(resumo)"
+  dd estp="$est" inval=2 >/dev/null
+  check CA16 "concordancia: $est pela 2ª vez seguida escala" "$ESC" "$(resumo)"
+done
+
+# --- concordância: cada saída do store put ------------------------------------------------------------
+dd put=5 reg=sim >/dev/null
+check CA16 "concordancia: store put 5 com registro mínimo: escalonado, sem repetir, conta nas transições" \
+  '["escalonar",["aplicar-label:escalonado","comentar","contar-nas-transicoes"],false,false]' "$(resumo)"
+for codigo in 5 3 6 7 8 10 11; do
+  dd put="$codigo" reg=nao >/dev/null
+  check CA16 "concordancia: store put $codigo${codigo/5/ (5 sem registro)}: reserva aberta, escalonado, nenhuma rodada nova" \
+    "escalonar reserva-aberta-$codigo false false" "$(dj -r .acao) $(dj -r .motivo) $(dj .autoriza) $(dj .rodada_nova)"
+done
+for codigo in 12 13 14 1 2 4 9 99; do
+  dd put="$codigo" >/dev/null
+  check CA16 "concordancia: store put $codigo não autoriza: escalonado" "escalonar false false" "$(dj -r .acao) $(dj .autoriza) $(dj .rodada_nova)"
+done
+
+# --- concordância: o snapshot, D30 e a continuidade -------------------------------------------------------
+for est in inacessivel corrompido reescrito ambiguo lacuna pendente desatualizado sem-ancora; do
+  dd snap="$est" >/dev/null
+  check CA16 "concordancia: snapshot $est: sem julgar, escalonado, sem pronto-revisao" "escalonar snapshot-$est false" "$(dj -r .acao) $(dj -r .motivo) $(dj .autoriza)"
+done
+dd cont=incerta >/dev/null; r1="$(dj -r .acao) $(dj -r .motivo)"
+ri decide --gate "$g_ok" --gate-saida 0 --entrada "$ent_d" --regra-atual pronto --put-saida 0 --modo concordancia >"$tmp/dec.json" 2>/dev/null
+check CA16 "D30: continuidade incerta nunca opera em concordancia (e é o padrão sem a prova)" "escalonar continuidade-incerta escalonar" "$r1 $(dj -r .acao)"
+for est in ok ausente-comprovado; do
+  dd snap="$est" >/dev/null
+  check CA16 "concordancia: snapshot $est com continuidade comprovada segue para o gate" "permitir-pronto-revisao" "$(dj -r .acao)"
+done
+
+# --- D25: o que nunca autoriza ------------------------------------------------------------------------------
+nao_autoriza() { # nao_autoriza <descrição> <chave=valor do dd...>
+  local d="$1"; shift
+  dd "$@" >/dev/null
+  check CA16 "D25: $d não autoriza" "escalonar false false" "$(dj -r .acao) $(dj .autoriza) $(dj '.efeitos_legado|index("aplicar-label:pronto-revisao")!=null')"
+}
+for s in 1 2 6 99; do nao_autoriza "saída do gate $s (JSON válido e pronto)" gsaida="$s"; done
+nao_autoriza "saída do gate desconhecida (não informada)" gsaida=none
+nao_autoriza "JSON ausente" gate="$tmp/nao-existe.json"
+: >"$tmp/dec-vazio.json"; printf '{"pronto_revisao": tr' >"$tmp/dec-trunc.json"; printf '[]' >"$tmp/dec-lista.json"; printf '{"a":1,"a":2}' >"$tmp/dec-dup.json"
+for f in dec-vazio dec-trunc dec-lista dec-dup; do nao_autoriza "JSON inválido ($f)" gate="$tmp/$f.json"; done
+mkgate "$tmp/dec-i1.json" '.pronto_revisao=true|.bloqueios=["x"]'; nao_autoriza "JSON incoerente (pronto com bloqueios)" gate="$tmp/dec-i1.json"
+for campo in avaliado_em_head rodada tentativa catalogo_versao; do
+  mkgate "$tmp/dec-i2.json" "del(.$campo)"; nao_autoriza "identidade insuficiente (sem $campo)" gate="$tmp/dec-i2.json"
+  mkgate "$tmp/dec-i3.json" ".$campo=null"; nao_autoriza "identidade insuficiente ($campo null)" gate="$tmp/dec-i3.json"
+done
+mkgate "$tmp/dec-i4.json" '.avaliado_em_head="'"$H1"'"'; nao_autoriza "identidade incoerente (head de outro commit)" gate="$tmp/dec-i4.json"
+mkgate "$tmp/dec-i5.json" '.rodada=3'; nao_autoriza "identidade incoerente (rodada)" gate="$tmp/dec-i5.json"
+mkgate "$tmp/dec-i6.json" '.tentativa=2'; nao_autoriza "identidade incoerente (tentativa)" gate="$tmp/dec-i6.json"
+mkgate "$tmp/dec-i7.json" '.catalogo_versao=2'; nao_autoriza "identidade incoerente (catalogo_versao)" gate="$tmp/dec-i7.json"
+mkgate "$tmp/dec-i8.json" '.rodada="2"'; nao_autoriza "identidade com tipo errado (rodada texto)" gate="$tmp/dec-i8.json"
+mkgate "$tmp/dec-i9.json" '.avaliado_em_head="não é sha"'; nao_autoriza "identidade com head que não é SHA" gate="$tmp/dec-i9.json"
+nao_autoriza "sem o review_input para conferir a identidade" ent=none
+nao_autoriza "review_input ilegível" ent="$tmp/nao-existe.json"
+
+# --- política e sanitização: nenhuma falha publica algo, em nenhum modo -------------------------------------
+for modo in desligado sombra concordancia; do
+  dd modo="$modo" pol=indeterminada >/dev/null; r1="$(dj .publicar)"
+  dd modo="$modo" san=falha >/dev/null
+  check CA16 "$modo: política indeterminada e sanitização com falha não publicam" "false false" "$r1 $(dj .publicar)"
+done
+dd pol=indeterminada >/dev/null
+check CA16 "concordancia: política indeterminada: sem a projeção publicada, sem pronto-revisao" '["sem-pronto-revisao",["comentar"],false,false]' "$(resumo)"
+dd san=falha >/dev/null
+check CA16 "concordancia: sanitização com falha: sem pronto-revisao" '["sem-pronto-revisao",["comentar"],false,false]' "$(resumo)"
+dd >/dev/null; r1="$(dj .publicar)"; dd modo=sombra >/dev/null
+check CA16 "o caminho feliz publica (política e sanitização em ordem, put 0, snapshot verificado)" "true true" "$r1 $(dj .publicar)"
+dd modo=sombra put=6 >/dev/null; r1="$(dj .publicar)"; dd modo=sombra snap=corrompido >/dev/null
+check CA16 "uma falha do put ou do snapshot também não publica" "false false" "$r1 $(dj .publicar)"
+
+# --- sombra: nenhuma autoridade, efeitos_legado sempre [] ---------------------------------------------------
+dd modo=sombra >/dev/null
+check CA16 "sombra: o caminho feliz só registra o gate (sem efeitos no legado)" '["registrar-gate",[],false,false]' "$(resumo)"
+dd modo=sombra gate="$tmp/dec-g1.json" >/dev/null
+check CA16 "sombra: o gate com bloqueios registra os códigos e a divergência com a regra atual" "**Gate (sombra):** ci-vermelho, pedido-pendente true" "$(dj -r '.registro[0]') $(dj .divergencia)"
+dd modo=sombra >/dev/null
+check CA16 "sombra: gate pronto e regra atual concordam: sem divergência" "false" "$(dj .divergencia)"
+for est in inacessivel corrompido reescrito ambiguo lacuna pendente desatualizado sem-ancora; do
+  dd modo=sombra snap="$est" >/dev/null
+  check CA16 "sombra: snapshot $est: o núcleo para a observação e registra o estado" "registrar-indisponivel [] **Núcleo (sombra):** indisponível — $est" \
+    "$(dj -r .acao) $(dj -c .efeitos_legado) $(dj -r '.registro[0]')"
+done
+dd modo=sombra estp=malformado >/dev/null
+check CA16 "sombra: o julgador sem JSON válido registra a tentativa inválida e não repete o julgador" "registrar-tentativa-invalida []" "$(dj -r .acao) $(dj -c .efeitos_legado)"
+dd modo=sombra gsaida=6 >/dev/null; r1="$(dj -r .acao)"; dd modo=sombra gate="$tmp/nao-existe.json" >/dev/null
+check CA16 "sombra: o gate com saída diferente de 0 ou sem JSON é só registrado como indisponível" "registrar-indisponivel registrar-indisponivel" "$r1 $(dj -r .acao)"
+dd modo=desligado >/dev/null
+check CA16 "desligado: o núcleo não é chamado" "nao-chamar-o-nucleo []" "$(dj -r .acao) $(dj -c .efeitos_legado)"
+
+# --- invariantes em todas as combinações (em processo, sobre a mesma função que a linha de comando usa) -----------
+python3 -I - "$script" "$tmp" "$H2" <<'PY' >"$tmp/dec-comb.out" 2>&1
+import importlib.util, itertools, json, os, sys
+caminho, tmp, h2 = sys.argv[1:4]
+spec = importlib.util.spec_from_file_location("ri", caminho); ri = importlib.util.module_from_spec(spec); spec.loader.exec_module(ri)
+def gate(**mut):
+    g = {"pronto_revisao": True, "avaliado_em_head": h2, "rodada": 2, "tentativa": 1, "bloqueios": [], "escalonar": False,
+         "correcoes_total_issue": 1, "correcoes_ciclo": 1, "ciclo": {"id": 1, "fonte": "inicial"}, "catalogo_versao": 1}
+    g.update(mut)
+    return g
+gates = {"ok": gate(), "bloqueado": gate(pronto_revisao=False, bloqueios=["ci-vermelho"]), "espera": gate(pronto_revisao=False, bloqueios=["ci-pendente"]),
+         "limite": gate(pronto_revisao=False, bloqueios=["limite-correcoes"], escalonar=True), "incoerente": gate(bloqueios=["x"]), "ausente": None}
+arq = {}
+for nome, g in gates.items():
+    arq[nome] = os.path.join(tmp, f"comb-{nome}.json")
+    if g is not None:
+        json.dump(g, open(arq[nome], "w"))
+ent = {"head": h2, "rodada": 2, "tentativa": 1}
+n = viola_efeito = viola_rodada = viola_pronto = viola_sem_pub = 0
+for modo, g, put, reg, snap, estp, regra, cont, gs, (pol, san), apos in itertools.product(
+        ri.MODOS, gates, (0, 3, 5, 6, 12, 14), (True, False), ("ok", "ausente-comprovado", "sem-ancora", "pendente"),
+        ("valido", "julgamento-invalido", "parcial"), ("pronto", "nao"), ("comprovada", "incerta"), (0, 6, None),
+        ((True, True), (False, True), (True, False)), ("convergente", "divergente")):
+    n += 1
+    r = ri.decidir(modo, put, arq[g], gs, regra, ent, estp, reg, 1, snap, cont, pol, san, apos)
+    if modo != "concordancia" and r["efeitos_legado"] != []:
+        viola_efeito += 1
+    if r["rodada_nova"] is not False:
+        viola_rodada += 1
+    if (not pol or not san) and r["publicar"] is not False:
+        viola_sem_pub += 1
+    if "aplicar-label:pronto-revisao" in r["efeitos_legado"] or r["autoriza"]:
+        # a autorização só sai com todas as condições juntas (D25, D30, matriz de D11)
+        if not (modo == "concordancia" and g == "ok" and put == 0 and snap in ri.ESTADOS_SNAPSHOT_OK and estp == "valido"
+                and regra == "pronto" and cont == "comprovada" and gs == 0 and pol and san and apos == "convergente"):
+            viola_pronto += 1
+print(n, viola_efeito, viola_rodada, viola_pronto, viola_sem_pub)
+PY
+read -r n_comb v_efeito v_rodada v_pronto v_pub <"$tmp/dec-comb.out"
+check CA16 "em $n_comb combinações, sombra e desligado têm efeitos_legado [] (nada muda label, orçamento, escalonado nem rodada do legado)" "0" "$v_efeito"
+check CA16 "em $n_comb combinações, nenhuma decisão pede uma rodada nova" "0" "$v_rodada"
+check CA16 "em $n_comb combinações, pronto-revisao só sai com as condições juntas (modo, put 0 valido, snapshot, gate pronto, regra, continuidade, saída 0, política, sanitização)" "0" "$v_pronto"
+check CA16 "em $n_comb combinações, política ou sanitização com falha nunca publica" "0" "$v_pub"
+
+# --- saídas reais do store put: _falha_injetada, a linha de comando e arquivos falsos --------------------------
+pol="$fx/politica-privada.json"
+cc="$(nova_custodia)"; semear "$cc" "$H1" "$H2"
+real() { # real <código> [reg]: concordancia escala e sombra não tem efeitos no legado, com o código real
+  dd put="$1" reg="${2:-nao}" >/dev/null; local a; a="$(dj -r .acao)"
+  dd put="$1" reg="${2:-nao}" modo=sombra >/dev/null
+  echo "$a $(dj -c .efeitos_legado)"
+}
+ob="$tmp/origem-dec.git"; git init -q --bare "$ob"
+rc6="$(REVIEW_RESULT_TESTE_INTERROMPER=apos-commit rc rr store put --custodia "$(nova_custodia)" --remoto "$ob" --politica "$pol" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json")"
+check CA16 "saída 6 injetada (_falha_injetada apos-commit): escalonado em concordancia, [] em sombra" "6 escalonar []" "$rc6 $(real "$rc6")"
+cr="$(nova_custodia)"; rr store reserve --custodia "$cr" --entrada "$tmp/ge1.json" >/dev/null 2>&1
+rc12="$(rc rr store put --custodia "$cr" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json")"
+check CA16 "saída 12 real (reserva aberta): escalonado em concordancia, [] em sombra" "12 escalonar []" "$rc12 $(real "$rc12")"
+jq '.rodada=4' "$tmp/ge2f.json" >"$tmp/ge4.json"
+rc3="$(rc rr store put --custodia "$cc" --entrada "$tmp/ge4.json" --bruto "$tmp/g2.json")"
+check CA16 "saída 3 real (lacuna de rodadas): escalonado em concordancia, [] em sombra" "3 escalonar []" "$rc3 $(real "$rc3")"
+rc11="$(rc rr store put --custodia "$(nova_custodia)" --remoto https://github.com/exemplo/projeto.git --politica "$pol" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json")"
+check CA16 "saída 11 real (https recusado): escalonado em concordancia, [] em sombra" "11 escalonar []" "$rc11 $(real "$rc11")"
+rc7="$(rc rr store put --custodia "$(nova_custodia)" --remoto "$tmp/nao-existe.git" --politica "$pol" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json")"
+check CA16 "saída 7 real (remoto inacessível): escalonado em concordancia, [] em sombra" "7 escalonar []" "$rc7 $(real "$rc7")"
+rm -f "$cc"/fabrica/revisoes/ancora-900-*.json
+rc14="$(rc rr store put --custodia "$cc" --entrada "$tmp/ge2f.json" --bruto "$tmp/g2.json")"
+check CA16 "saída 14 real (sem âncora): escalonado em concordancia, [] em sombra" "14 escalonar []" "$rc14 $(real "$rc14")"
+printf '{"x":"ghp_%s"}' "A1b2C3d4E5f6G7h8I9j0K1L2" >"$tmp/dec-segredo.json"
+rc5="$(rc rr store put --custodia "$(nova_custodia)" --entrada "$tmp/ge1.json" --bruto "$tmp/dec-segredo.json")"; reg="$(jq -r 'if .registrado then "sim" else "nao" end' "$tmp/out")"
+check CA16 "saída 5 real (segredo, registro mínimo: $reg): escalonado em concordancia, [] em sombra" "5 sim escalonar []" "$rc5 $reg $(real "$rc5" "$reg")"
+for falso in 8 10 13; do
+  check CA16 "saída $falso (arquivo falso): escalonado em concordancia, [] em sombra" "escalonar []" "$(real "$falso")"
+done
+
 echo
 if ((failures == 0)); then echo "tudo certo: $total verificações"; else echo "$failures de $total verificações falharam"; fi
 exit $((failures > 0))

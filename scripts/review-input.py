@@ -18,7 +18,21 @@ nunca é fonte da aprovação: a aprovação vem da timeline da issue (D16).
 
 Saídas: 0 montou (mesmo com campos null); 2 uso; 6 erro de git na worktree;
 7 fonte sem valor possível no contrato (campo que não aceita null) indisponível.
-O comando `decide` é da parte D e não existe aqui.
+
+  decide --put-saida <código> --gate <arquivo> --gate-saida <n> --modo <desligado|sombra|concordancia>
+         --regra-atual <pronto|nao> [--entrada <arquivo>] [--put-estado <estado>]
+         [--put-registrado sim|nao] [--invalidas-seguidas <n>] [--snapshot-estado <estado>]
+         [--continuidade comprovada|incerta] [--politica ok|indeterminada]
+         [--sanitizacao ok|falha] [--apos-label convergente|divergente]
+
+Devolve `{acao, efeitos_legado, motivo, ...}` pela matriz por modo e falha de D11 (SPEC-262).
+Em `sombra`, `efeitos_legado` é sempre `[]`: o núcleo não tem autoridade. Em `concordancia`
+a decisão é de falha fechada (D25): saída do gate diferente de 0 ou ausente, JSON ausente ou
+inválido e identidade insuficiente nunca autorizam, e só o gate sem bloqueio com a regra atual
+em `pronto`, o snapshot verificado e a continuidade comprovada (D30) chegam a
+`permitir-pronto-revisao` (a revalidação da label, D18, é da coordenação). Nenhum caminho
+de `decide` pede uma rodada nova, e política ou sanitização indeterminadas nunca publicam.
+`decide` sai com 0 ao decidir e com 2 por uso incorreto.
 """
 
 import argparse
@@ -70,13 +84,19 @@ def say(msg):
     print(f"review-input: {msg}", file=sys.stderr)
 
 
+_RR = None
+
+
 def carregar_rr():
-    import importlib.util
-    caminho = os.path.join(os.path.dirname(os.path.abspath(__file__)), "review-result.py")
-    spec = importlib.util.spec_from_file_location("review_result_nucleo", caminho)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    global _RR
+    if _RR is None:
+        import importlib.util
+        caminho = os.path.join(os.path.dirname(os.path.abspath(__file__)), "review-result.py")
+        spec = importlib.util.spec_from_file_location("review_result_nucleo", caminho)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _RR = mod
+    return _RR
 
 
 # ---------------------------------------------------------------------------
@@ -739,6 +759,157 @@ def cmd_build(a):
     return EXIT_OK
 
 
+# ---------------------------------------------------------------------------
+# decide (D11, D25, D30): decisão da coordenação por modo e tipo de falha
+# ---------------------------------------------------------------------------
+
+MODOS = ("desligado", "sombra", "concordancia")
+ESTADOS_PUT = ("valido", "julgamento-invalido", "malformado", "versao-desconhecida", "parcial")
+ESTADOS_SNAPSHOT_OK = ("ok", "ausente-comprovado", "ok-sem-ancora-previa")
+ESTADOS_SNAPSHOT_FALHA = ("inacessivel", "corrompido", "reescrito", "ambiguo", "lacuna", "pendente",
+                          "desatualizado", "sem-ancora")
+# Bloqueios que a regra atual também trata e que seguem o fluxo legado de espera (D11).
+BLOQUEIOS_DO_FLUXO_LEGADO = frozenset({"ci-pendente"})
+SAIDAS_RESERVA_ABERTA = (3, 6, 7, 8, 10, 11)
+MAX_JSON_GATE = 4 * 1024 * 1024
+ESCALONAR = ["aplicar-label:escalonado", "comentar"]
+
+
+def _ler_gate(caminho, saida_gate, entrada, rr):
+    """(gate, motivo): o JSON do gate só vale com a saída 0, o formato fechado e a identidade
+    coerente com o review_input (D25). Qualquer outra coisa devolve (None, motivo)."""
+    if saida_gate is None:
+        return None, "gate-saida-desconhecida"
+    if saida_gate != 0:
+        return None, "gate-saida-diferente-de-0"
+    try:
+        with open(caminho, "rb") as f:
+            dados = f.read(MAX_JSON_GATE + 1)
+        gate = rr.carregar_bytes(dados, MAX_JSON_GATE)
+    except (OSError, rr.ErroJson):
+        return None, "gate-json-ausente-ou-invalido"
+    if not isinstance(gate, dict):
+        return None, "gate-json-invalido"
+    b = gate.get("bloqueios")
+    ok = (isinstance(gate.get("pronto_revisao"), bool) and isinstance(b, list)
+          and all(isinstance(x, str) for x in b) and isinstance(gate.get("escalonar"), bool))
+    if not ok or gate["pronto_revisao"] != (len(b) == 0):
+        return None, "gate-json-invalido"
+    inteiro = lambda v: isinstance(v, int) and not isinstance(v, bool)
+    head, rod, tent, cat = (gate.get(k) for k in ("avaliado_em_head", "rodada", "tentativa", "catalogo_versao"))
+    if not (isinstance(head, str) and RE_SHA.match(head) and inteiro(rod) and inteiro(tent) and inteiro(cat)):
+        return None, "identidade-insuficiente"
+    if not isinstance(entrada, dict):
+        return None, "identidade-insuficiente"
+    if cat != rr.CATALOGO_VERSAO or (head, rod, tent) != (entrada.get("head"), entrada.get("rodada"),
+                                                           entrada.get("tentativa")):
+        return None, "identidade-incoerente"
+    return gate, None
+
+
+def decidir(modo, put_saida, gate_arq, gate_saida, regra_atual, entrada, put_estado, registrado,
+            invalidas, snapshot, continuidade, politica_ok, sanitizacao_ok, apos_label):
+    rr = carregar_rr()
+    gate, motivo_gate = _ler_gate(gate_arq, gate_saida, entrada, rr)
+    codigos = sorted(gate["bloqueios"]) if gate else []
+    saida = {"acao": None, "efeitos_legado": [], "motivo": None, "publicar": False,
+             "escalonar": False, "rodada_nova": False, "autoriza": False, "registro": [],
+             "divergencia": None, "licao": None}
+
+    def fim(acao, motivo, efeitos=(), escalonar=False, registro=(), licao=None, autoriza=False):
+        saida.update({"acao": acao, "motivo": motivo, "escalonar": escalonar, "licao": licao,
+                      "registro": list(registro)})
+        # só a concordância tem efeitos no legado; `sombra` e `desligado` nunca (D11)
+        saida["efeitos_legado"] = list(efeitos) if modo == "concordancia" else []
+        saida["autoriza"] = bool(autoriza and modo == "concordancia")
+        return saida
+
+    if modo == "desligado":
+        return fim("nao-chamar-o-nucleo", "modo-desligado")
+
+    # --- política e sanitização: nunca publicam (D17), em nenhum modo ---------------------
+    if not politica_ok or not sanitizacao_ok:
+        causa = "politica-indeterminada" if not politica_ok else "sanitizacao-indeterminada"
+        if modo == "sombra":
+            return fim("registrar-indisponivel", causa, registro=[f"**Núcleo (sombra):** indisponível — {causa}"])
+        return fim("sem-pronto-revisao", causa, efeitos=["comentar"])
+    # a projeção só pode sair com o put concluído, o histórico verificado e a política em ordem
+    saida["publicar"] = put_saida == 0 and snapshot in ESTADOS_SNAPSHOT_OK
+
+    # --- sombra: observa e registra, sem autoridade --------------------------------------
+    if modo == "sombra":
+        if snapshot not in ESTADOS_SNAPSHOT_OK:
+            saida["publicar"] = False
+            return fim("registrar-indisponivel", f"snapshot-{snapshot}",
+                       registro=[f"**Núcleo (sombra):** indisponível — {snapshot}"])
+        if put_saida != 0:
+            aberta = put_saida in SAIDAS_RESERVA_ABERTA or (put_saida == 5 and not registrado)
+            return fim("registrar-codigo", f"put-{put_saida}" + ("-registro-minimo" if put_saida == 5 and registrado else ""),
+                       registro=[f"**Núcleo (sombra):** store put saiu com {put_saida}"
+                                 + ("; a reserva fica aberta" if aberta else "")])
+        if put_estado != "valido":
+            return fim("registrar-tentativa-invalida", f"put-{put_estado}",
+                       registro=[f"**Núcleo (sombra):** tentativa {put_estado} registrada; "
+                                 "o legado segue sem repetir o julgador"])
+        if gate is None:
+            return fim("registrar-indisponivel", motivo_gate,
+                       registro=[f"**Núcleo (sombra):** indisponível — {motivo_gate}"])
+        saida["divergencia"] = gate["pronto_revisao"] != (regra_atual == "pronto")
+        reg = "pronto" if gate["pronto_revisao"] else ", ".join(codigos)
+        return fim("registrar-gate", "gate-bloqueado" if codigos else "gate-pronto",
+                   registro=[f"**Gate (sombra):** {reg}"]
+                   + (["divergência com a regra atual"] if saida["divergencia"] else []))
+
+    # --- concordância: falha fechada -----------------------------------------------------
+    if snapshot not in ESTADOS_SNAPSHOT_OK:
+        saida["publicar"] = False
+        return fim("escalonar", f"snapshot-{snapshot}", ESCALONAR, True)
+    if continuidade != "comprovada":
+        # D30: sem continuidade comprovável nenhum runner opera em concordância
+        saida["publicar"] = False
+        return fim("escalonar", "continuidade-incerta", ESCALONAR, True)
+    if put_saida == 5 and registrado:
+        saida["publicar"] = False
+        return fim("escalonar", "put-5-registro-minimo", ESCALONAR + ["contar-nas-transicoes"], True)
+    if put_saida != 0:
+        base = "reserva-aberta" if (put_saida in SAIDAS_RESERVA_ABERTA or put_saida == 5) else "put-nao-autorizado"
+        return fim("escalonar", f"{base}-{put_saida}", ESCALONAR, True)
+    if put_estado != "valido":
+        if invalidas >= 2:
+            return fim("escalonar", f"{put_estado}-pela-2a-vez", ESCALONAR, True)
+        return fim("repetir-na-mesma-rodada", f"{put_estado}-1a-vez", ["repetir-julgador-mesma-rodada"])
+    if gate is None:
+        return fim("escalonar", motivo_gate, ESCALONAR, True)
+    if apos_label == "divergente":
+        return fim("compensar-remover-pronto-revisao", "divergencia-depois-da-label",
+                   ["remover-label:pronto-revisao", "comentar"])
+    if gate["bloqueios"]:
+        if gate["escalonar"] or "limite-correcoes" in codigos:
+            return fim("escalonar", "limite-correcoes", ESCALONAR, True, licao="achado-pendente")
+        if set(codigos) <= BLOQUEIOS_DO_FLUXO_LEGADO:
+            return fim("aguardar-fluxo-legado", "bloqueio-tratado-pela-regra-atual:" + ",".join(codigos))
+        return fim("escalonar", "gate-bloqueado:" + ",".join(codigos), ESCALONAR, True)
+    if regra_atual != "pronto":
+        return fim("sem-pronto-revisao", "regra-atual-nao-concorda", ["comentar"])
+    return fim("permitir-pronto-revisao", "gate-e-regra-atual-concordam", ["aplicar-label:pronto-revisao"],
+               registro=["revalidar o head imediatamente antes e depois da aplicação (D18)"], autoriza=True)
+
+
+def cmd_decide(a):
+    entrada = None
+    if a.entrada:
+        try:
+            with open(a.entrada, "rb") as f:
+                entrada = json.loads(f.read(MAX_JSON_GATE))
+        except (OSError, ValueError):
+            entrada = None
+    res = decidir(a.modo, a.put_saida, a.gate, a.gate_saida, a.regra_atual, entrada, a.put_estado,
+                  a.put_registrado == "sim", a.invalidas_seguidas, a.snapshot_estado, a.continuidade,
+                  a.politica == "ok", a.sanitizacao == "ok", a.apos_label)
+    print(json.dumps(res, ensure_ascii=False, sort_keys=True, indent=2))
+    return EXIT_OK
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="review-input.py", description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -761,12 +932,27 @@ def main(argv=None):
     b.add_argument("--spec-caminho")
     b.add_argument("--dod-caminho")
     b.add_argument("--base", default="origin/main")
+    d = sub.add_parser("decide")
+    d.add_argument("--put-saida", type=int, required=True)
+    d.add_argument("--gate", required=True)
+    d.add_argument("--gate-saida", type=int)
+    d.add_argument("--modo", choices=MODOS, required=True)
+    d.add_argument("--regra-atual", choices=("pronto", "nao"), required=True)
+    d.add_argument("--entrada")
+    d.add_argument("--put-estado", choices=ESTADOS_PUT, default="valido")
+    d.add_argument("--put-registrado", choices=("sim", "nao"), default="nao")
+    d.add_argument("--invalidas-seguidas", type=int, default=1)
+    d.add_argument("--snapshot-estado", choices=ESTADOS_SNAPSHOT_OK + ESTADOS_SNAPSHOT_FALHA, default="ok")
+    d.add_argument("--continuidade", choices=("comprovada", "incerta"), default="incerta")
+    d.add_argument("--politica", choices=("ok", "indeterminada"), default="ok")
+    d.add_argument("--sanitizacao", choices=("ok", "falha"), default="ok")
+    d.add_argument("--apos-label", choices=("convergente", "divergente"), default="convergente")
     try:
         a = p.parse_args(argv)
     except SystemExit as e:
         return EXIT_USO if e.code else EXIT_OK
     try:
-        return {"build": cmd_build}[a.cmd](a)
+        return {"build": cmd_build, "decide": cmd_decide}[a.cmd](a)
     except Falha as f:
         say(f.motivo)
         return f.codigo

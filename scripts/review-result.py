@@ -11,9 +11,9 @@ Subcomandos:
   gate      --snapshot <pasta> --custodia <dir> --resultado <envelope> --entrada <review_input> [--repo <dir>]
   gate      --catalogo
   gate      --historico <pasta> --resultado <envelope> --entrada <review_input> [--repo <dir>]  (legado da #134: sempre historico-nao-verificado)
-  render    <envelope|resultado>
+  render    <envelope|resultado> [--politica <arquivo>] [--detalhes]   (projeção sanitizada, D17)
   stats     <envelope> [--historico <pasta>] [--inicio <ts>] [--fim <ts>] [--coleta <ts>] [--tokens <n> --fonte-tokens <s>]
-  store put     --entrada <review_input> --bruto <arquivo> [--parcial] [--remoto <url> --politica <arquivo>] [--custodia <dir>]
+  store put     --entrada <review_input> --bruto <arquivo> [--parcial] [--remoto <url> --politica <arquivo>] [--classificacao <saída do classify> --repo <wt>] [--custodia <dir>]
   store latest  --issue <n> --serie <branch> [--remoto <url>] [--custodia <dir>]
   store get     --issue <n> --serie <branch> --destino <pasta> [--remoto <url>] [--custodia <dir>]
   store list    --issue <n> --serie <branch> [--remoto <url>] [--custodia <dir>]
@@ -25,7 +25,13 @@ Subcomandos:
   store reconcile --issue <n> --serie <branch> --nonce <n> --motivo <texto>   (só o usuário: o hook protect-main.sh a recusa ao agente)
 
 Sem --remoto, o store usa só o registro local da custódia (<git common dir>/fabrica).
-Com --remoto, nesta subentrega, só aceita um repositório bare local (file:// ou caminho).
+Com --remoto, nesta subentrega, só aceita um repositório bare local (file:// ou caminho). A publicação
+`https` controlada (D17) existe só como contrato offline (`publicar_https`, com transporte injetado); a
+linha de comando a recusa (11).
+
+`store put --classificacao` recalcula o `classify` da tentativa pela mesma função `classificar` do gate
+e registra a tentativa incompatível como `julgamento-invalido` (motivo `classificacao`, D22). Sem a opção
+o put não confere, e o gate recalcula de qualquer modo.
 
 Os dados entram por arquivo JSON, nunca como texto de argumento (ADR 0008).
 
@@ -33,7 +39,8 @@ Saídas: 0 ok ou valido; 1 invalido; 2 uso; 3 conflito; 4 corrompido;
 5 segredo ou limite; 6 erro do git, de rede, de autenticação, de hook ou da
 custódia; 7 inacessivel; 8 histórico remoto reescrito; 9 limite-correcoes;
 10 ambiguo; 11 publicação não autorizada; 12 pendente (reserva aberta);
-13 desatualizado; 14 sem-ancora (as duas últimas, só do `store snapshot`).
+13 desatualizado; 14 sem-ancora (D19: o `store snapshot`, o `put`, o `get`, o `latest` e o `list`).
+A falha da trava da série sai com 6 e traz a causa em `diagnostico:` na saída de erro (D28).
 """
 
 import argparse
@@ -69,10 +76,13 @@ BRANCH_REMOTA = "fabrica-revisoes"
 class Falha(Exception):
     """Erro com código de saída e motivo legível."""
 
-    def __init__(self, codigo, motivo):
+    def __init__(self, codigo, motivo, diagnostico=None):
         super().__init__(motivo)
         self.codigo = codigo
         self.motivo = motivo
+        # causa separada da falha de custódia (D28): `trava-contencao`, `trava-prazo-esgotado`,
+        # `trava-acesso-negado` ou `trava-falha-interna`; None nas demais
+        self.diagnostico = diagnostico
 
 
 def say(msg):
@@ -1116,7 +1126,7 @@ def validar_resultado(rr, entrada=None, anterior_rr=None, fase="julgador", confe
 
 SEGREDOS = re.compile(r"(ghp_[A-Za-z0-9]{10,}|gho_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}"
                       r"|sk-ant-[A-Za-z0-9_-]{6,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{12,}"
-                      r"|-----BEGIN [A-Z ]*PRIVATE KEY-----|-----BEGIN)")
+                      r"|-----BEGIN [A-Z ]*PRIVATE KEY-----|-----BEGIN|SENTINELA_SECRETA_[A-Za-z0-9_]*)")
 RE_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 RE_IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 RE_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>`]+")
@@ -1290,7 +1300,7 @@ def registro_recusado(entrada):
     return json.loads(json.dumps(rec))
 
 
-def construir_envelope(bruto, entrada, anterior_rr, parcial, publicar):
+def construir_envelope(bruto, entrada, anterior_rr, parcial, publicar, classificacao=None):
     # o segredo é procurado antes de qualquer redação, no bruto e na entrada
     if SEGREDOS.search(bruto.decode("utf-8", "replace")) or procurar_segredo(entrada):
         raise SegredoEncontrado()
@@ -1343,9 +1353,35 @@ def construir_envelope(bruto, entrada, anterior_rr, parcial, publicar):
         estado2, motivos2 = _recalcular(env, anterior_env)
         if estado2 != "valido":
             raise Falha(EXIT_LIMITE, f"a sanitização deixou o resultado incoerente: {motivos2}")
+        # D22: a evidência tem de ser coerente com o `classify` recalculado aqui, pela mesma função
+        # `classificar` do gate. Incompatível: `julgamento-invalido` com o motivo `classificacao`;
+        # a identidade e a continuidade ficam, e o gate recalcula de novo.
+        if classificacao is not None and divergencia_de_classificacao(env, entrada, classificacao):
+            env["estado"], env["motivos"] = "julgamento-invalido", [MOTIVO_CLASSIFICACAO]
     if len(canonico(env)) > MAX_ENVELOPE:
         raise Falha(EXIT_LIMITE, "envelope acima do limite")
     return env
+
+
+MOTIVO_CLASSIFICACAO = "classificacao"
+
+
+def divergencia_de_classificacao(env, entrada, classificacao):
+    """Motivo da incompatibilidade com o `classify` (D22, CA7), ou None. `classificacao` é
+    `{"arquivo": <saída do classify fornecida>, "historico": [envelopes antes da tentativa],
+    "repo": <worktree>}`. O `classify` é recalculado aqui com a entrada histórica e o histórico
+    daquele momento; o arquivo só vale se for igual ao recalculado, e a decisão usa o recalculado."""
+    recalc, _ = classificar(entrada, classificacao["historico"], classificacao["repo"])
+    dado = classificacao["arquivo"]
+    if not isinstance(dado, dict) or canonico(json.loads(json.dumps(recalc))) != canonico(dado):
+        return "o arquivo não corresponde ao classify recalculado desta tentativa"
+    # como no gate: a mesma função, sobre a entrada já sanitizada do envelope
+    recalc_env, _ = classificar(env["entrada"], classificacao["historico"], classificacao["repo"])
+    if recalc_env.get("entrada_incoerente") or recalc_env.get("modo") == "bloqueado":
+        return None  # o gate decide (entrada-incoerente e o orçamento)
+    if conferir_classificacao(env["resultado"], recalc_env):
+        return "a evidência é incompatível com o classify"
+    return None
 
 
 def carregar_envelope(dados):
@@ -1404,6 +1440,10 @@ def _recalcular(env, anterior):
         return ESTADO_RECUSADO, ["segredo"]
     if env["estado"] in ("parcial", "malformado", "versao-desconhecida") or env.get("resultado") is None:
         return (env["estado"] if env["estado"] != "valido" else "malformado"), env["motivos"]
+    if env["estado"] == "julgamento-invalido" and MOTIVO_CLASSIFICACAO in env["motivos"]:
+        # D22: o `put` registrou a incompatibilidade com o `classify`. O valor gravado só restringe:
+        # a tentativa nunca volta a valer, nem como anterior válido (o gate ainda recalcula)
+        return "julgamento-invalido", list(env["motivos"])
     entrada = env["entrada"]
     erros_e = Erros()
     checar_esquema_entrada(entrada, erros_e)
@@ -2178,41 +2218,223 @@ def md_codigo(s):
     return f"{cerca} {s} {cerca}"
 
 
-def projetar(env_ou_rr):
-    rr = env_ou_rr.get("resultado") if env_ou_rr.get("kind") == "review_attempt" else env_ou_rr
+# ---------------------------------------------------------------------------
+# Projeção sanitizada (D17, CA18)
+#
+# Toda projeção nova sai só por aqui, e o Markdown do julgador nunca é publicado. A saída
+# é montada campo a campo, por TIPO de campo, com lista de permissão: cada valor passa por
+# um filtro do seu tipo (enum canônico, identidade tipada, número, caminho do repositório,
+# código, texto livre ou saída de comando). O que o filtro não reconhece vira um marcador,
+# nunca o valor. Não há lista de prefixos de credenciais como única defesa: um campo que
+# não está na lista de permissão não é lido, e uma chave estruturada nunca é impressa.
+# ---------------------------------------------------------------------------
+
+RE_ID_ACHADO = r"^A[1-9][0-9]{0,5}$"
+RE_ID_CA = r"^CA[1-9][0-9]{0,3}$"
+RE_ID_EVIDENCIA = r"^E[1-9][0-9]{0,5}$"
+RE_ID_EXPANSAO = r"^X[1-9][0-9]{0,5}$"
+RE_ID_DOD = r"^D[1-9][0-9]{0,3}$"
+RE_CODIGO = re.compile(r"^[a-z0-9][a-z0-9:._-]{0,63}$")
+RE_CAMINHO_PROJETO = re.compile(r"^[A-Za-z0-9._@+-][A-Za-z0-9._@+ /-]{0,299}(?::[0-9]{1,7}(?:[-:][0-9]{1,7})?)?$")
+RE_ABS_GERAL = re.compile(r"(?<![A-Za-z0-9_.~/-])/(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]*")
+RE_WWW = re.compile(r"(?i)\bwww\.[^\s\"'<>`]+")
+RE_TOKEN_LONGO = re.compile(r"(?<![A-Za-z0-9+=])[A-Za-z0-9+=]{32,}(?![A-Za-z0-9+=])")
+ENUM_ESTADO_CA = ("atendido", "nao-atendido", "parcial", "depois-do-merge", "depois-do-merge-injustificado", "pendente-ci")
+ENUM_ESTADO_ACHADO = ("aberto", "resolvido", "retirado")
+ENUM_SEVERIDADE = ("bloqueante", "importante", "sugestao")
+ENUM_VEREDITO = ("aprovar", "corrigir", "incompleta")
+ENUM_MODO = ("completa", "incremental")
+ENUM_TIPO_EXPANSAO = ("impacto-transitivo", "mudanca-de-contrato", "risco-de-seguranca", "ca-indireto", "base")
+ENUM_TIPO_EVIDENCIA = tuple(_EV_TIPOS)
+ENUM_NATUREZA = ("existencia", "comportamento")
+ENUM_ESTADO_TENTATIVA = ESTADOS_TENTATIVA + (ESTADO_RECUSADO,)
+SEM_VALOR = "<valor-invalido>"
+
+
+def _f_enum(v, validos):
+    return v if isinstance(v, str) and v in validos else SEM_VALOR
+
+
+def _f_id(v, regex):
+    return v if isinstance(v, str) and re.match(regex, v) and not SEGREDOS.search(v) else "<id-invalido>"
+
+
+def _f_int(v):
+    return str(v) if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 10**12 else "<n-invalido>"
+
+
+def _f_sha(v, n=None):
+    if isinstance(v, str) and RE_SHA.match(v):
+        return v[:n] if n else v
+    return "<sha-invalido>"
+
+
+def _f_codigo(v):
+    return v if isinstance(v, str) and RE_CODIGO.match(v) and not SEGREDOS.search(v) else "<codigo-redigido>"
+
+
+def _f_caminho(v):
+    """Caminho do repositório (publicado em código): relativo, sem `..`, sem URL e sem segredo."""
+    if (isinstance(v, str) and RE_CAMINHO_PROJETO.match(v) and not SEGREDOS.search(v) and "://" not in v
+            and ".." not in v.split(":")[0].split("/") and not v.startswith(("/", "~"))):
+        if not any(_token_suspeito(t.group(0)) for t in RE_TOKEN_LONGO.finditer(v)):
+            return v
+    return "<caminho-redigido>"
+
+
+def _token_suspeito(t):
+    return not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", t) and bool(re.search(r"[A-Za-z]", t) and re.search(r"\d", t))
+
+
+def redigir_livre(s, repo=None):
+    """Texto livre publicável: com padrão de segredo, recusado; senão sem e-mail, IP, URL externa,
+    caminho absoluto nem token longo (a tabela de D17)."""
+    if not isinstance(s, str):
+        return SEM_VALOR
+    if SEGREDOS.search(s):
+        return "<recusado-segredo>"
+    s = _redigir_texto(s, repo)
+    s = RE_WWW.sub("<url-redigida>", s)
+    s = RE_ABS_GERAL.sub("<caminho-externo>", s)
+    s = RE_TOKEN_LONGO.sub(lambda m: "<token-redigido>" if _token_suspeito(m.group(0)) else m.group(0), s)
+    return s
+
+
+def _f_texto(v, restrito, repo=None):
+    if restrito:
+        return "<restrito>"
+    return redigir_livre(v, repo)
+
+
+def _f_saida(v, privado, repo=None):
+    """Saída de comando, trecho de log e mensagem de erro: só o tamanho e o SHA-256 fora de um
+    repositório private com política; dentro dele, redigida e truncada."""
+    if not isinstance(v, str):
+        return SEM_VALOR
+    dados = v.encode("utf-8", "replace")
+    if not privado:
+        return f"saída omitida ({len(dados)} bytes, sha256 {sha256_hex(dados)})"
+    return redigir_livre(v[:500], repo) + ("…" if len(v) > 500 else "")
+
+
+def _f_url(v, repo):
+    return v if isinstance(v, str) and repo and v.startswith(f"https://github.com/{repo}/") \
+        and not SEGREDOS.search(v) and RE_URL.fullmatch(v) else "<url-redigida>"
+
+
+def mensagem_segura(texto, limite=300):
+    """Mensagem de erro ou diagnóstico para uma saída nova: sem segredo, sem URL, e-mail, IP nem
+    caminho absoluto, e curta."""
+    return redigir_livre(str(texto))[:limite]
+
+
+def contexto_privado(caminho):
+    """True só com a política legível, válida, `publicar: true` e `visibilidade: private`. Qualquer
+    outra coisa (ausente, ilegível, público, desconhecido) é o lado restritivo da tabela de D17."""
+    if not caminho:
+        return False
+    try:
+        validar_politica_publicacao(carregar_arquivo(caminho, 64 * 1024))
+        return True
+    except (Falha, ErroJson):
+        return False
+
+
+def projetar(env_ou_rr, privado=False, repo=None, detalhes=False):
+    """Projeção Markdown sanitizada (D17). `privado` é o resultado de `contexto_privado`."""
+    ehenv = isinstance(env_ou_rr, dict) and env_ou_rr.get("kind") == "review_attempt"
+    rr = env_ou_rr.get("resultado") if ehenv else env_ou_rr
+    if repo is None and ehenv and isinstance(env_ou_rr.get("projeto"), dict):
+        repo = env_ou_rr["projeto"].get("repo")
     linhas = []
     if rr is None:
-        linhas.append("### Revisão automática")
-        linhas.append("")
-        linhas.append(f"Tentativa sem resultado válido: {md_texto(env_ou_rr.get('estado'))} "
-                      f"({md_texto(', '.join(env_ou_rr.get('motivos') or []))}).")
+        falha = env_ou_rr.get("falha") if isinstance(env_ou_rr.get("falha"), dict) else {}
+        motivos = ", ".join(_f_codigo(m) for m in (env_ou_rr.get("motivos") or []) if isinstance(m, str))
+        linhas += ["### Revisão automática", "",
+                   f"Tentativa sem resultado válido: {md_texto(_f_enum(env_ou_rr.get('estado'), ENUM_ESTADO_TENTATIVA))} "
+                   f"({md_texto(motivos)})."]
+        if isinstance(falha.get("tamanho_bruto"), int) and not isinstance(falha.get("tamanho_bruto"), bool):
+            linhas.append(f"Tamanho do bruto: {_f_int(falha['tamanho_bruto'])} bytes (o conteúdo não é publicado).")
         return "\n".join(linhas) + "\n"
+    restritos = set() if privado else _restritos_de_seguranca(rr)
+    # a projeção usa os ponteiros do envelope (`/resultado/...`); o texto livre de `seguranca` e o
+    # que ele cita só sai com a política em repositório private (D17)
+    txt = lambda v, ptr: md_texto(_f_texto(v, ptr in restritos, repo))
+    cod = lambda v: md_codigo(v)
     linhas += ["### Revisão automática", "",
-               f"Rodada {int(rr['rodada'])} ({md_texto(rr['modo'])}) no head {md_codigo(rr['head'])}. "
-               f"Veredito: **{md_texto(rr['veredito'])}**.", ""]
+               f"Rodada {_f_int(rr['rodada'])} ({md_texto(_f_enum(rr['modo'], ENUM_MODO))}) no head "
+               f"{cod(_f_sha(rr['head']))}. Veredito: **{md_texto(_f_enum(rr['veredito'], ENUM_VEREDITO))}**.", ""]
     linhas += ["| ID | Estado | Evidências | Head |", "|---|---|---|---|"]
     for c in rr["cas"]:
-        linhas.append(f"| {md_texto(c['id'])} | {md_texto(c['estado'])} | "
-                      f"{md_texto(', '.join(c['evidencias']))} | {md_codigo(c['head'][:12])} |")
+        evs = ", ".join(_f_id(e, RE_ID_EVIDENCIA) for e in c["evidencias"])
+        linhas.append(f"| {md_texto(_f_id(c['id'], RE_ID_CA))} | {md_texto(_f_enum(c['estado'], ENUM_ESTADO_CA))} | "
+                      f"{md_texto(evs)} | {cod(_f_sha(c['head'], 12))} |")
     linhas += ["", "| Achado | Severidade | Categoria | Estado | Local | Head do último evento |",
                "|---|---|---|---|---|---|"]
     for a in rr["achados"]:
         ultimo = a["historico"][-1]["head"] if a["historico"] else rr["head"]
-        linhas.append(f"| {md_texto(a['id'])} | {md_texto(a['severidade'])} | {md_texto(a['categoria'])} | "
-                      f"{md_texto(a['estado'])} | {md_codigo(a['local'])} | {md_codigo(ultimo[:12])} |")
+        linhas.append(f"| {md_texto(_f_id(a['id'], RE_ID_ACHADO))} | "
+                      f"{md_texto(_f_enum(a['severidade'], ENUM_SEVERIDADE))} | "
+                      f"{md_texto(_f_enum(a['categoria'], CATEGORIAS))} | "
+                      f"{md_texto(_f_enum(a['estado'], ENUM_ESTADO_ACHADO))} | {cod(_f_caminho(a['local']))} | "
+                      f"{cod(_f_sha(ultimo, 12))} |")
     if rr["expansoes"]:
         linhas += ["", "**Expansões:**"]
-        for x in rr["expansoes"]:
-            linhas.append(f"- {md_texto(x['id'])} ({md_texto(x['tipo'])}): {md_texto(x['motivo'])}")
+        for i, x in enumerate(rr["expansoes"]):
+            linhas.append(f"- {md_texto(_f_id(x['id'], RE_ID_EXPANSAO))} "
+                          f"({md_texto(_f_enum(x['tipo'], ENUM_TIPO_EXPANSAO))}): "
+                          f"{txt(x['motivo'], f'/resultado/expansoes/{i}/motivo')}")
     reap = sum(1 for e in rr["evidencias"] if e["reaproveitada_de"] is not None)
     por_regra = {}
     for i in rr["evidencias_invalidadas"]:
         for r in i["regras"]:
-            por_regra[r] = por_regra.get(r, 0) + 1
+            if isinstance(r, str) and re.fullmatch(r"I[1-9][0-9]?", r):
+                por_regra[r] = por_regra.get(r, 0) + 1
     regras = ", ".join(f"{r}: {n}" for r, n in sorted(por_regra.items(), key=lambda kv: int(kv[0][1:]))) or "nenhuma"
     linhas += ["", f"Evidências reaproveitadas: {reap}. Invalidadas por regra: {md_texto(regras)}. "
                    f"Não reutilizadas: {len(rr['evidencias_nao_reutilizadas'])}."]
+    if detalhes:
+        linhas += _projetar_detalhes(rr, privado, repo, restritos)
     return "\n".join(linhas) + "\n"
+
+
+def _projetar_detalhes(rr, privado, repo, restritos):
+    """Texto livre, evidências e saídas, cada um pelo filtro do seu tipo (D17)."""
+    linhas = ["", "#### Achados: motivo do último evento", "", "| Achado | Categoria | Motivo |", "|---|---|---|"]
+    for i, a in enumerate(rr["achados"]):
+        if a["historico"]:
+            j = len(a["historico"]) - 1
+            motivo = md_texto(_f_texto(a["historico"][-1]["motivo"], f"/resultado/achados/{i}/historico/{j}/motivo" in restritos, repo))
+        else:
+            motivo = ""
+        linhas.append(f"| {md_texto(_f_id(a['id'], RE_ID_ACHADO))} | {md_texto(_f_enum(a['categoria'], CATEGORIAS))} | {motivo} |")
+    linhas += ["", "#### Evidências", "", "| ID | Tipo | Natureza | Escopo | Resultado |", "|---|---|---|---|---|"]
+    for i, ev in enumerate(rr["evidencias"]):
+        ptr = lambda campo: f"/resultado/evidencias/{i}/{campo}" in restritos
+        tipo = ev.get("tipo")
+        if tipo == "comando":
+            res = (f"exit {_f_int(ev['exit_code'])}; comando {md_codigo(_f_texto(ev['comando'], ptr('comando'), repo))}; "
+                   f"{md_texto(_f_saida(ev['resumo'], privado and not ptr('resumo'), repo))}")
+        elif tipo == "ci":
+            res = (f"conclusão {md_texto(_f_codigo(ev['conclusao']))}; {md_texto(_f_url(ev['run_url'], repo))}")
+        elif tipo == "usuario":
+            res = (f"comando {md_codigo(_f_texto(ev['comando'], ptr('comando'), repo))}; "
+                   f"{md_texto(_f_saida(ev['saida'], privado and not ptr('saida'), repo))}")
+        elif tipo == "leitura":
+            res = f"{md_codigo(_f_caminho(ev['local']))}; {md_texto(_f_texto(ev['trecho'], ptr('trecho'), repo))}"
+        elif tipo == "anotacao-implementar":
+            res = (f"teste {md_codigo(_f_texto(ev['teste'], ptr('teste'), repo))}; "
+                   f"{md_texto(_f_saida(ev['erro'], privado and not ptr('erro'), repo))}")
+        else:
+            res = SEM_VALOR
+        esc = ", ".join(_f_caminho(c) for c in ev.get("escopo") or [])
+        linhas.append(f"| {md_texto(_f_id(ev['id'], RE_ID_EVIDENCIA))} | {md_texto(_f_enum(tipo, ENUM_TIPO_EVIDENCIA))} | "
+                      f"{md_texto(_f_enum(ev['natureza'], ENUM_NATUREZA))} | {md_texto(esc)} | {res} |")
+    for titulo, campo in (("Pendências", "pendencias"), ("Não encontrado", "nao_encontrado")):
+        if rr.get(campo):
+            linhas += ["", f"**{titulo}:**"]
+            linhas += [f"- {md_texto(_f_texto(t, False, repo))}" for t in rr[campo]]
+    return linhas
 
 
 # ---------------------------------------------------------------------------
@@ -2443,19 +2665,27 @@ def _ref_local(real):
     return f"refs/fabrica/{sha256_hex(real.encode())[:16]}"
 
 
-def buscar_remoto(trabalho, real):
+class _RedeLocal:
+    """Os comandos de rede do git contra um remoto bare local (a única forma real nesta etapa)."""
+    alvo = None
+
+    def rodar(self, args):
+        return subprocess.run(["git", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env_git())
+
+
+REDE_LOCAL = _RedeLocal()
+
+
+def buscar_remoto(trabalho, real, rede=REDE_LOCAL):
     """Busca a branch. Devolve o tip ou None (ausente). Erro: inacessível."""
-    ls = subprocess.run(["git", "--git-dir", trabalho, "ls-remote", real,
-                         f"refs/heads/{BRANCH_REMOTA}"], stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE, env=env_git())
+    ls = rede.rodar(["--git-dir", trabalho, "ls-remote", real, f"refs/heads/{BRANCH_REMOTA}"])
     if ls.returncode != 0:
         raise Falha(EXIT_INACESSIVEL, f"não consegui ler o remoto: {ls.stderr.decode('utf-8', 'replace').strip()[:200]}")
     if not ls.stdout.strip():
         return None
     ref = _ref_local(real)
-    fe = subprocess.run(["git", "--git-dir", trabalho, "fetch", "--quiet", "--no-tags", real,
-                         f"+refs/heads/{BRANCH_REMOTA}:{ref}"], stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE, env=env_git())
+    fe = rede.rodar(["--git-dir", trabalho, "fetch", "--quiet", "--no-tags", real,
+                     f"+refs/heads/{BRANCH_REMOTA}:{ref}"])
     if fe.returncode != 0:
         raise Falha(EXIT_INACESSIVEL, f"fetch falhou: {fe.stderr.decode('utf-8', 'replace').strip()[:200]}")
     return git(["--git-dir", trabalho, "rev-parse", ref]).stdout.decode().strip()
@@ -2471,13 +2701,26 @@ def _tip_visto(raiz, real):
         raise
 
 
-def _gravar_tip(fd, real, tip):
+def _gravar_tip(raiz, trabalho, real, tip):
+    """Grava o tip visto do remoto dentro da trava do destino (D26/D28), relendo o valor
+    vigente: o tip só anda para a frente, e uma gravação antiga (ancestral do vigente)
+    ou sem prova de descendência não o substitui."""
     nome = sha256_hex(real.encode()) + ".tip"
-    tmp = f".{nome}.{os.getpid()}.{os.urandom(6).hex()}"
-    fdw = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=fd)
-    with os.fdopen(fdw, "w") as f:
-        f.write(tip + "\n")
-    os.replace(tmp, nome, src_dir_fd=fd, dst_dir_fd=fd)
+    with trava_destino(raiz, real):
+        fd, visto = _tip_visto(raiz, real)
+        try:
+            if visto and visto != tip:
+                if not (git_existe(trabalho, visto) and git_existe(trabalho, tip)
+                        and git_ancestral(trabalho, visto, tip) is True):
+                    return False
+            tmp = f".{nome}.{os.getpid()}.{os.urandom(6).hex()}"
+            fdw = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=fd)
+            with os.fdopen(fdw, "w") as f:
+                f.write(tip + "\n")
+            os.replace(tmp, nome, src_dir_fd=fd, dst_dir_fd=fd)
+            return True
+        finally:
+            os.close(fd)
 
 
 def verificar_cadeia(trabalho, tip):
@@ -2528,22 +2771,23 @@ def envelopes_da_serie(arquivos, issue, serie):
     return envs
 
 
-def abrir_remoto(raiz, url):
-    real = validar_remoto(url)
+def abrir_remoto(raiz, url, rede=REDE_LOCAL):
+    real = validar_remoto(url) if rede is REDE_LOCAL else rede.alvo
     trabalho = _repo_trabalho(raiz)
     fd, visto = _tip_visto(raiz, real)
-    try:
-        tip = buscar_remoto(trabalho, real)
-        if visto:
-            if tip is None:
-                raise Falha(EXIT_REESCRITO, "a branch remota sumiu depois de vista")
-            if not git_existe(trabalho, visto) or git_ancestral(trabalho, visto, tip) is not True:
-                raise Falha(EXIT_REESCRITO, "o histórico remoto foi reescrito desde a última leitura")
-        arquivos = verificar_cadeia(trabalho, tip)
-        if tip:
-            _gravar_tip(fd, real, tip)
-    finally:
-        os.close(fd)
+    os.close(fd)
+    tip = buscar_remoto(trabalho, real, rede)
+    if visto:
+        if tip is None:
+            raise Falha(EXIT_REESCRITO, "a branch remota sumiu depois de vista")
+        if not git_existe(trabalho, visto) or git_ancestral(trabalho, visto, tip) is not True:
+            # rollback para um ancestral do tip visto: desatualizado (D19); outra coisa: reescrito
+            if git_existe(trabalho, visto) and git_ancestral(trabalho, tip, visto) is True:
+                raise Falha(EXIT_DESATUALIZADO, "o remoto voltou para um ancestral do tip visto (desatualizado)")
+            raise Falha(EXIT_REESCRITO, "o histórico remoto foi reescrito desde a última leitura")
+    arquivos = verificar_cadeia(trabalho, tip)
+    if tip:
+        _gravar_tip(raiz, trabalho, real, tip)
     return real, trabalho, tip, arquivos
 
 
@@ -2553,9 +2797,21 @@ def _falha_injetada(ponto):
         raise Falha(EXIT_GIT, f"interrompido (teste) {ponto}")
 
 
-def publicar(raiz, url, env):
+REFSPEC_DESTINO = f"refs/heads/{BRANCH_REMOTA}"
+RE_REFSPEC = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64}):" + re.escape(REFSPEC_DESTINO) + r"$")
+
+
+def validar_refspec(refspec):
+    """O push vai para um único refspec `<commit>:refs/heads/fabrica-revisoes`: sem `+`
+    (force), sem tags, sem outra ref e sem apagar (D17)."""
+    if not isinstance(refspec, str) or not RE_REFSPEC.match(refspec):
+        raise Falha(EXIT_NAO_AUTORIZADO, f"refspec fora de {REFSPEC_DESTINO}: o push foi recusado", "ref-incorreta")
+    return refspec
+
+
+def publicar(raiz, url, env, rede=REDE_LOCAL, antes_do_push=None):
     for tentativa_push in range(3):
-        real, trabalho, tip, arquivos = abrir_remoto(raiz, url)
+        real, trabalho, tip, arquivos = abrir_remoto(raiz, url, rede)
         series = envelopes_da_serie(arquivos, env["issue"], env["serie"])
         prs = {e["pr"] for e in series if e["pr"] is not None}
         if env["pr"] is not None and prs and prs != {env["pr"]}:
@@ -2580,20 +2836,19 @@ def publicar(raiz, url, env):
         caminho = caminho_tentativa(env)
         commit = _commit_um_arquivo(trabalho, tip, caminho, dados, env)
         _falha_injetada("apos-commit")
-        push = subprocess.run(["git", "--git-dir", trabalho, "push", "--quiet", "--porcelain",
-                               real, f"{commit}:refs/heads/{BRANCH_REMOTA}"],
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env_git())
+        refspec = validar_refspec(f"{commit}:{REFSPEC_DESTINO}")
+        if antes_do_push is not None:
+            antes_do_push()  # D17: identidade e visibilidade lidas no instante do push
+        push = rede.rodar(["--git-dir", trabalho, "push", "--quiet", "--porcelain", real, refspec])
         if push.returncode == 0:
-            efetivo = subprocess.run(["git", "--git-dir", real, "rev-parse", f"refs/heads/{BRANCH_REMOTA}"],
-                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env_git())
-            if efetivo.stdout.decode().strip() != commit:
-                raise Falha(EXIT_GIT, "o destino efetivo do push não tem o commit gravado")
+            # a verificação posterior lê o destino de novo: sem o commit no ref, não foi publicado
+            efetivo = rede.rodar(["--git-dir", trabalho, "ls-remote", real, REFSPEC_DESTINO])
+            lido = efetivo.stdout.decode("utf-8", "replace").split()[:1] if efetivo.returncode == 0 else []
+            if lido != [commit]:
+                raise Falha(EXIT_GIT, "publicacao-nao-confirmada: o destino efetivo do push não tem o commit gravado",
+                            "publicacao-nao-confirmada")
             _falha_injetada("apos-push")
-            fd, _ = _tip_visto(raiz, real)
-            try:
-                _gravar_tip(fd, real, commit)
-            finally:
-                os.close(fd)
+            _gravar_tip(raiz, trabalho, real, commit)
             return {"caminho": caminho, "tentativa": env["tentativa"], "idempotente": False,
                     "commit": commit, "sha256": sha256_hex(dados)}
         texto = (push.stdout + push.stderr).decode("utf-8", "replace")
@@ -2608,7 +2863,7 @@ def publicar(raiz, url, env):
             "(incorrect old value provided)"))
         if not rejeitado_ff:
             raise Falha(EXIT_GIT, f"push recusado sem corrida: {texto.strip()[:300]}")
-        novo = buscar_remoto(trabalho, real)
+        novo = buscar_remoto(trabalho, real, rede)
         if novo == tip:
             raise Falha(EXIT_GIT, "push recusado, mas o remoto não avançou")
     raise Falha(EXIT_GIT, "push recusado 3 vezes com o remoto avançando")
@@ -2630,6 +2885,166 @@ def _commit_um_arquivo(trabalho, tip, caminho, dados, env):
     if tip:
         args += ["-p", tip]
     return git(args, entrada=msg.encode()).stdout.decode().strip()
+
+
+# ---------------------------------------------------------------------------
+# Publicação `https` controlada (D5, D17, D30)
+#
+# Nesta etapa o `https` só existe como contrato offline: o transporte é injetado
+# (os testes usam um simulado, com um `gh` falso e remotos bare locais) e o
+# transporte real recusa. A linha de comando continua só com remoto local. Nenhuma
+# rede, nenhuma credencial e nenhum push real acontecem aqui; a prova operacional é
+# condicionada à autorização específica do usuário.
+# ---------------------------------------------------------------------------
+
+RE_ORIGEM_HTTPS = re.compile(r"^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+?)(?:\.git)?$")
+PREFIXO_HTTPS = ["-c", "http.followRedirects=false", "-c", "protocol.allow=never",
+                 "-c", "protocol.https.allow=always", "-c", "core.hooksPath=/dev/null",
+                 "-c", "push.followTags=false", "-c", "credential.helper=",
+                 "-c", "credential.https://github.com.helper=!gh auth git-credential"]
+# chaves de configuração do clone do projeto que desviariam o destino, o proxy ou a credencial
+RE_CONFIG_PROIBIDA = re.compile(
+    r"^(url\..*\.(insteadof|pushinsteadof)|http(\..*)?\.proxy|http\.followredirects|core\.sshcommand|"
+    r"core\.gitproxy|core\.hookspath|credential(\..*)?\.helper|remote\.[^.]*\.(pushurl|proxy)|"
+    r"protocol(\..*)?\.allow)$", re.I)
+AMBIENTE_PROIBIDO = ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_SYSTEM", "GIT_SSH", "GIT_SSH_COMMAND",
+                     "GIT_PROXY_COMMAND", "GIT_ASKPASS", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR", "GIT_ALLOW_PROTOCOL")
+
+
+def env_https():
+    """Ambiente do git na publicação `https`: sem configuração global nem de sistema, sem prompt
+    e só o protocolo https. O proxy do dispatcher (ADR 0021), se houver, vem do ambiente e não do git."""
+    return env_git({"GIT_ALLOW_PROTOCOL": "https"})
+
+
+def _transporte_https_real(cmd, env):
+    raise Falha(EXIT_NAO_AUTORIZADO, "o transporte https real está fora desta etapa (262.2): "
+                "a prova operacional exige autorização específica", "https-real-proibido")
+
+
+class RedeHttps:
+    """Os comandos de rede do git por um transporte injetado, com a configuração fixa de D17:
+    só https, sem redirecionamento, sem hooks e só o credential helper do `gh` para o github.com.
+    Confere cada comando antes de entregá-lo ao transporte: o push é um único refspec, sem force,
+    sem tags, sem `--all`, `--mirror` ou `--delete`, para o destino já validado."""
+
+    def __init__(self, alvo, transporte=None):
+        self.alvo = alvo
+        self.transporte = transporte or _transporte_https_real
+
+    def rodar(self, args):
+        args = list(args)
+        i = 2 if args[:1] == ["--git-dir"] else 0
+        cmd, resto = args[:i], args[i:]
+        if not resto or resto[0] not in ("ls-remote", "fetch", "push"):
+            raise Falha(EXIT_NAO_AUTORIZADO, "comando git fora do permitido na rede https", "comando-nao-permitido")
+        pos = [x for x in resto[1:] if not x.startswith("-")]
+        opcoes = [x for x in resto[1:] if x.startswith("-")]
+        if resto[0] == "push":
+            if set(opcoes) - {"--quiet", "--porcelain"} or len(pos) != 2 or pos[0] != self.alvo:
+                raise Falha(EXIT_NAO_AUTORIZADO, "push https só com um destino e um refspec, sem force nem tags",
+                            "push-nao-permitido")
+            validar_refspec(pos[1])
+        elif resto[0] == "fetch":
+            if set(opcoes) - {"--quiet", "--no-tags"} or len(pos) != 2 or pos[0] != self.alvo \
+                    or not pos[1].startswith(f"+{REFSPEC_DESTINO}:refs/fabrica/"):
+                raise Falha(EXIT_NAO_AUTORIZADO, "fetch https fora do permitido", "fetch-nao-permitido")
+        else:
+            if opcoes or len(pos) != 2 or pos[0] != self.alvo or pos[1] != REFSPEC_DESTINO:
+                raise Falha(EXIT_NAO_AUTORIZADO, "ls-remote https fora do permitido", "ls-remote-nao-permitido")
+        return self.transporte(["git", *cmd, *PREFIXO_HTTPS, *resto], env_https())
+
+
+def validar_politica_publicacao(pol):
+    """A política precisa autorizar explicitamente (`publicar: true` e `visibilidade: private`
+    declaradas em `.fabrica/revisoes.json` de `origin/main`); ausente ou diferente, não publica."""
+    erros = Erros()
+    if isinstance(pol, dict):
+        checar(pol, POLITICA, "politica", erros)
+    if not isinstance(pol, dict) or erros or pol.get("publicar") is not True or pol.get("visibilidade") != "private":
+        raise Falha(EXIT_NAO_AUTORIZADO, "publicação não autorizada: exige publicar: true e visibilidade private",
+                    "politica")
+    return pol
+
+
+def origem_https(wt):
+    """`full_name` do `origin` do clone, só se o `remote.origin.url` for exatamente
+    `https://github.com/<dono>/<repo>(.git)` e nenhuma regra de reescrita o desviar."""
+    bruto = git(["config", "--get", "remote.origin.url"], cwd=wt, ok=(0, 1)).stdout.decode().strip()
+    efetivo = git(["remote", "get-url", "origin"], cwd=wt, ok=(0, 1, 2, 128)).stdout.decode().strip()
+    m = RE_ORIGEM_HTTPS.match(bruto)
+    if not m:
+        raise Falha(EXIT_NAO_AUTORIZADO, "o origin não é https://github.com/<dono>/<repo>", "destino")
+    if efetivo != bruto:
+        raise Falha(EXIT_NAO_AUTORIZADO, "uma regra de reescrita (url.*.insteadOf) desvia o origin", "config-git")
+    return m.group(1)
+
+
+def conferir_git_controlado(raiz, wt, ambiente=None):
+    """Nada herdado desvia o destino, o proxy do git ou a credencial (D17): a configuração
+    local do clone, o ambiente e a custódia (sem hooks, só as chaves do `git init`)."""
+    ambiente = os.environ if ambiente is None else ambiente
+    ruins = sorted(k for k in ambiente if k in AMBIENTE_PROIBIDO or k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")))
+    if ruins:
+        raise Falha(EXIT_NAO_AUTORIZADO, f"configuração git no ambiente: {', '.join(ruins)}", "config-git")
+    chaves = git(["config", "--local", "--name-only", "--list"], cwd=wt, ok=(0, 1)).stdout.decode().split()
+    ruins = sorted({k for k in chaves if RE_CONFIG_PROIBIDA.match(k)})
+    if ruins:
+        raise Falha(EXIT_NAO_AUTORIZADO, f"configuração git não permitida no clone: {', '.join(ruins)}", "config-git")
+    _repo_trabalho(raiz)  # a custódia: só as chaves do `git init` e sem hooks (exit 6)
+
+
+def conferir_repositorio(env, full_name, gh_bin=None):
+    """Lê `gh api repos/<dono>/<repo>` no instante do push: o `id` tem de ser o `repo_id` da
+    entrada, o `full_name` o do origin e a `visibility` exatamente `private`. Erro de leitura
+    ou valor desconhecido nunca vale como `private`."""
+    binario = gh_bin or os.environ.get("FABRICA_GH_BIN", "gh")
+    try:
+        proc = subprocess.run([binario, "api", f"repos/{full_name}"], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=30)
+        info = json.loads(proc.stdout.decode("utf-8")) if proc.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        info = None
+    if not isinstance(info, dict) or not isinstance(info.get("visibility"), str):
+        raise Falha(EXIT_NAO_AUTORIZADO, "visibilidade do repositório desconhecida: nada é publicado", "visibilidade")
+    if info["visibility"] != "private":
+        raise Falha(EXIT_NAO_AUTORIZADO, f"repositório {info['visibility']}: só um repositório private recebe a publicação",
+                    "visibilidade")
+    if isinstance(info.get("id"), bool) or info.get("id") != env["projeto"]["repo_id"]:
+        raise Falha(EXIT_NAO_AUTORIZADO, "o id do repositório difere do repo_id da entrada", "identidade")
+    nome = info.get("full_name")
+    if not isinstance(nome, str) or nome.lower() != full_name.lower() or nome.lower() != env["projeto"]["repo"].lower():
+        raise Falha(EXIT_NAO_AUTORIZADO, "o full_name do repositório difere do origin (renomeado ou redirecionado)",
+                    "destino")
+
+
+def publicar_https(raiz, wt, env, politica, transporte=None, gh_bin=None, ambiente=None):
+    """Publica o envelope na `fabrica-revisoes` do `origin` https do projeto. Todas as condições
+    de D17 valem, e qualquer falha deixa a publicação fora (11, ou 6 na verificação posterior),
+    sem afetar o registro local: política, identidade e visibilidade lidas agora, destino, só
+    https sem redirecionamento, um único refspec, git controlado e verificação do destino."""
+    validar_politica_publicacao(politica)
+    conferir_git_controlado(raiz, wt, ambiente)
+    nome = origem_https(wt)
+    url = f"https://github.com/{nome}.git"
+    rede = RedeHttps(url, transporte)
+    return publicar(raiz, url, env, rede, antes_do_push=lambda: conferir_repositorio(env, nome, gh_bin))
+
+
+def reserva_para_publicacao(res, politica):
+    """Contrato offline da publicação de reservas (D13, D30): a reserva só tem identidades e
+    segue a política dos envelopes. Devolve só os campos do formato fixado: nunca o bruto
+    custodiado nem o motivo da reconciliação, que ficam em arquivos laterais locais."""
+    validar_politica_publicacao(politica)
+    erros = Erros()
+    checar(res, RESERVA, "reserva", erros)
+    if erros or res.get("version") != 1:
+        raise Falha(EXIT_CORROMPIDO, "reserva fora do formato")
+    campos = ("kind", "version", "nonce", "issue", "serie", "rodada", "tentativa", "estado", "envelope_sha256")
+    pub = {k: res[k] for k in campos}
+    if res.get("lancada_em"):
+        pub["lancada_em"] = res["lancada_em"]
+    return pub
 
 
 def guardar_bruto(raiz, env, bruto):
@@ -2680,7 +3095,9 @@ def ler_locais(raiz, issue, serie, destino="local"):
 
 def guardar_local(raiz, env, destino="local"):
     """Registro sanitizado local. Sem tentativa (sem publicação), aloca a
-    próxima da rodada com escrita exclusiva; conteúdo idêntico é idempotente."""
+    próxima da rodada com escrita exclusiva; conteúdo idêntico é idempotente.
+    Sempre dentro da trava da série (D26)."""
+    _exigir_trava(raiz, env["issue"], env["serie"])
     existentes = ler_locais(raiz, env["issue"], env["serie"], destino)
     alvo = sha256_hex(canonico(dict(env, tentativa=0)))
     for e in existentes:
@@ -2719,6 +3136,9 @@ def guardar_local(raiz, env, destino="local"):
 # - Aquisição: tenta sem bloquear e repete até o tempo limite
 #   (`REVIEW_RESULT_TRAVA_TEMPO`, em segundos; padrão 60). Esgotado, sai com
 #   EXIT_GIT (6, falha da custódia) e a mensagem "trava da série ocupada".
+#   O diagnóstico (D28) separa `trava-contencao` (tempo 0, sem espera),
+#   `trava-prazo-esgotado`, `trava-acesso-negado` e `trava-falha-interna`
+#   (inclusive escrever fora da trava); a saída continua 6.
 # - Liberação: o `finally` fecha o descritor, e o sistema operacional também
 #   libera o `flock` quando o processo morre (`kill -9`, queda, SIGTERM). Não
 #   existe trava órfã: o arquivo fica na custódia, vazio e sem efeito, e não
@@ -2747,9 +3167,21 @@ def _tempo_da_trava():
     return tempo
 
 
+def _falha_trava(erro, nome):
+    """Separa a causa da falha ao abrir o arquivo da trava (D28): acesso negado ou falha interna."""
+    if erro.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+        return Falha(EXIT_GIT, f"acesso negado à trava da série ({nome}): {erro.strerror}",
+                     "trava-acesso-negado")
+    return Falha(EXIT_GIT, f"falha interna ao abrir a trava da série ({nome}): {erro.strerror}",
+                 "trava-falha-interna")
+
+
 @contextlib.contextmanager
-def trava_serie(raiz, issue, serie):
-    chave = (os.path.realpath(raiz), issue, serie)
+def _trava_arquivo(raiz, chave, nome):
+    """Trava exclusiva por `flock` num arquivo da custódia (D26). A identidade é o caminho
+    resolvido da custódia mais a chave; só a primeira aquisição no processo toca o arquivo.
+    Nunca espera sem limite e nunca remove a trava de outro processo (D28)."""
+    chave = (os.path.realpath(raiz),) + tuple(chave)
     if chave in _TRAVAS_NA_MAO:
         _TRAVAS_NA_MAO[chave] += 1
         try:
@@ -2760,18 +3192,17 @@ def trava_serie(raiz, issue, serie):
     tempo = _tempo_da_trava()
     fdd = _abrir_dir_seguro(raiz, ["fabrica", "revisoes"])
     try:
-        nome = f"trava-{issue}-{codificar_serie(serie)}.lock"
         try:
             fd = os.open(nome, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
                          0o600, dir_fd=fdd)
         except OSError as e:
-            raise Falha(EXIT_GIT, f"custódia insegura em {nome}: {e.strerror}")
+            raise _falha_trava(e, nome)
     finally:
         os.close(fdd)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
-            raise Falha(EXIT_GIT, f"custódia insegura: {nome} não é um arquivo do usuário")
+            raise Falha(EXIT_GIT, f"custódia insegura: {nome} não é um arquivo do usuário", "trava-acesso-negado")
         limite = time.monotonic() + tempo
         while True:
             try:
@@ -2779,9 +3210,14 @@ def trava_serie(raiz, issue, serie):
                 break
             except OSError as e:
                 if e.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
-                    raise Falha(EXIT_GIT, f"não consegui a trava da série: {e.strerror}")
+                    raise Falha(EXIT_GIT, f"falha interna ao obter a trava da série: {e.strerror}",
+                                "trava-falha-interna")
                 if time.monotonic() >= limite:
-                    raise Falha(EXIT_GIT, f"trava da série ocupada (esperei {tempo:g} s); nada foi alterado")
+                    if tempo == 0:
+                        raise Falha(EXIT_GIT, "trava da série ocupada por outro processo (sem espera); "
+                                              "nada foi alterado", "trava-contencao")
+                    raise Falha(EXIT_GIT, f"trava da série ocupada (esperei {tempo:g} s; prazo esgotado); "
+                                          "nada foi alterado", "trava-prazo-esgotado")
                 time.sleep(0.005 + 0.01 * (os.getpid() % 5))
         _TRAVAS_NA_MAO[chave] = 1
         try:
@@ -2790,6 +3226,23 @@ def trava_serie(raiz, issue, serie):
             _TRAVAS_NA_MAO.pop(chave, None)
     finally:
         os.close(fd)
+
+
+def trava_serie(raiz, issue, serie):
+    return _trava_arquivo(raiz, ("serie", issue, serie), f"trava-{issue}-{codificar_serie(serie)}.lock")
+
+
+def trava_destino(raiz, real):
+    """Trava do `.tip` do remoto (D26/D28): por destino, sempre depois da trava da série."""
+    return _trava_arquivo(raiz, ("destino", real), f"trava-destino-{sha256_hex(real.encode())[:32]}.lock")
+
+
+def _exigir_trava(raiz, issue, serie):
+    """Toda escrita da âncora, das reservas e do registro do snapshot acontece dentro da
+    trava da série (D26). Fora dela é erro interno: nada é gravado."""
+    if (os.path.realpath(raiz), "serie", issue, serie) not in _TRAVAS_NA_MAO:
+        raise Falha(EXIT_GIT, "escrita fora da trava da série (erro interno); nada foi alterado",
+                    "trava-falha-interna")
 
 
 # ---------------------------------------------------------------------------
@@ -2940,6 +3393,7 @@ def atualizar_ancora(raiz, issue, serie, destino, envs, tip=None, ponteiros=None
         anterior, _ = ler_ancora(raiz, issue, serie, destino)
         atuais = {_chave(e): sha256_hex(canonico(e)) for e in envs}
         nova = _montar_ancora(issue, serie, destino, atuais, anterior, tip, ponteiros, raiz)
+        _exigir_trava(raiz, issue, serie)
         fd = _abrir_dir_seguro(raiz, ["fabrica", "revisoes"])
         try:
             _gravar_atomico(fd, _nome_ancora(issue, serie, destino), canonico(nova))
@@ -3011,6 +3465,7 @@ def _ler_lateral(raiz, issue, serie, nome):
 
 def _gravar_lateral(raiz, issue, serie, nome, texto):
     """Escrita exclusiva e idempotente; conteúdo diferente é conflito."""
+    _exigir_trava(raiz, issue, serie)
     fd = _dir_reservas(raiz, issue, serie)
     try:
         escrever_exclusivo(fd, nome, (texto + "\n").encode())
@@ -3048,6 +3503,7 @@ def _transitar(raiz, res, novo, envelope_sha256=None):
         if res.get("envelope_sha256") not in (None, envelope_sha256):
             raise Falha(EXIT_CONFLITO, "a reserva já aponta para outro envelope")
         nova["envelope_sha256"] = envelope_sha256
+    _exigir_trava(raiz, res["issue"], res["serie"])
     fd = _dir_reservas(raiz, res["issue"], res["serie"])
     try:
         _gravar_atomico(fd, f"{res['nonce']}.json", canonico(nova))
@@ -3110,6 +3566,7 @@ def reservar(raiz, entrada, remoto=None):
             raise Falha(EXIT_LIMITE, "tentativas demais na rodada")
         res = {"kind": "review_reserva", "version": 1, "nonce": nonce, "issue": issue, "serie": serie,
                "rodada": rodada, "tentativa": proxima, "estado": "reservada", "envelope_sha256": None}
+        _exigir_trava(raiz, issue, serie)
         fd = _dir_reservas(raiz, issue, serie)
         try:
             escrever_exclusivo(fd, f"{nonce}.json", canonico(res))
@@ -3227,23 +3684,52 @@ def _abrir_remoto_snapshot(raiz, url, tip_ancorado):
     real = validar_remoto(url)
     trabalho = _repo_trabalho(raiz)
     fd, visto = _tip_visto(raiz, real)
-    try:
-        tip = buscar_remoto(trabalho, real)
-        estado = None
-        for ref in sorted({r for r in (visto, tip_ancorado) if r}):
-            if tip is None:
+    os.close(fd)
+    tip = buscar_remoto(trabalho, real)
+    estado = None
+    for ref in sorted({r for r in (visto, tip_ancorado) if r}):
+        if tip is None:
+            estado = "reescrito"
+        elif ref != tip:
+            if git_existe(trabalho, ref) and git_ancestral(trabalho, tip, ref) is True:
+                estado = estado or "desatualizado"
+            elif not git_existe(trabalho, ref) or git_ancestral(trabalho, ref, tip) is not True:
                 estado = "reescrito"
-            elif ref != tip:
-                if git_existe(trabalho, ref) and git_ancestral(trabalho, tip, ref) is True:
-                    estado = estado or "desatualizado"
-                elif not git_existe(trabalho, ref) or git_ancestral(trabalho, ref, tip) is not True:
-                    estado = "reescrito"
-        arquivos = verificar_cadeia(trabalho, tip)
-        if tip and estado is None:
-            _gravar_tip(fd, real, tip)
-    finally:
-        os.close(fd)
+    arquivos = verificar_cadeia(trabalho, tip)
+    if tip and estado is None:
+        _gravar_tip(raiz, trabalho, real, tip)
     return real, tip, arquivos, estado
+
+
+def conferir_historico_ancorado(raiz, issue, serie, destino, envs, tip=None, remoto=False):
+    """Confere o histórico lido pelo `store put`, `get` e `latest` contra a âncora (D19),
+    com os mesmos estados do snapshot: tentativa ancorada ausente ou diferente é
+    `corrompido` (4); tip remoto atrás do ancorado, `desatualizado` (13); tip fora da
+    descendência, `reescrito` (8); histórico local sem âncora, `sem-ancora` (14). Um remoto
+    sem âncora local não é `sem-ancora` (o snapshot a cria: `ok-sem-ancora-previa`)."""
+    anc, _ = ler_ancora(raiz, issue, serie, destino)
+    if anc is None:
+        if envs and not remoto:
+            raise Falha(EXIT_SEM_ANCORA, "o histórico local não tem âncora: só o `store snapshot` a reconstrói")
+        return None
+    if remoto and anc.get("tip") and tip != anc["tip"]:
+        trabalho = _repo_trabalho(raiz)
+        if tip is None or not git_existe(trabalho, anc["tip"]):
+            raise Falha(EXIT_REESCRITO, "o tip remoto não contém o tip ancorado")
+        if git_ancestral(trabalho, tip, anc["tip"]) is True:
+            raise Falha(EXIT_DESATUALIZADO, "o remoto está atrás do tip ancorado (desatualizado)")
+        if git_ancestral(trabalho, anc["tip"], tip) is not True:
+            raise Falha(EXIT_REESCRITO, "o tip remoto não descende do tip ancorado")
+    atuais = {_chave(e): sha256_hex(canonico(e)) for e in envs}
+    ancorado = {(r, t): sha for r, t, sha in anc["tentativas"]}
+    maior = (anc["maior"]["rodada"], anc["maior"]["tentativa"]) if anc["maior"] else None
+    for chave, sha in ancorado.items():
+        if atuais.get(chave) != sha:
+            raise Falha(EXIT_CORROMPIDO, f"a tentativa ancorada r{chave[0]}t{chave[1]} falta ou foi alterada")
+    for chave in atuais:
+        if chave not in ancorado and maior and chave <= maior:
+            raise Falha(EXIT_CORROMPIDO, f"a tentativa r{chave[0]}t{chave[1]} está fora da âncora")
+    return anc
 
 
 def produzir_snapshot(raiz, issue, serie, remoto, saida):
@@ -3375,6 +3861,7 @@ def _produzir_snapshot(raiz, issue, serie, remoto, saida):
         escrever_exclusivo(fd, MANIFESTO, dados_m)
     finally:
         os.close(fd)
+    _exigir_trava(raiz, issue, serie)
     fdr = _abrir_dir_seguro(raiz, ["fabrica", "revisoes"])
     try:
         _gravar_atomico(fdr, _nome_registro_snapshot(issue, serie, destino),
@@ -3628,17 +4115,30 @@ def cmd_gate(a):
 
 
 def cmd_render(a):
+    privado = contexto_privado(a.politica)
     try:
-        obj = carregar_arquivo(a.arquivo, MAX_ENVELOPE)
+        with open(a.arquivo, "rb") as f:
+            dados = f.read(MAX_ENVELOPE + 1)
+    except OSError as e:
+        raise Falha(EXIT_USO, f"não consegui ler o arquivo: {mensagem_segura(e.strerror)}")
+    # as mensagens de erro só levam códigos: nunca o conteúdo do arquivo (D17)
+    try:
+        obj = carregar_bytes(dados, MAX_ENVELOPE)
     except ErroJson as e:
-        raise Falha(EXIT_INVALIDO, f"{e.codigo} {e.detalhe}")
+        raise Falha(EXIT_INVALIDO, f"o arquivo não é um JSON válido ({_f_codigo(e.codigo)}); nada foi projetado")
+    if not isinstance(obj, dict):
+        raise Falha(EXIT_INVALIDO, "o JSON não é um objeto; nada foi projetado")
     if obj.get("kind") == "review_attempt":
-        obj = _ler_envelope_arquivo(a.arquivo)
+        try:
+            obj = carregar_envelope(dados)
+        except ErroJson as e:
+            raise Falha(EXIT_INVALIDO, f"envelope fora do formato ({_f_codigo(e.codigo)}); nada foi projetado")
     else:
         erros, ok = validar_resultado(obj, None, None, "coordenacao")
         if not ok:
-            raise Falha(EXIT_INVALIDO, f"resultado fora do esquema: {erros.codigos()}")
-    sys.stdout.write(projetar(obj))
+            raise Falha(EXIT_INVALIDO, "resultado fora do esquema: "
+                        + ", ".join(sorted({_f_codigo(c) for c in erros.codigos()})))
+    sys.stdout.write(projetar(obj, privado, None, a.detalhes))
     return EXIT_OK
 
 
@@ -3659,19 +4159,19 @@ def _politica(caminho):
         pol = carregar_arquivo(caminho, 64 * 1024)
     except ErroJson as e:
         raise Falha(EXIT_NAO_AUTORIZADO, f"política ilegível: {e.codigo}")
-    erros = Erros()
-    checar(pol, POLITICA, "politica", erros)
-    if erros or pol.get("publicar") is not True or pol.get("visibilidade") != "private":
-        raise Falha(EXIT_NAO_AUTORIZADO, "publicação não autorizada: exige publicar: true e visibilidade private")
-    return pol
+    return validar_politica_publicacao(pol)
 
 
 def _historico_store(raiz, a):
     """Lê a série do remoto (com --remoto) ou do registro local."""
     if a.remoto:
-        _, _, tip, arquivos = abrir_remoto(raiz, a.remoto)
-        return envelopes_da_serie(arquivos, a.issue, a.serie), tip
-    return ler_locais(raiz, a.issue, a.serie), None
+        real, _, tip, arquivos = abrir_remoto(raiz, a.remoto)
+        envs = envelopes_da_serie(arquivos, a.issue, a.serie)
+        conferir_historico_ancorado(raiz, a.issue, a.serie, destino_local(real), envs, tip, True)
+        return envs, tip
+    envs = ler_locais(raiz, a.issue, a.serie)
+    conferir_historico_ancorado(raiz, a.issue, a.serie, "local", envs)
+    return envs, None
 
 
 def _guardar_recusado(raiz, entrada, remoto, real, lacuna, tentativa=None):
@@ -3759,10 +4259,12 @@ def _store_put_travado(a, raiz, entrada):
     if len(bruto) > MAX_BRUTO:
         raise Falha(EXIT_LIMITE, f"bruto acima de {MAX_BRUTO} bytes; nada foi guardado")
     if publicar_remoto:
-        _, _, _, arquivos = abrir_remoto(raiz, a.remoto)
+        _, _, tip_remoto, arquivos = abrir_remoto(raiz, a.remoto)
         envs = envelopes_da_serie(arquivos, issue, serie)
+        conferir_historico_ancorado(raiz, issue, serie, destino_local(real), envs, tip_remoto, True)
     else:
         envs = ler_locais(raiz, issue, serie)
+        conferir_historico_ancorado(raiz, issue, serie, "local", envs)
     lacuna = lacuna_de_rodadas(envs, entrada["rodada"])
     saida, validos = revalidar_serie(envs)
     try:
@@ -3773,7 +4275,17 @@ def _store_put_travado(a, raiz, entrada):
             raise Falha(EXIT_CONFLITO, f"lacuna nas rodadas: {lacuna}; nada foi guardado")
         ant = selecionar_anterior(saida, validos_antes(validos, entrada["rodada"]))
         anterior_rr = ant["resultado"] if ant else None
-        env = construir_envelope(bruto, entrada, anterior_rr, a.parcial, publicar_remoto)
+        classif = None
+        if a.classificacao:
+            # D22: o histórico daquele momento é o anterior à tentativa (a da reserva, ou a nova)
+            limite = (entrada["rodada"], reserva["tentativa"]) if reserva else (entrada["rodada"], 10**6)
+            try:
+                dado = carregar_arquivo(a.classificacao, MAX_OBJETO)
+            except ErroJson:
+                dado = None  # não é a saída do classify: a tentativa vira julgamento-invalido
+            classif = {"arquivo": dado, "repo": a.repo,
+                       "historico": [e for e in envs if _chave(e) < limite]}
+        env = construir_envelope(bruto, entrada, anterior_rr, a.parcial, publicar_remoto, classif)
     except SegredoEncontrado:
         del bruto
         if reserva:
@@ -3929,6 +4441,8 @@ def main(argv=None):
     g.add_argument("--repo", default=".")
     r = sub.add_parser("render")
     r.add_argument("arquivo")
+    r.add_argument("--politica")
+    r.add_argument("--detalhes", action="store_true")
     s = sub.add_parser("stats")
     s.add_argument("envelope")
     s.add_argument("--historico")
@@ -3955,6 +4469,8 @@ def main(argv=None):
     st.add_argument("--motivo")
     st.add_argument("--marcar", choices=("lancada", "concluida"))
     st.add_argument("--artefato", choices=("achado", "ausente", "ambiguo"))
+    st.add_argument("--classificacao")
+    st.add_argument("--repo", default=".")
     try:
         a = p.parse_args(argv)
     except SystemExit as e:
@@ -3989,6 +4505,8 @@ def main(argv=None):
         return funcoes[a.cmd](a)
     except Falha as e:
         say(e.motivo)
+        if e.diagnostico:
+            say(f"diagnostico: {e.diagnostico}")
         return e.codigo
 
 

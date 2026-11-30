@@ -11,7 +11,7 @@ sintéticas, para a propriedade medir só a lógica de decisão do gate:
   - `fatos_da_transicao`: toda troca de head conta como correção.
 
 Propriedades (matriz de invariantes da SPEC-262):
-  P1 pronto <=> sem bloqueio        P5 independência do gravado
+  P1 pronto <=> sem bloqueio        P5 independência do gravado (também integrada: put --classificacao real, D22/D24)
   P2 fechamento no catálogo         P6 composição (todos os pares de condições)
   P3 determinismo byte a byte       P7 falha fechada (erro de leitura vira código)
   P4 monotonicidade (sem restauração; só a última tentativa autoriza)
@@ -444,6 +444,180 @@ for nome, mut in {
         set(orig["bloqueios"]) <= set(out["bloqueios"])
         and set(out["bloqueios"]) - set(orig["bloqueios"]) <= {"resultado-invalido", "limite-correcoes"}),
         saida(out))
+
+# ---------------------------------------------------------------------------
+# P5 integrada (D22, D24): o `store put --classificacao` real e o gate real
+#
+# As provas acima usam as substituições sintéticas. Esta usa o processo real: um repositório git
+# de verdade, a custódia, `classify`, `put --classificacao` e `gate --historico`, sem nenhuma
+# substituição. A propriedade não enfraquece: o valor gravado nunca concede autoridade, nunca
+# reinicia o orçamento e nunca muda fatos nem transições; só o recálculo dos fatos produz
+# `resultado-invalido`, `evidencia-incompativel` e `limite-correcoes`. A comparação é com o
+# recálculo sobre os mesmos fatos, nunca com o valor gravado.
+# ---------------------------------------------------------------------------
+import subprocess
+
+
+def p5_integrada():
+    tmp = tempfile.mkdtemp(prefix="gate-p5i-")
+    try:
+        genv = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        genv.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_AUTHOR_NAME": "t",
+                     "GIT_AUTHOR_EMAIL": "t@e.invalid", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e.invalid"})
+
+        def git(*a, cwd=None):
+            return subprocess.run(["git", *a], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=genv,
+                                  check=True).stdout.decode().strip()
+        repo = os.path.join(tmp, "p")
+        git("init", "-q", "-b", "main", repo)
+        nomes = ["scripts/issue-state.py", "scripts/test-issue-state.sh", "scripts/test-issue-state-json.sh",
+                 "scripts/dispatch.sh", "docs/guias/dispatcher.md", "specs/SPEC-900.md"]
+        for n in nomes:
+            os.makedirs(os.path.dirname(os.path.join(repo, n)), exist_ok=True)
+            with open(os.path.join(repo, n), "w") as f:
+                f.write("".join(f"{n} {i}\n" for i in range(1, 51)))
+        git("add", "-A", cwd=repo); git("commit", "-qm", "base", cwd=repo)
+        git("checkout", "-qb", "feat", cwd=repo)
+        with open(os.path.join(repo, nomes[0]), "a") as f:
+            f.write("versão 1\n")
+        git("commit", "-qam", "h1", cwd=repo)
+        git("checkout", "-q", "main", cwd=repo)
+        with open(os.path.join(repo, "README.md"), "w") as f:
+            f.write("novo\n")
+        git("add", "README.md", cwd=repo); git("commit", "-qm", "m1", cwd=repo)
+        git("checkout", "-q", "feat", cwd=repo)
+        with open(os.path.join(repo, nomes[0]), "a") as f:
+            f.write("versão 2\n")
+        with open(os.path.join(repo, nomes[2]), "a") as f:
+            f.write("teste 2\n")
+        git("commit", "-qam", "h2", cwd=repo)
+        B0, M1 = git("rev-parse", "main~1", cwd=repo), git("rev-parse", "main", cwd=repo)
+        H1, H2 = git("rev-parse", "feat~1", cwd=repo), git("rev-parse", "feat", cwd=repo)
+
+        def sub(txt):
+            return txt.replace("1" * 40, H1).replace("2" * 40, H2).replace("a" * 40, B0).replace("b" * 40, M1)
+
+        def carregar(nome):
+            with open(os.path.join(FX, nome)) as f:
+                return json.loads(sub(f.read()))
+        ge1, ge2 = carregar("entrada-r1.json"), carregar("entrada-r2.json")
+        r1 = carregar("adr-0024-r1.json"); r1["validade"] = None; r1["gate"] = None
+        r2 = carregar("adr-0024-r2.json"); r2["validade"] = None; r2["gate"] = None
+        del r2["achados"][3]
+        r2.update({"veredito": "aprovar", "modo": "completa", "motivo_modo": "rodada completa (SPEC-262)"})
+        e5 = next(e for e in r2["evidencias"] if e["id"] == "E5")
+        r2["evidencias"] = [e for e in r2["evidencias"] if e["id"] != "E5"] + [dict(e5, id="E13", reaproveitada_de=None, head=H2)]
+        for c in r2["cas"]:
+            if c["id"] == "CA3":
+                c["evidencias"] = ["E13"]
+        r2["evidencias_nao_reutilizadas"] = [{"id": "E5", "motivo": "rodada-completa"}]
+        r2_inc = copy.deepcopy(r2)
+        for i in r2_inc["evidencias_invalidadas"]:
+            if i["id"] == "E1":
+                i["regras"] = ["I5", "I8"]
+
+        def gravar(nome, obj):
+            caminho = os.path.join(tmp, nome)
+            with open(caminho, "w") as f:
+                json.dump(obj, f)
+            return caminho
+        a_ge1, a_ge2 = gravar("ge1.json", ge1), gravar("ge2.json", ge2)
+        a_r1, a_r2, a_inc = gravar("r1.json", r1), gravar("r2.json", r2), gravar("r2inc.json", r2_inc)
+        a_gg2 = gravar("gg2.json", dict(ge2, tentativa=1))
+        script = os.path.join(AQUI, "review-result.py")
+
+        def cli(*args):
+            p = subprocess.run([sys.executable, "-I", script, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=genv)
+            return p.returncode, p.stdout.decode()
+        serie = ge1["serie"]
+        base = os.path.join(tmp, "c0"); os.makedirs(base, mode=0o700)
+        rc, _ = cli("store", "put", "--custodia", base, "--entrada", a_ge1, "--bruto", a_r1)
+        check("P5i: a R1 é guardada pelo put real", rc == 0, f"rc={rc}")
+        h0 = os.path.join(tmp, "h0")
+        cli("store", "get", "--custodia", base, "--issue", "900", "--serie", serie, "--destino", h0)
+        rc, saida = cli("classify", "--entrada", a_ge2, "--historico", h0, "--repo", repo)
+        classif = gravar("classif.json", json.loads(saida))
+        cenas = {}
+        for nome, arq in (("compativel", a_r2), ("incompativel", a_inc)):
+            cust = os.path.join(tmp, f"c-{nome}")
+            shutil.copytree(base, cust)
+            rc, saida = cli("store", "put", "--custodia", cust, "--entrada", a_ge2, "--bruto", arq,
+                            "--classificacao", classif, "--repo", repo)
+            estado = json.loads(saida)["estado"]
+            hist = os.path.join(tmp, f"h-{nome}")
+            cli("store", "get", "--custodia", cust, "--issue", "900", "--serie", serie, "--destino", hist)
+            env_arq = next(os.path.join(hist, n) for n in sorted(os.listdir(hist)) if n.startswith("r002-t001-"))
+            cenas[nome] = (hist, env_arq, estado)
+        check("P5i: o put real com a classificação registra valido para o compatível", cenas["compativel"][2] == "valido", cenas["compativel"][2])
+        check("P5i: o put real com a classificação registra julgamento-invalido para o incompatível", cenas["incompativel"][2] == "julgamento-invalido", cenas["incompativel"][2])
+
+        # o gate real (módulo sem as substituições sintéticas), com o histórico tratado como verificado
+        # (como no `.sh`): a verificação do snapshot é outra camada e não entra na propriedade
+        spec_real = importlib.util.spec_from_file_location("review_result_real", script)
+        real = importlib.util.module_from_spec(spec_real)
+        spec_real.loader.exec_module(real)
+
+        def gate(hist, env_arq, mut=None):
+            alvo = env_arq
+            if mut is not None:
+                pasta = tempfile.mkdtemp(prefix="p5i-", dir=tmp)
+                for n in os.listdir(hist):
+                    shutil.copy(os.path.join(hist, n), pasta)
+                alvo = os.path.join(pasta, os.path.basename(env_arq))
+                with open(alvo) as f:
+                    e = json.load(f)
+                mut(e)
+                with open(alvo, "w") as f:
+                    json.dump(e, f)
+                hist = pasta
+            return real.avaliar_gate(real._ler_envelope_arquivo(alvo), real._ler_entrada(a_gg2), real.carregar_historico(hist),
+                                     repo, {"codigos": set(), "abandonadas": []})
+        gravadas = {
+            "estado gravado": lambda e: e.__setitem__("estado", "julgamento-invalido"),
+            "validade gravada": lambda e: e["resultado"].__setitem__("validade", {"resultado": "invalido", "execucao": None, "motivo": "x"}),
+            "gate gravado (falso)": lambda e: e["resultado"].__setitem__("gate", {"pronto_revisao": False, "avaliado_em_head": H2, "spec_aprovada_confere": False, "evidencias_ci": [], "bloqueios": ["x"]}),
+            "pronto_revisao gravado": lambda e: e["resultado"].__setitem__("gate", {"pronto_revisao": True, "bloqueios": []}),
+            "conta_como_correcao gravado": lambda e: e["resultado"].__setitem__("conta_como_correcao", True),
+            "medicao gravada": lambda e: e["resultado"].__setitem__("medicao", {"chamadas_julgador": 99, "duracao": {"inicio": None, "fim": None, "duracao_s": None, "coleta": None, "fonte": None}, "tokens": {"valor": None, "fonte": None}}),
+        }
+        fatos = ("correcoes_total_issue", "correcoes_ciclo", "ciclo", "rodada", "tentativa", "avaliado_em_head")
+        # --- o resultado compatível: o gravado só muda a saída pelo recálculo
+        hist, env_arq, _ = cenas["compativel"]
+        orig = gate(hist, env_arq)
+        check("P5i: o gate real da R2 compatível está pronto, com as contagens esperadas", orig["pronto_revisao"] is True and orig["bloqueios"] == [] and orig["correcoes_total_issue"] == 1, str(orig))
+        for nome, mut in gravadas.items():
+            out = gate(hist, env_arq, mut)
+            ok = out is not None and all(out[k] == orig[k] for k in fatos) \
+                and set(orig["bloqueios"]) <= set(out["bloqueios"]) \
+                and set(out["bloqueios"]) - set(orig["bloqueios"]) <= {"resultado-invalido", "limite-correcoes"} \
+                and "limite-correcoes" not in out["bloqueios"] and out["escalonar"] is False
+            check(f"P5i compatível: {nome} não concede autoridade, não reinicia o orçamento nem muda os fatos", ok, json.dumps(out))
+        out = gate(hist, env_arq, lambda e: (e.__setitem__("estado", "julgamento-invalido"), e.__setitem__("motivos", ["classificacao"])))
+        check("P5i compatível: o motivo gravado classificacao só restringe (resultado-invalido), sem tocar nos fatos",
+              out is not None and all(out[k] == orig[k] for k in fatos)
+              and set(out["bloqueios"]) - set(orig["bloqueios"]) == {"resultado-invalido"}, json.dumps(out) + " orig=" + json.dumps(orig))
+        # --- o incompatível: nenhum valor gravado o transforma em autorizado
+        hist, env_arq, _ = cenas["incompativel"]
+        orig_i = gate(hist, env_arq)
+        check("P5i incompatível: o gate real recusa por resultado-invalido", orig_i is not None and "resultado-invalido" in orig_i["bloqueios"] and not orig_i["pronto_revisao"], json.dumps(orig_i))
+
+        def tenta_conceder(e):
+            e["estado"], e["motivos"] = "valido", []
+        out = gate(hist, env_arq, tenta_conceder)
+        check("P5i incompatível: gravar estado valido sem o motivo não concede: o gate recalcula e dá evidencia-incompativel",
+              out is not None and not out["pronto_revisao"] and "evidencia-incompativel" in out["bloqueios"]
+              and all(out[k] == orig_i[k] for k in fatos), json.dumps(out))
+        for nome, mut in gravadas.items():
+            out = gate(hist, env_arq, mut)
+            ok = out is not None and not out["pronto_revisao"] and all(out[k] == orig_i[k] for k in fatos) \
+                and "limite-correcoes" not in out["bloqueios"] and out["escalonar"] is False \
+                and {"resultado-invalido", "evidencia-incompativel"} & set(out["bloqueios"])
+            check(f"P5i incompatível: {nome} não concede autoridade nem muda o orçamento", ok, json.dumps(out))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+p5_integrada()
 
 # ---------------------------------------------------------------------------
 # P7: erro de leitura do snapshot vira código, nunca exceção

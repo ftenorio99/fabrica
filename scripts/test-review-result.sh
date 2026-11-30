@@ -576,7 +576,14 @@ orw="$tmp/origem-reescrita.git"; cp -r "$o" "$orw"
 cr="$(nova_custodia)"
 rr store list --custodia "$cr" --remoto "$orw" --issue 900 --serie "$serie" >/dev/null 2>&1
 git --git-dir "$orw" update-ref refs/heads/fabrica-revisoes "$(git --git-dir "$orw" rev-list --max-parents=0 fabrica-revisoes)"
-check CA10 "histórico reescrito depois de visto" 8 "$(rc rr store list --custodia "$cr" --remoto "$orw" --issue 900 --serie "$serie")"
+check CA10 "tip remoto que voltou para um ancestral do visto: desatualizado (D19), como no snapshot" 13 \
+  "$(rc rr store list --custodia "$cr" --remoto "$orw" --issue 900 --serie "$serie")"
+orw2="$tmp/origem-reescrita2.git"; cp -r "$o" "$orw2"; cr2="$(nova_custodia)"
+rr store list --custodia "$cr2" --remoto "$orw2" --issue 900 --serie "$serie" >/dev/null 2>&1
+( cd "$tmp" && rm -rf rw2 && git init -q rw2 && cd rw2 && git checkout -q -b fabrica-revisoes && git commit -q --allow-empty -m outro \
+  && git push -q -f "$orw2" fabrica-revisoes ) >/dev/null 2>&1
+check CA10 "histórico remoto trocado por outro que não descende do visto: reescrito" 8 \
+  "$(rc rr store list --custodia "$cr2" --remoto "$orw2" --issue 900 --serie "$serie")"
 check CA10 "a detecção depende de uma leitura anterior da mesma custódia" 0 \
   "$(rc rr store list --custodia "$(nova_custodia)" --remoto "$orw" --issue 900 --serie "$serie")"
 git --git-dir "$orw" update-ref -d refs/heads/fabrica-revisoes
@@ -1732,6 +1739,618 @@ check CA4 "CLI: envelope fora do snapshot: gate --snapshot --custodia dá result
   "$(tem_ resultado-nao-registrado "$(gs "$cN" "$sN" "$(gent "$tmp/ge2.json" '.' 2)" "$tmp/env-fora.json")")"
 check CA4 "CLI: o envelope que está no snapshot não dá resultado-nao-registrado" "nao" \
   "$(tem_ resultado-nao-registrado "$(gs "$cN" "$sN" "$gg2" "$(env_de "$sN" 2 1)")")"
+
+echo "== SPEC-262.2-D: store put --classificacao (D22, fecha o CA7)"
+cD="$(nova_custodia)"
+rr store put --custodia "$cD" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+hD="$(exportar "$cD")"
+rr classify --entrada "$tmp/ge2.json" --historico "$hD" --repo "$p" >"$tmp/d22-class.json" 2>/dev/null
+d22() { # d22 <filtro jq do resultado> <classificação> -> "<saída> <estado> <motivos>"; custódia em $d22c
+  d22c="$(nova_custodia)"; rr store put --custodia "$d22c" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+  jm "$tmp/g2a.json" "$1" "$tmp/d22-rr.json"
+  local r; r="$(rc rr store put --custodia "$d22c" --entrada "$tmp/ge2.json" --bruto "$tmp/d22-rr.json" --classificacao "$2" --repo "$p")"
+  echo "$r $(jq -r '"\(.estado) \(.motivos|join(","))"' "$tmp/out" 2>/dev/null)"; }
+INC='.evidencias_invalidadas|=map(if .id=="E1" then .regras=["I5","I8"] else . end)'
+check CA7 "put --classificacao: o resultado coerente com o classify recalculado é válido" "0 valido " "$(d22 . "$tmp/d22-class.json")"
+check CA7 "put --classificacao: regras diferentes das invalidadas pelo classify (D22)" "0 julgamento-invalido classificacao" "$(d22 "$INC" "$tmp/d22-class.json")"
+check CA7 "put --classificacao: evidência reaproveitada numa rodada completa (a validação estrutural já a recusa)" "0 julgamento-invalido ref-reaproveitada" "$(d22 '.evidencias[0].reaproveitada_de=1' "$tmp/d22-class.json")"
+check CA7 "put --classificacao: ID a menos nas invalidadas" "0 julgamento-invalido classificacao" \
+  "$(d22 '.evidencias_invalidadas|=map(select(.id!="E4")) | .evidencias_nao_reutilizadas+=[{"id":"E4","motivo":"rodada-completa"}]' "$tmp/d22-class.json")"
+check CA7 "put --classificacao: motivo diferente nas não reutilizadas" "0 julgamento-invalido classificacao" \
+  "$(d22 '.evidencias_nao_reutilizadas|=map(.motivo="substituida")' "$tmp/d22-class.json")"
+# o arquivo não é confiado: uma classificação forjada para casar com o resultado incompatível não vale
+jq '.evidencias|=map(if .id=="E1" then .regras=["I5","I8"] else . end)' "$tmp/d22-class.json" >"$tmp/d22-forjada.json"
+jm "$tmp/g2a.json" "$INC" "$tmp/d22-rr.json"
+check CA7 "a classificação forjada casa com o resultado incompatível (sem a recomputação, o put o aceitaria)" "0" \
+  "$(rc rr validate --entrada "$tmp/ge2.json" --anterior "$tmp/g1.json" --classificacao "$tmp/d22-forjada.json" "$tmp/d22-rr.json" >/dev/null; echo $(( $(grep -c classificacao "$tmp/out") )))"
+check CA7 "put --classificacao: a classificação forjada não vale, o put recalcula (julgamento-invalido)" "0 julgamento-invalido classificacao" "$(d22 "$INC" "$tmp/d22-forjada.json")"
+echo '{"x":1}' >"$tmp/d22-lixo.json"
+check CA7 "put --classificacao: arquivo que não é a saída do classify, com resultado compatível" "0 julgamento-invalido classificacao" "$(d22 . "$tmp/d22-lixo.json")"
+echo 'isto não é json' >"$tmp/d22-naojson.json"
+check CA7 "put --classificacao: arquivo que não é JSON" "0 julgamento-invalido classificacao" "$(d22 . "$tmp/d22-naojson.json")"
+jq '.modo="completa" | .tentativas=[]' "$tmp/d22-class.json" >"$tmp/d22-outra-tent.json"
+check CA7 "put --classificacao: arquivo de outra tentativa (histórico diferente)" "0 julgamento-invalido classificacao" "$(d22 . "$tmp/d22-outra-tent.json")"
+check CA7 "put --classificacao com arquivo inexistente: erro de uso" "2" "$(d22 . "$tmp/nao-existe.json" | cut -d' ' -f1)"
+# sem a opção o put mantém o comportamento anterior (o gate recalcula de qualquer modo)
+d22c="$(nova_custodia)"; rr store put --custodia "$d22c" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+jm "$tmp/g2a.json" "$INC" "$tmp/d22-rr.json"
+check CA7 "sem --classificacao o put não confere (limite documentado); o gate ainda recusa" "valido evidencia-incompativel" \
+  "$(rr store put --custodia "$d22c" --entrada "$tmp/ge2.json" --bruto "$tmp/d22-rr.json" 2>/dev/null | jq -r .estado) $(sx="$(snap "$d22c")"; gs "$d22c" "$sx" "$gg2" "$(env_de "$sx" 2 1)" | tr ',' '\n' | grep -x evidencia-incompativel)"
+
+# a tentativa incompatível: identidade e continuidade ficam, nunca vale
+d22c="$(nova_custodia)"; rr store put --custodia "$d22c" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+rr store put --custodia "$d22c" --entrada "$tmp/ge2.json" --bruto "$tmp/d22-rr.json" --classificacao "$tmp/d22-class.json" --repo "$p" >/dev/null 2>&1
+sx="$(snap "$d22c")"; envx="$(env_de "$sx" 2 1)"
+check CA7 "a incompatível preserva a identidade (rodada, tentativa, head) e a continuidade (snapshot ok, marca d'água R2 t1)" "2 1 $H2 ok 2 1" \
+  "$(jq -r '"\(.rodada) \(.tentativa) \(.head)"' "$envx") $(jq -r '"\(.estado) \(.marca_dagua.rodada) \(.marca_dagua.tentativa)"' "$tmp/snap.out")"
+check CA7 "o envelope registra julgamento-invalido com o motivo classificacao e guarda o resultado" "julgamento-invalido classificacao sim" \
+  "$(jq -r '"\(.estado) \(.motivos|join(",")) \(if .resultado != null then "sim" else "nao" end)"' "$envx")"
+check CA7 "store list: a tentativa aparece como julgamento-invalido (o histórico a conta)" "julgamento-invalido" \
+  "$(rr store list --custodia "$d22c" --issue 900 --serie "$serie" | jq -r '.[]|select(.rodada==2)|.estado')"
+check CA7 "store latest nunca a recupera como válida: o último válido é a R1" "valido 1" \
+  "$(rr store latest --custodia "$d22c" --issue 900 --serie "$serie" | jq -r '"\(.situacao) \(.rodada)"')"
+check CA7 "o gate a recusa e recalcula: resultado-invalido, sem pronto_revisao" "false sim" \
+  "$(gsj "$d22c" "$sx" "$gg2" "$envx" | jq -r '.pronto_revisao') $(gs "$d22c" "$sx" "$gg2" "$envx" | tr ',' '\n' | grep -qx resultado-invalido && echo sim)"
+check CA7 "entra nas regras de contagem: a transição de head H1 para H2 conta no total da issue" "1" \
+  "$(gsj "$d22c" "$sx" "$gg2" "$envx" | jq -r '.correcoes_total_issue')"
+python3 - "$script" "$d22c" "$serie" <<'PY' >"$tmp/d22-py.out" 2>&1
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("m", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+raiz, serie = m.raiz_custodia(sys.argv[2]), sys.argv[3]
+envs = m.ler_locais(raiz, 900, serie)
+saida, validos = m.revalidar_serie(envs)
+estados = {(e["rodada"], e["tentativa"]): est for e, est, _ in saida}
+print("estados", sorted(estados.items()))
+print("validos_por_rodada", sorted(validos))
+ant = m.selecionar_anterior(saida, m.validos_antes(validos, 3))
+print("anterior_da_r3", ant["rodada"])
+# o put antigo lido pela revalidação histórica: o motivo gravado restringe, nunca concede
+sticky = [dict(e) for e in envs]
+for e in sticky:
+    if e["rodada"] == 2:
+        e["estado"], e["motivos"] = "julgamento-invalido", ["classificacao"]
+saida2, validos2 = m.revalidar_serie(sticky)
+print("revalidacao_do_put_antigo", [(e["rodada"], est) for e, est, _ in saida2])
+# o resultado da R2 é estruturalmente válido: sem o motivo gravado, a revalidação não o rejeitaria
+limpo = [dict(e) for e in envs]
+for e in limpo:
+    if e["rodada"] == 2:
+        e["motivos"] = []
+print("sem_o_motivo", [(e["rodada"], est) for e, est, _ in m.revalidar_serie(limpo)[0]])
+PY
+check CA7 "selecionar_anterior e validos_antes ignoram a incompatível: o anterior da R3 é a R1" "sim" \
+  "$(grep -qx 'anterior_da_r3 1' "$tmp/d22-py.out" && echo sim)"
+check CA7 "revalidar_serie lendo o put antigo: a tentativa fica julgamento-invalido e fora dos válidos" "sim sim" \
+  "$(grep -q "^estados \[((1, 1), 'valido'), ((2, 1), 'julgamento-invalido')\]" "$tmp/d22-py.out" && echo sim) $(grep -qx 'validos_por_rodada \[1\]' "$tmp/d22-py.out" && echo sim)"
+check CA7 "o motivo gravado só restringe: a revalidação mantém julgamento-invalido, e sem ele o recálculo é do gate" "sim sim" \
+  "$(grep -q "^revalidacao_do_put_antigo \[(1, 'valido'), (2, 'julgamento-invalido')\]" "$tmp/d22-py.out" && echo sim) $(grep -q "^sem_o_motivo \[(1, 'valido'), (2, 'valido')\]" "$tmp/d22-py.out" && echo sim)"
+# adulterar o put antigo para valido: o gate (histórico) recalcula e recusa a evidência incompatível
+dH="$(mktemp -d "$tmp/d22h-XXXXXX")"; cp "$(exportar "$d22c")"/*.json "$dH"/
+jq '.estado="valido" | .motivos=[]' "$(ls "$dH"/r002-t001-*.json)" >"$tmp/d22-adulterado.json"; mv "$tmp/d22-adulterado.json" "$(ls "$dH"/r002-t001-*.json)"
+check CA7 "o put antigo adulterado para valido: o gate recalcula e dá evidencia-incompativel" "sim" \
+  "$(rr gate --historico "$dH" --repo "$p" --resultado "$(ls "$dH"/r002-t001-*.json)" --entrada "$gg2" 2>/dev/null | jq -r '.bloqueios[]' | grep -qx evidencia-incompativel && echo sim)"
+
+# a mesma integração pela reserva (D13): o put --reserva registra a incompatibilidade e fecha a reserva
+cR2="$(nova_custodia)"
+rr store put --custodia "$cR2" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+eD="$(rent 2 null 61)"
+rs "$cR2" --entrada "$eD" >/dev/null 2>&1; rsm "$cR2" 61 --marcar lancada >/dev/null 2>&1; rsm "$cR2" 61 --marcar concluida --bruto "$tmp/d22-rr.json" >/dev/null 2>&1
+check CA7 "put --reserva --classificacao: incompatível registra julgamento-invalido e fecha a reserva" "0 julgamento-invalido fechada" \
+  "$(rc putr "$cR2" 61 "$eD" --classificacao "$tmp/d22-class.json" --repo "$p") $(jq -r .estado "$tmp/out") $(estado_res "$cR2" 61)"
+check CA7 "idempotente: repetir o put --reserva dá o mesmo resultado" "0 julgamento-invalido" \
+  "$(rc putr "$cR2" 61 "$eD" --classificacao "$tmp/d22-class.json" --repo "$p") $(jq -r .estado "$tmp/out")"
+
+echo "== SPEC-262.2-D: saídas 13 e 14 em put, get e latest (D19)"
+cE="$(cadeia)"
+rm -f "$cE"/fabrica/revisoes/ancora-900-*.json
+for acao in latest get list; do
+  case "$acao" in get) extra=(--destino "$tmp/d19-get-$RANDOM");; *) extra=();; esac
+  check D19 "histórico local sem âncora: store $acao sai com 14 (sem-ancora)" "14" "$(rc rr store "$acao" --custodia "$cE" --issue 900 --serie "$serie" "${extra[@]}")"
+done
+check D19 "histórico local sem âncora: store put sai com 14 e não grava nada" "14 2" \
+  "$(rc rr store put --custodia "$cE" --entrada "$tmp/ge2.json" --bruto "$tmp/g2a.json") $(ls "$cE/fabrica/revisoes/issue-900/serie-feat_2f900-issue-state-json/local" | wc -l | tr -d ' ')"
+check D19 "série sem nada (nem âncora nem envelope): não é sem-ancora, a primeira rodada segue" "0" \
+  "$(rc rr store put --custodia "$(nova_custodia)" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json")"
+cE2="$(cadeia)"
+check D19 "âncora íntegra: latest, get e list saem com 0" "0 0 0" \
+  "$(rc rr store latest --custodia "$cE2" --issue 900 --serie "$serie") $(rc rr store get --custodia "$cE2" --issue 900 --serie "$serie" --destino "$tmp/d19-ok") $(rc rr store list --custodia "$cE2" --issue 900 --serie "$serie")"
+# tentativa ancorada removida: corrompido (4), como no snapshot
+rm -f "$cE2"/fabrica/revisoes/issue-900/serie-feat_2f900-issue-state-json/local/r002-*
+check D19 "tentativa ancorada removida: store latest sai com 4 (corrompido)" "4" "$(rc rr store latest --custodia "$cE2" --issue 900 --serie "$serie")"
+# desatualizado (13): o remoto voltou para um ancestral do tip ancorado
+o19="$tmp/origem-d19.git"; git init -q --bare "$o19"; c19="$(nova_custodia)"
+p19() { rr store put --custodia "$c19" --remoto "$o19" --politica "$pol" --entrada "$1" --bruto "$2" >/dev/null 2>&1; }
+p19 "$tmp/ge1.json" "$tmp/g1.json"; t19="$(git --git-dir "$o19" rev-parse fabrica-revisoes)"; p19 "$tmp/ge2.json" "$tmp/g2a.json"
+git --git-dir "$o19" update-ref refs/heads/fabrica-revisoes "$t19"
+for acao in latest list; do
+  check D19 "rollback do tip remoto: store $acao sai com 13 (desatualizado)" "13" "$(rc rr store "$acao" --custodia "$c19" --remoto "$o19" --issue 900 --serie "$serie")"
+done
+check D19 "rollback do tip remoto: store get sai com 13" "13" "$(rc rr store get --custodia "$c19" --remoto "$o19" --issue 900 --serie "$serie" --destino "$tmp/d19-get2")"
+check D19 "rollback do tip remoto: store put sai com 13 e não publica" "13 $t19" \
+  "$(rc rr store put --custodia "$c19" --remoto "$o19" --politica "$pol" --entrada "$tmp/ge2.json" --bruto "$tmp/g2a.json") $(git --git-dir "$o19" rev-parse fabrica-revisoes)"
+# o tip visto apagado: a âncora sozinha (tip ancorado) detecta o rollback
+rm -f "$c19"/fabrica/revisoes/remotos/*.tip
+check D19 "sem o tip visto, a âncora detecta o rollback: store latest sai com 13" "13" "$(rc rr store latest --custodia "$c19" --remoto "$o19" --issue 900 --serie "$serie")"
+check D19 "reserva aberta continua saindo com 12 no put" "12" \
+  "$(c=$(cadeia); rs "$c" --entrada "$(rent 2 null 62)" >/dev/null 2>&1; rc rr store put --custodia "$c" --entrada "$tmp/ge2.json" --bruto "$tmp/g2a.json")"
+
+echo "== SPEC-262.2-D: a mesma trava em todos os escritores e o .tip (D26, D28)"
+python3 - "$script" "$tmp" <<'PY' >"$tmp/d26.out" 2>&1
+import ast, importlib.util, os, sys
+caminho, tmp = sys.argv[1], sys.argv[2]
+src = open(caminho).read(); tree = ast.parse(src)
+spec = importlib.util.spec_from_file_location("m", caminho); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+def chamadas(fn):
+    return {getattr(c.func, "id", None) or getattr(c.func, "attr", None) for c in ast.walk(fn) if isinstance(c, ast.Call)}
+# 1. toda função que grava a âncora, a reserva ou o registro do snapshot passa pela trava, direta ou pelo guarda
+primitivos = {"_gravar_atomico", "escrever_exclusivo", "_trava_arquivo", "_exigir_trava", "trava_serie", "trava_destino"}
+sem_trava = []
+for nome, fn in funcs.items():
+    c = chamadas(fn)
+    if (c & {"_gravar_atomico"}) and nome not in primitivos and not (c & {"_exigir_trava", "trava_serie", "trava_destino"}):
+        sem_trava.append(nome)
+print("escritores_de__gravar_atomico_sem_trava", sorted(sem_trava))
+# as gravações exclusivas da reserva e do registro local também
+excl = []
+for nome, fn in funcs.items():
+    c = chamadas(fn)
+    if "escrever_exclusivo" in c and nome in ("reservar", "_gravar_lateral", "guardar_local", "_produzir_snapshot"):
+        if not (c & {"_exigir_trava", "trava_serie"}):
+            excl.append(nome)
+print("escritores_exclusivos_sem_trava", sorted(excl))
+# 2. os pontos de entrada que gravam usam a trava da série ou a do destino
+print("tip_sob_trava_do_destino", "trava_destino" in chamadas(funcs["_gravar_tip"]))
+print("escritores_da_ancora", sorted(n for n, f in funcs.items() if "atualizar_ancora" in chamadas(f)))
+# 3. sem a trava, cada escritor recusa e nada é gravado (guarda em tempo de execução)
+raiz = os.path.join(tmp, "custodia-d26"); os.makedirs(raiz, mode=0o700)
+def tenta(nome, fn, *a):
+    try:
+        fn(*a); print("sem_trava", nome, "gravou")
+    except m.Falha as f:
+        print("sem_trava", nome, f.codigo, f.diagnostico)
+res = {"kind": "review_reserva", "version": 1, "nonce": "a" * 32, "issue": 900, "serie": "s", "rodada": 1,
+       "tentativa": 1, "estado": "reservada", "envelope_sha256": None}
+tenta("_transitar", m._transitar, raiz, res, "lancada")
+tenta("_gravar_lateral", m._gravar_lateral, raiz, 900, "s", "x.motivo", "m")
+tenta("guardar_local", m.guardar_local, raiz, {"issue": 900, "serie": "s", "rodada": 1, "tentativa": 0, "projeto": {}})
+tenta("exigir", m._exigir_trava, raiz, 900, "s")
+# 4. a identidade da trava é o caminho resolvido: outra grafia da mesma custódia é a mesma trava
+os.symlink(tmp, os.path.join(tmp, "elo-pai"))
+via_elo = os.path.join(tmp, "elo-pai", "custodia-d26")
+with m.trava_serie(raiz, 900, "s"):
+    os.environ["REVIEW_RESULT_TRAVA_TEMPO"] = "0"
+    try:
+        with m.trava_serie(via_elo, 900, "s"):
+            print("grafia_alternativa", "reentrou")  # reentrada no mesmo processo: mesma identidade
+    except m.Falha as f:
+        print("grafia_alternativa", f.codigo)
+    m._exigir_trava(via_elo, 900, "s")
+    print("guarda_aceita_a_grafia_alternativa", True)
+PY
+check D26 "nenhuma função grava a âncora, as reservas ou o registro do snapshot fora da trava" "escritores_de__gravar_atomico_sem_trava []" "$(grep '^escritores_de__gravar_atomico_sem_trava' "$tmp/d26.out")"
+check D26 "as gravações exclusivas da reserva, do registro local e do snapshot também passam por ela" "escritores_exclusivos_sem_trava []" "$(grep '^escritores_exclusivos_sem_trava' "$tmp/d26.out")"
+check D26 "o .tip do remoto é gravado sob a trava do destino" "tip_sob_trava_do_destino True" "$(grep '^tip_sob_trava_do_destino' "$tmp/d26.out")"
+check D26 "o único escritor da âncora fora das funções da trava é o do snapshot, o do put e o do registro recusado" \
+  "escritores_da_ancora ['_guardar_recusado', '_produzir_snapshot', '_store_put_travado']" "$(grep '^escritores_da_ancora' "$tmp/d26.out")"
+check D26 "sem a trava, _transitar, _gravar_lateral e guardar_local recusam (6, falha interna) e nada é gravado" "6 6 6 6" \
+  "$(grep '^sem_trava' "$tmp/d26.out" | awk '{print $3}' | paste -sd' ' -)"
+check D26 "o diagnóstico da escrita fora da trava é trava-falha-interna" "sim" "$(grep -c 'trava-falha-interna' "$tmp/d26.out" | sed 's/^[1-9].*/sim/')"
+check D26 "outra grafia do caminho da custódia (elo simbólico no pai) é a mesma trava" "grafia_alternativa reentrou" "$(grep '^grafia_alternativa' "$tmp/d26.out" | head -1)"
+check D26 "o guarda aceita a grafia alternativa dentro da trava" "guarda_aceita_a_grafia_alternativa True" "$(grep '^guarda_aceita' "$tmp/d26.out")"
+# outro processo, outra grafia: a contenção vale pelo caminho resolvido (o flock é do arquivo)
+cG="$(cadeia)"; ln -s "$(dirname "$cG")" "$tmp/elo-custodia"
+sig="$tmp/sinal-trava-d26"; mantem "$cG" 60 "$sig"
+check D26 "o processo que segura a trava por um caminho bloqueia o que chega por outra grafia (6)" "6" \
+  "$(REVIEW_RESULT_TRAVA_TEMPO=0 rc rr store reserve --custodia "$tmp/elo-custodia/$(basename "$cG")" --entrada "$(rent 2 null 70)")"
+check D28 "contenção (sem espera): 6, mensagem de ocupada e diagnóstico trava-contencao" "6 sim sim" \
+  "$(REVIEW_RESULT_TRAVA_TEMPO=0 rc rr store reserve --custodia "$cG" --entrada "$(rent 2 null 71)") $(grep -q 'trava da série ocupada' "$tmp/err" && echo sim) $(grep -q 'diagnostico: trava-contencao' "$tmp/err" && echo sim)"
+t0=$SECONDS
+check D28 "prazo esgotado (esperou): 6, mensagem com o prazo e diagnóstico trava-prazo-esgotado, sem esperar além dele" "6 sim sim sim" \
+  "$(REVIEW_RESULT_TRAVA_TEMPO=1 rc rr store reserve --custodia "$cG" --entrada "$(rent 2 null 72)") $(grep -q 'prazo esgotado' "$tmp/err" && echo sim) $(grep -q 'diagnostico: trava-prazo-esgotado' "$tmp/err" && echo sim) $( ((SECONDS - t0 < 6)) && echo sim)"
+kill -9 "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+if [[ $(id -u) -ne 0 ]]; then
+  cH="$(cadeia)"; rr store reserve --custodia "$cH" --entrada "$(rent 2 null 73)" >/dev/null 2>&1
+  trava_arq="$(find "$cH/fabrica/revisoes" -name 'trava-900-*.lock' | head -1)"; chmod 000 "$trava_arq"
+  check D28 "acesso negado ao arquivo da trava: 6, diagnóstico trava-acesso-negado e mensagem distinta" "6 sim sim nao" \
+    "$(REVIEW_RESULT_TRAVA_TEMPO=0.2 rc rr store reserve --custodia "$cH" --entrada "$(rent 2 null 74)") $(grep -q 'acesso negado' "$tmp/err" && echo sim) $(grep -q 'diagnostico: trava-acesso-negado' "$tmp/err" && echo sim) $(grep -q 'ocupada' "$tmp/err" && echo sim || echo nao)"
+  chmod 600 "$trava_arq"
+fi
+check D28 "falha interna (escrever fora da trava): diagnóstico trava-falha-interna, distinto dos três outros" "sim" "$(grep -c 'trava-falha-interna' "$tmp/d26.out" | sed 's/^[1-9].*/sim/')"
+
+echo "== SPEC-262.2-D: render sanitizado (D17, CA18)"
+cat >"$tmp/politica-publica.json" <<'JSON'
+{"publicar": true, "visibilidade": "public", "entradas_nao_sensiveis": []}
+JSON
+cat >"$tmp/politica-sem-publicar.json" <<'JSON'
+{"publicar": false, "visibilidade": "private", "entradas_nao_sensiveis": []}
+JSON
+echo '{"publicar": true' >"$tmp/politica-quebrada.json"
+python3 - "$script" "$fx" "$tmp" <<'PY' >"$tmp/d17.out" 2>&1
+import copy, importlib.util, json, os, subprocess, sys
+caminho, fx, tmp = sys.argv[1:4]
+spec = importlib.util.spec_from_file_location("m", caminho); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+linhas = []
+def chk(nome, esperado, obtido):
+    linhas.append(f"{nome.replace('|', '/')}|{str(esperado).replace('|', '/')}|{str(obtido).replace('|', '/')}")
+rr0 = json.load(open(os.path.join(fx, "adr-0024-r2.json")))
+SENT = "SENTINELA_SECRETA_"
+HEAD2 = rr0["head"]
+
+# --- 1. sentinelas em todos os campos: nenhuma aparece em nenhuma projeção ----------------
+def folhas(obj, cam=()):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            yield from folhas(v, cam + (k,))
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            yield from folhas(v, cam + (i,))
+    elif isinstance(obj, str):
+        yield cam
+def pegar(obj, cam):
+    for c in cam[:-1]:
+        obj = obj[c]
+    return obj
+def valido(rr):
+    erros, ok = m.validar_resultado(rr, None, None, "coordenacao")
+    return ok  # estrutura e esquema; a coerência com o anterior não se aplica a uma projeção avulsa
+plantado, n = copy.deepcopy(rr0), 0
+for cam in list(folhas(rr0)):
+    cand = copy.deepcopy(plantado)
+    pegar(cand, cam)[cam[-1]] = f"{SENT}{n}"
+    if valido(cand):
+        plantado, n = cand, n + 1
+for a in plantado["ambientes"]:  # chaves de mapas estruturados
+    cand = copy.deepcopy(plantado); cand["ambientes"][plantado["ambientes"].index(a)]["ferramentas"][f"{SENT}chave"] = "1"
+    if valido(cand):
+        plantado = cand; n += 1
+chk("sentinelas plantadas em campos de texto livre, de identidade e de referência (cobertura)", "sim", "sim" if n >= 25 else f"so {n}")
+env_plantado = {"kind": "review_attempt", "version": 1, "projeto": {"repo": "exemplo/projeto", "repo_id": 123456}, "issue": 900,
+                "pr": 77, "serie": f"{SENT}serie", "rodada": 2, "tentativa": 1, "head": HEAD2, "estado": "valido",
+                "motivos": [], "sha256_bruto": "0" * 64, "entrada": {"x": f"{SENT}entrada"}, "sanitizacao": {"alterados": [f"/{SENT}ptr"]},
+                "resultado": plantado, "falha": None}
+for privado in (False, True):
+    for detalhes in (False, True):
+        for alvo, nome in ((plantado, "resultado"), (env_plantado, "envelope")):
+            saida = m.projetar(alvo, privado, "exemplo/projeto", detalhes)
+            chk(f"sentinela fora da projeção ({nome}, privado={privado}, detalhes={detalhes})", "nao", "sim" if "SENTINELA" in saida else "nao")
+# --- 2. valores não marcados em campos tipados também não saem (sem depender de prefixos) ----------
+bruto = copy.deepcopy(rr0); X = "ZQXW_NAO_MARCADA_7a1c"
+bruto["head"] = X; bruto["rodada"] = X; bruto["modo"] = X; bruto["veredito"] = X
+for c in bruto["cas"]:
+    c["id"] = X; c["estado"] = X; c["head"] = X; c["evidencias"] = [X]
+for a in bruto["achados"]:
+    a["id"] = X; a["severidade"] = X; a["categoria"] = X; a["estado"] = X; a["local"] = f"{X}/../../etc/passwd"
+    for h in a["historico"]:
+        h["head"] = X
+for x in bruto["expansoes"]:
+    x["id"] = X; x["tipo"] = X
+for e in bruto["evidencias"]:
+    e["id"] = X; e["tipo"] = X; e["natureza"] = X; e["escopo"] = [X + "/abs", "/home/fulano/x"]
+for privado in (False, True):
+    saida = m.projetar(bruto, privado, "exemplo/projeto", True)
+    chk(f"campos tipados com valor fora do domínio viram marcador (privado={privado})", "nao", "sim" if X in saida else "nao")
+# --- 3. a semântica canônica é preservada --------------------------------------------------------
+for privado in (False, True):
+    s = m.projetar(rr0, privado, "exemplo/projeto", True)
+    esperados = [HEAD2, HEAD2[:12], "Rodada 2", "incremental", "corrigir", "CA1", "E7", "A4", "X1", "bloqueante", "importante",
+                 "aberto", "resolvido", "impacto-transitivo", "scripts/dispatch.sh:141", "scripts/issue-state.py:88"]
+    faltam = [e for e in esperados if e not in s.replace("\\", "").replace("\u2060", "")]
+    chk(f"enums, SHAs, IDs, caminhos e contagens canônicos preservados (privado={privado})", "[]", faltam)
+rr_ok = copy.deepcopy(rr0)
+sha40 = "0123456789abcdef0123456789abcdef01234567"
+rr_ok["expansoes"][0]["motivo"] = f"ver commit {sha40} e https://github.com/exemplo/projeto/pull/77 sem token"
+s = m.projetar(rr_ok, True, "exemplo/projeto", False).replace("\u2060", "")
+chk("SHA de 40 hexadecimais no texto livre é preservado", "sim", "sim" if sha40 in s else "nao")
+chk("URL do próprio repositório é preservada no texto livre", "sim", "sim" if "https:" in s and "exemplo/projeto/pull/77" in s else "nao")
+# --- 4. tabela de D17 por tipo de conteúdo ----------------------------------------------------------
+rr1 = copy.deepcopy(rr0)
+sujo = "falhou em /home/fulano/projeto/x.py: fulano@exemplo.org 10.20.30.40 https://evil.example/p?q=1"
+rr1["evidencias"][1]["resumo"] = sujo               # E7, comando
+rr1["achados"][3]["historico"][-1]["motivo"] = sujo + " ghp_" + "A1b2C3d4E5f6G7h8I9j0K1"  # A4 correcao, com segredo
+rr1["pendencias"] = ["falta " + sujo]
+for privado in (False, True):
+    s = m.projetar(rr1, privado, "exemplo/projeto", True)
+    if not privado:
+        chk("repositório não privado: a saída de comando vira código de saída, tamanho e SHA-256", "sim sim", ("sim" if "saída omitida" in s else "nao") + " " + ("sim" if "exit 0" in s else "nao"))
+        chk("repositório não privado: tamanho e hash corretos da saída omitida", "sim",
+            "sim" if f"saída omitida ({len(sujo.encode())} bytes, sha256 {m.sha256_hex(sujo.encode())})" in s.replace("\\", "") else "nao")
+        chk("repositório não privado: nada do conteúdo da saída aparece", "nao", "sim" if "fulano" in s.split("#### Evidências")[1].split("**Pendências")[0] else "nao")
+    else:
+        chk("repositório private com política: a saída de comando sai redigida", "sim sim sim sim",
+            " ".join("sim" if t in s.replace("\\", "").replace("&lt;", "<").replace("&gt;", ">") else "nao" for t in ("<email-redigido>", "<ip-redigido>", "<url-redigida>", "<caminho-externo>")))
+    chk(f"segredo no texto livre é recusado e o texto original nunca sai (privado={privado})", "sim nao",
+        ("sim" if "recusado-segredo" in s else "nao") + " " + ("sim" if "ghp_" in s else "nao"))
+# achado correcao com e-mail, IP e URL, sem o padrão de segredo (a redação, não a recusa)
+rr2 = copy.deepcopy(rr0); rr2["achados"][3]["historico"][-1]["motivo"] = "veja fulano@exemplo.org, 10.20.30.40, https://evil.example/x e /home/fulano/a.py"
+for privado in (False, True):
+    s = m.projetar(rr2, privado, "exemplo/projeto", True).replace("\\", "")
+    chk(f"texto livre de achado correcao: e-mail, IP, URL externa e caminho absoluto redigidos (privado={privado})", "nao nao nao nao",
+        " ".join("sim" if t in s else "nao" for t in ("fulano@", "10.20.30.40", "evil.example", "/home/fulano")))
+# achado seguranca: restrito sem política, publicado (redigido) com política
+rr3 = copy.deepcopy(rr0); rr3["achados"][3]["categoria"] = "seguranca"
+rr3["achados"][3]["historico"][-1]["motivo"] = "injeção de comando em fulano@exemplo.org"
+cit = rr3["achados"][3]["evidencias"]
+for e in rr3["evidencias"]:
+    if e["id"] in cit and e["tipo"] == "leitura":
+        e["trecho"] = "eval $ENTRADA_DO_USUARIO"
+s_np = m.projetar(rr3, False, "exemplo/projeto", True); s_pr = m.projetar(rr3, True, "exemplo/projeto", True)
+chk("achado seguranca sem política: o texto livre e o trecho citado viram <restrito>", "sim nao nao",
+    ("sim" if "restrito" in s_np else "nao") + " " + ("sim" if "injeção de comando" in s_np else "nao") + " " + ("sim" if "ENTRADA_DO_USUARIO" in s_np else "nao"))
+chk("achado seguranca com política private: o texto sai redigido", "sim nao",
+    ("sim" if "injeção de comando" in s_pr else "nao") + " " + ("sim" if "fulano@" in s_pr else "nao"))
+# HTML ativo e marcadores no texto livre
+rr4 = copy.deepcopy(rr0); rr4["achados"][3]["historico"][-1]["motivo"] = "<script>x</script> <!-- fabrica:revisar --> @fulano #12 [a](http://e.x/y)"
+s = m.projetar(rr4, True, "exemplo/projeto", True)
+chk("Markdown do julgador com HTML ativo: sem HTML, comentário, marcador, menção nem link formados", "nao nao nao nao nao nao",
+    " ".join("sim" if t else "nao" for t in ("<script" in s, "<!--" in s, "fabrica:revisar" in s, "@fulano" in s, "#12" in s, "](" in s)))
+# token longo sem padrão conhecido
+rr5 = copy.deepcopy(rr0); rr5["achados"][3]["historico"][-1]["motivo"] = "chave " + "q9Zr" * 10 + " usada"
+s = m.projetar(rr5, True, "exemplo/projeto", True)
+chk("token longo de credencial desconhecida é redigido por tipo, sem lista de prefixos", "sim nao",
+    ("sim" if "token-redigido" in s else "nao") + " " + ("sim" if "q9Zrq9Zr" in s else "nao"))
+# falha sem resultado: motivos só como códigos
+env_falha = {"kind": "review_attempt", "version": 1, "estado": "malformado", "motivos": ["json", f"{SENT}x", "Texto Livre com espaço"],
+             "falha": {"codigos": ["x"], "tamanho_bruto": 120}, "resultado": None}
+s = m.projetar(env_falha, False, None, True)
+chk("tentativa sem resultado: motivos fora do formato de código viram marcador", "malformado sim nao nao",
+    " ".join([s.split("válido: ")[1].split(" ")[0], "sim" if "json" in s else "nao", "sim" if "SENTINELA" in s else "nao", "sim" if "Texto Livre" in s else "nao"]))
+# mensagens de erro e diagnósticos
+chk("mensagem_segura redige e-mail, caminho e segredo", "nao nao nao",
+    " ".join("sim" if t in m.mensagem_segura(f"erro em /home/fulano/a.py de fulano@ex.org {SENT}z") else "nao" for t in ("/home/fulano", "fulano@", "SENTINELA")))
+# --- 5. contexto de publicação -----------------------------------------------------------------------
+pol = lambda n: os.path.join(fx, n) if n == "politica-privada.json" else os.path.join(tmp, n)
+chk("contexto_privado: só a política válida, publicar true e private", "True False False False False False",
+    " ".join(str(m.contexto_privado(p)) for p in (pol("politica-privada.json"), pol("politica-publica.json"), pol("politica-sem-publicar.json"),
+                                                  pol("politica-quebrada.json"), os.path.join(tmp, "nao-existe.json"), None)))
+print("\n".join(linhas))
+PY
+while IFS='|' read -r nome esperado obtido; do
+  [[ -n "$nome" ]] && check CA18 "$nome" "$esperado" "$obtido"
+done <"$tmp/d17.out"
+check CA18 "o script de verificação do render terminou sem exceção" "0" "$(grep -c Traceback "$tmp/d17.out")"
+
+# o mesmo pela linha de comando: política, detalhes, erros sem conteúdo e o Markdown do julgador
+rr render "$fx/adr-0024-r2.json" --detalhes >"$tmp/d17-np.md" 2>/dev/null
+rr render "$fx/adr-0024-r2.json" --detalhes --politica "$pol" >"$tmp/d17-pr.md" 2>/dev/null
+check CA18 "render --detalhes sem política e com política private diferem só no que a tabela de D17 manda" "sim" \
+  "$(grep -q 'saída omitida' "$tmp/d17-np.md" && ! grep -q 'saída omitida' "$tmp/d17-pr.md" && echo sim)"
+check CA18 "render --politica com política pública ou quebrada é o lado restritivo" "sim sim" \
+  "$(rr render "$fx/adr-0024-r2.json" --detalhes --politica "$tmp/politica-publica.json" | diff -q - "$tmp/d17-np.md" >/dev/null && echo sim) $(rr render "$fx/adr-0024-r2.json" --detalhes --politica "$tmp/politica-quebrada.json" | diff -q - "$tmp/d17-np.md" >/dev/null && echo sim)"
+printf '# Revisão\n\n<script>alert(1)</script> SENTINELA_SECRETA_md vaza\n\n```json\n{"kind":"review_result"}\n```\n' >"$tmp/md-julgador.md"
+check CA18 "o Markdown do julgador nunca é publicado: render recusa, sem stdout e sem eco do conteúdo no erro" "1  nao" \
+  "$(rc rr render "$tmp/md-julgador.md") $(cat "$tmp/out") $(grep -q 'SENTINELA\|script' "$tmp/err" && echo sim || echo nao)"
+jm "$fx/adr-0024-r2.json" '.achados[0].id="SENTINELA_SECRETA_id"' "$tmp/d17-id.json"
+check CA18 "identificador arbitrário fora do esquema: recusa sem stdout e sem eco do valor" "1  nao" \
+  "$(rc rr render "$tmp/d17-id.json") $(cat "$tmp/out") $(grep -q 'SENTINELA' "$tmp/err" && echo sim || echo nao)"
+jm "$fx/adr-0024-r2.json" '.markdown="SENTINELA_SECRETA_markdown"' "$tmp/d17-md.json"
+check CA18 "campo extra com o Markdown do julgador no resultado: recusa e sem eco" "1  nao" \
+  "$(rc rr render "$tmp/d17-md.json") $(cat "$tmp/out") $(grep -q 'SENTINELA' "$tmp/err" && echo sim || echo nao)"
+env_d17="$(env_de "$sx" 2 1)"
+jq '.entrada.x="SENTINELA_SECRETA_e" | .resultado.achados[0].historico[0].motivo="SENTINELA_SECRETA_h" | .serie="SENTINELA_SECRETA_s"' "$env_d17" >"$tmp/d17-env.json"
+check CA18 "envelope com sentinelas em campos não projetados e em texto livre: nenhuma sentinela na saída" "nao nao" \
+  "$(rr render "$tmp/d17-env.json" --detalhes 2>/dev/null | grep -q SENTINELA && echo sim || echo nao) $(rr render "$tmp/d17-env.json" --detalhes --politica "$pol" 2>/dev/null | grep -q SENTINELA && echo sim || echo nao)"
+brutos_no_render="$(python3 - "$script" <<'PY'
+import ast, sys
+tree = ast.parse(open(sys.argv[1]).read())
+f = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in ("projetar", "_projetar_detalhes", "cmd_render")]
+nomes = {getattr(c.func, "id", None) or getattr(c.func, "attr", None) for fn in f for c in ast.walk(fn) if isinstance(c, ast.Call)}
+print("sim" if nomes & {"guardar_bruto", "bruto_da_reserva", "_custodiar_bruto"} else "nao")
+PY
+)"
+check CA18 "o bruto nunca sai da custódia: o render não chama nenhuma função que leia o bruto custodiado" "nao" "$brutos_no_render"
+
+echo "== SPEC-262.2-D: publicação https offline (D5, D17, D30)"
+cat >"$tmp/gh-d17" <<'GH'
+#!/usr/bin/env bash
+echo gh >>"${FAKE_GH_LOG:-/dev/null}"
+[[ "${FAKE_GH_RC:-0}" == 0 ]] || exit "$FAKE_GH_RC"
+cat "$FAKE_GH_JSON"
+GH
+chmod +x "$tmp/gh-d17"
+python3 - "$script" "$tmp" "$tmp/ge1.json" "$tmp/g1.json" "$pol" <<'PY' >"$tmp/https.out" 2>&1
+import copy, importlib.util, json, os, shutil, subprocess, sys
+caminho, tmp, entrada_arq, bruto_arq, pol_arq = sys.argv[1:6]
+spec = importlib.util.spec_from_file_location("m", caminho); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+linhas = []
+def chk(nome, esperado, obtido):
+    linhas.append(f"{nome.replace('|', '/')}|{str(esperado).replace('|', '/')}|{str(obtido).replace('|', '/')}")
+URL = "https://github.com/exemplo/projeto.git"
+POL = json.load(open(pol_arq))
+entrada = json.load(open(entrada_arq)); bruto = open(bruto_arq, "rb").read()
+ENV = m.construir_envelope(bruto, entrada, None, False, True)
+n_cena = [0]
+def git(args, cwd=None):
+    return subprocess.run(["git", *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=m.env_git())
+def cena(origin=URL, visibility="private", gh_id=123456, full_name="exemplo/projeto", gh_rc=0, sem_visibilidade=False):
+    n_cena[0] += 1
+    base = os.path.join(tmp, f"https-{n_cena[0]}"); os.makedirs(base, mode=0o700)
+    wt = os.path.join(base, "wt"); git(["init", "-q", wt])
+    git(["remote", "add", "origin", origin], cwd=wt)
+    raiz = os.path.join(base, "custodia"); os.makedirs(raiz, mode=0o700)
+    bare = os.path.join(base, "sim.git"); git(["init", "-q", "--bare", bare])
+    info = {"id": gh_id, "full_name": full_name, "visibility": visibility}
+    if sem_visibilidade:
+        del info["visibility"]
+    gh_json = os.path.join(base, "gh.json"); json.dump(info, open(gh_json, "w"))
+    gh_log = os.path.join(base, "gh.log"); open(gh_log, "w").close()
+    os.environ.update({"FAKE_GH_JSON": gh_json, "FAKE_GH_LOG": gh_log, "FAKE_GH_RC": str(gh_rc)})
+    return {"base": base, "wt": wt, "raiz": raiz, "bare": bare, "gh": os.path.join(tmp, "gh-d17"), "gh_log": gh_log, "calls": [], "eventos": []}
+def transporte(c, apos_push=None):
+    def t(cmd, env):
+        c["calls"].append((list(cmd), dict(env)))
+        saida, pular = [], False
+        for i, x in enumerate(cmd):
+            if pular:
+                pular = False; continue
+            if x == "-c" and cmd[i + 1].startswith("protocol."):
+                pular = True; continue
+            # toda URL https vira o remoto bare local: o simulado nunca fala com a rede
+            saida.append(c["bare"] if x.startswith("https://") and "=" not in x.split("/")[0] else x)
+        if "push" in cmd:
+            c["eventos"].append(("push", len(open(c["gh_log"]).read().split())))
+        e = dict(env); e["GIT_ALLOW_PROTOCOL"] = "file"
+        proc = subprocess.run(saida, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=e)
+        if apos_push and "ls-remote" in cmd and any("push" in x[0] for x in c["calls"]):
+            return apos_push(proc)
+        return proc
+    return t
+def tenta(c, politica=POL, tr=True, env=None, ambiente=None, **kw):
+    try:
+        r = m.publicar_https(c["raiz"], c["wt"], env or ENV, politica, transporte=transporte(c, kw.get("apos_push")) if tr else None,
+                             gh_bin=c["gh"], ambiente=ambiente if ambiente is not None else {})
+        return ("ok", r)
+    except m.Falha as f:
+        return (f.codigo, f.diagnostico)
+def remoto_tem(c):
+    p = git(["--git-dir", c["bare"], "rev-parse", "--verify", "-q", "refs/heads/fabrica-revisoes"])
+    return p.returncode == 0
+def nada(c):
+    return not remoto_tem(c) and not any("push" in x[0] for x in c["calls"])
+
+# --- o caminho feliz e as nove condições, uma a uma -----------------------------------------------
+c = cena(); r = tenta(c)
+chk("publicação feliz: publicada na fabrica-revisoes do remoto simulado", "ok 1 True", f"{r[0]} {r[1]['tentativa'] if r[0] == 'ok' else r[1]} {remoto_tem(c)}")
+cmds = [x[0] for x in c["calls"]]; push = [x for x in cmds if "push" in x][0]
+refspec = [x for x in push[push.index("push") + 1:] if not x.startswith("-")]
+chk("condição 2-3: o gate de repo_id e visibilidade leu o gh antes do push", "sim", "sim" if c["eventos"] and c["eventos"][0][1] >= 1 else "nao")
+chk("condição 4-5: destino é https://github.com/<full_name>.git", "sim", "sim" if URL in push else "nao")
+chk("condição 6: https só e sem redirecionamento em todos os comandos", "sim sim",
+    ("sim" if all("http.followRedirects=false" in x and "protocol.https.allow=always" in x and "protocol.allow=never" in x for x in cmds) else "nao") + " "
+    + ("sim" if all(x[0][0] == "git" for x in c["calls"]) and all(e["GIT_ALLOW_PROTOCOL"] == "https" for _, e in c["calls"]) else "nao"))
+chk("condição 7: um único refspec, sem force, sem tags", "1 True False False", f"{len(refspec) - 1} {refspec[-1].endswith(':refs/heads/fabrica-revisoes')} {any(x.startswith('+') for x in refspec)} {any('tag' in x for x in push)}")
+chk("condição 8: git controlado: sem config global nem de sistema, sem hooks e só o helper do gh no github.com", "sim sim sim sim",
+    " ".join(("sim" if v else "nao") for v in (
+        all(e["GIT_CONFIG_NOSYSTEM"] == "1" and e["GIT_CONFIG_GLOBAL"] == os.devnull for _, e in c["calls"]),
+        any(a == "core.hooks" + "Path=/dev/null" for a in push),
+        "credential.https://github.com.helper=!gh auth git-credential" in push and "credential.helper=" in push,
+        not os.path.isdir(os.path.join(c["raiz"], "fabrica", "revisoes-git", "hooks")) or not [h for h in os.listdir(os.path.join(c["raiz"], "fabrica", "revisoes-git", "hooks")) if not h.endswith(".sample")])))
+ipush = [i for i, x in enumerate(c["calls"]) if "push" in x[0]][0]
+chk("condição 9: depois do push, o ls-remote do destino confirma o commit", "sim", "sim" if any("ls-remote" in x[0] for x in c["calls"][ipush + 1:]) else "nao")
+# política
+for nome, pol in (("política ausente", None), ("repositório privado sem autorização (publicar false)", {**POL, "publicar": False}),
+                  ("política que declara visibilidade pública", {**POL, "visibilidade": "public"}), ("política fora do formato", {"publicar": "sim"})):
+    c = cena(); r = tenta(c, pol)
+    chk(f"{nome}: recusa (11) sem tocar o transporte nem o gh", "11 politica True 0", f"{r[0]} {r[1]} {nada(c)} {len(open(c['gh_log']).read().split())}")
+# visibilidade e identidade lidas no instante do push
+c = cena(visibility="public"); r = tenta(c)
+chk("repositório público: recusa (11), nada publicado", "11 visibilidade True", f"{r[0]} {r[1]} {nada(c)}")
+c = cena(visibility="internal"); r = tenta(c)
+chk("visibilidade internal: recusa (11)", "11 visibilidade True", f"{r[0]} {r[1]} {nada(c)}")
+c = cena(gh_rc=1); r = tenta(c)
+chk("visibilidade desconhecida (erro de leitura do gh): recusa (11), nunca vale como private", "11 visibilidade True", f"{r[0]} {r[1]} {nada(c)}")
+c = cena(sem_visibilidade=True); r = tenta(c)
+chk("visibilidade ausente na resposta: recusa (11)", "11 visibilidade True", f"{r[0]} {r[1]} {nada(c)}")
+c = cena(gh_id=999); r = tenta(c)
+chk("identidade divergente (id do gh diferente do repo_id): recusa (11)", "11 identidade True", f"{r[0]} {r[1]} {nada(c)}")
+c = cena(full_name="outro/renomeado"); r = tenta(c)
+chk("destino divergente (full_name do gh diferente do origin, renomeação ou redirecionamento): recusa (11)", "11 destino True", f"{r[0]} {r[1]} {nada(c)}")
+for nome, origin in (("host que não é github.com", "https://evil.example/exemplo/projeto.git"), ("protocolo http", "http://github.com/exemplo/projeto.git"),
+                     ("protocolo ssh", "git@github.com:exemplo/projeto.git"), ("com credencial na URL", "https://user:tok@github.com/exemplo/projeto.git"),
+                     ("com porta", "https://github.com:444/exemplo/projeto.git"), ("com caminho extra", "https://github.com/exemplo/projeto/extra.git"),
+                     ("em outro repositório que o projeto", "https://github.com/exemplo/outro.git")):
+    c = cena(origin=origin); r = tenta(c)
+    esperado = "11 identidade True" if "outro.git" in origin else "11 destino True"
+    if "outro.git" in origin:
+        esperado = "11 destino True"
+    chk(f"origin {nome}: recusa (11)", esperado, f"{r[0]} {r[1]} {nada(c)}")
+# ref incorreta
+sha = "0123456789abcdef0123456789abcdef01234567"
+for ref in (f"+{sha}:refs/heads/fabrica-revisoes", f"{sha}:refs/heads/main", f"{sha}:refs/tags/x", ":refs/heads/fabrica-revisoes", "HEAD:refs/heads/fabrica-revisoes",
+            f"{sha}:refs/heads/fabrica-revisoes2", f"{sha}:refs/heads/fabrica-revisoes {sha}:refs/heads/main"):
+    try:
+        m.validar_refspec(ref); o = "aceitou"
+    except m.Falha as f:
+        o = f"{f.codigo} {f.diagnostico}"
+    chk(f"ref incorreta {ref[:18]}...: recusa (11)", "11 ref-incorreta", o)
+chk("o refspec correto é aceito", "sim", "sim" if m.validar_refspec(f"{sha}:refs/heads/fabrica-revisoes") else "nao")
+c = cena(); rede = m.RedeHttps(URL, transporte(c))
+for nome, args in (("--force", ["push", "--force", URL, f"{sha}:refs/heads/fabrica-revisoes"]), ("--tags", ["push", "--tags", URL, f"{sha}:refs/heads/fabrica-revisoes"]),
+                   ("--all", ["push", "--all", URL]), ("--mirror", ["push", "--mirror", URL]), ("--delete", ["push", "--delete", URL, "fabrica-revisoes"]),
+                   ("dois refspecs", ["push", URL, f"{sha}:refs/heads/fabrica-revisoes", f"{sha}:refs/heads/main"]),
+                   ("outro destino", ["push", "https://github.com/exemplo/outro.git", f"{sha}:refs/heads/fabrica-revisoes"]),
+                   ("comando fora do permitido", ["config", "--list"]), ("fetch de outra ref", ["fetch", URL, "+refs/heads/main:refs/fabrica/x"])):
+    try:
+        rede.rodar(["--git-dir", c["raiz"], *args]); o = "executou"
+    except m.Falha as f:
+        o = f"{f.codigo}"
+    chk(f"rede https recusa o comando {nome}", "11", o)
+chk("os comandos recusados nunca chegaram ao transporte", "0", len(c["calls"]))
+# configuração git não permitida
+for chave, valor in (("url.https://evil.example/.insteadOf", "https://github.com/"), ("http.proxy", "http://p:3128"), ("core.sshCommand", "ssh -v"),
+                     ("credential.helper", "store"), ("credential.https://github.com.helper", "!x"), ("http.followRedirects", "true"), ("remote.origin.pushurl", "https://evil.example/x.git")):
+    c = cena(); git(["config", "--local", chave, valor], cwd=c["wt"]); r = tenta(c)
+    chk(f"configuração do clone {chave}: recusa (11), nada publicado", "11 config-git True", f"{r[0]} {r[1]} {nada(c)}")
+for var in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_SSH_COMMAND", "GIT_ASKPASS", "GIT_CONFIG_KEY_0"):
+    c = cena(); r = tenta(c, ambiente={var: "x"})
+    chk(f"variável de ambiente {var}: recusa (11)", "11 config-git True", f"{r[0]} {r[1]} {nada(c)}")
+for chave, valor in (("url.https://evil.example/.insteadOf", "https://github.com/"), ("http.proxy", "http://p:3128"), ("core.sshCommand", "ssh -v"), ("credential.helper", "store")):
+    c = cena(); m._repo_trabalho(c["raiz"]); git(["--git-dir", os.path.join(c["raiz"], "fabrica", "revisoes-git"), "config", "--local", chave, valor]); r = tenta(c)
+    chk(f"configuração da custódia {chave}: recusa (6), nada publicado", "6 None True", f"{r[0]} {r[1]} {nada(c)}")
+c = cena(); m._repo_trabalho(c["raiz"]); hooks = os.path.join(c["raiz"], "fabrica", "revisoes-git", "hooks"); os.makedirs(hooks, exist_ok=True)
+open(os.path.join(hooks, "pre-push"), "w").write("#!/bin/sh\nexit 0\n"); r = tenta(c)
+chk("hook na custódia: recusa (6), nada publicado", "6 None True", f"{r[0]} {r[1]} {nada(c)}")
+c = cena(); git(["config", "--local", "url.https://evil.example/.insteadOf", "https://github.com/"], cwd=c["wt"])
+chk("regra de reescrita do clone desvia o origin efetivo (visível em remote get-url)", "sim", "sim" if m.git(["remote", "get-url", "origin"], cwd=c["wt"]).stdout.decode().startswith("https://evil") else "nao")
+# redirecionamento e falhas do transporte
+c = cena()
+def redirecionado(cmd, env):
+    c["calls"].append((list(cmd), dict(env)))
+    return subprocess.CompletedProcess(cmd, 128, b"" if "ls-remote" in cmd else b"", b"warning: redirecting to https://evil.example/\nfatal: unable to update url base from redirection\n")
+try:
+    m.publicar_https(c["raiz"], c["wt"], ENV, POL, transporte=redirecionado, gh_bin=c["gh"], ambiente={}); o = "ok"
+except m.Falha as f:
+    o = f"{f.codigo} {f.diagnostico}"
+chk("redirecionamento do transporte (sem seguir): falha de leitura do destino (7), nada publicado", "7 None True", f"{o} {nada(c)}")
+c = cena()
+def push_recusado(cmd, env):
+    c["calls"].append((list(cmd), dict(env)))
+    if "ls-remote" in cmd or "fetch" in cmd:
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+    return subprocess.CompletedProcess(cmd, 128, b"", b"remote: redirect refused\nfatal: unable to access\n")
+try:
+    m.publicar_https(c["raiz"], c["wt"], ENV, POL, transporte=push_recusado, gh_bin=c["gh"], ambiente={}); o = "ok"
+except m.Falha as f:
+    o = f"{f.codigo} {f.diagnostico}"
+chk("push recusado pelo destino: 6, sem repetir sem prova de corrida", "6 None", o)
+for nome, apos in (("ref vazia depois do push", lambda p: subprocess.CompletedProcess(p.args, 0, b"", b"")),
+                   ("ref com outro commit depois do push", lambda p: subprocess.CompletedProcess(p.args, 0, ("1" * 40 + "\trefs/heads/fabrica-revisoes\n").encode(), b"")),
+                   ("ls-remote que falha depois do push", lambda p: subprocess.CompletedProcess(p.args, 128, b"", b"boom"))):
+    c = cena(); r = tenta(c, apos_push=apos)
+    chk(f"verificação posterior ({nome}): publicacao-nao-confirmada, saída 6", "6 publicacao-nao-confirmada", f"{r[0]} {r[1]}")
+c = cena(); r = tenta(c, tr=False)
+chk("transporte real: recusado nesta etapa (11), sem rede", "11 https-real-proibido True", f"{r[0]} {r[1]} {nada(c)}")
+chk("as recusas não gravam nada no registro local (publicar_https é só remoto)", "0", sum(len(fs) for _, _, fs in os.walk(os.path.join(c["raiz"], "fabrica", "revisoes"))) if os.path.isdir(os.path.join(c["raiz"], "fabrica", "revisoes")) else 0)
+# --- publicação de reservas (D13, D30): contrato offline -----------------------------------------------
+res = {"kind": "review_reserva", "version": 1, "nonce": "a" * 32, "issue": 900, "serie": "feat/900-x", "rodada": 2, "tentativa": 1,
+       "estado": "lancada", "envelope_sha256": None, "lancada_em": "2026-11-30T10:00:00Z", "bruto": "SENTINELA_SECRETA_bruto", "motivo": "SENTINELA_SECRETA_motivo"}
+try:
+    m.reserva_para_publicacao(res, None); o = "publicou"
+except m.Falha as f:
+    o = f"{f.codigo} {f.diagnostico}"
+chk("reserva sem política: não é publicada (11)", "11 politica", o)
+res_ok = {k: v for k, v in res.items() if k not in ("bruto", "motivo")}
+pub = m.reserva_para_publicacao(res_ok, POL)
+chk("reserva com política: só as identidades do formato fixado", "envelope_sha256,estado,issue,kind,lancada_em,nonce,rodada,serie,tentativa,version", ",".join(sorted(pub)))
+try:
+    m.reserva_para_publicacao(res, POL); o = "aceitou"
+except m.Falha as f:
+    o = f"{f.codigo}"
+chk("reserva com campo fora do formato (bruto ou motivo na reserva): recusa (4)", "4", o)
+chk("o conteúdo publicável da reserva não leva o bruto, o motivo nem sentinela", "nao", "sim" if "SENTINELA" in json.dumps(pub) else "nao")
+print("\n".join(linhas))
+PY
+while IFS='|' read -r nome esperado obtido; do
+  [[ -n "$nome" ]] && check CA18 "$nome" "$esperado" "$obtido"
+done <"$tmp/https.out"
+check CA18 "o script da publicação https terminou sem exceção" "0" "$(grep -c Traceback "$tmp/https.out")"
+check CA18 "pela linha de comando, https segue recusado (11): nenhum push real nesta etapa" "11" \
+  "$(rc rr store put --custodia "$(nova_custodia)" --remoto https://github.com/exemplo/projeto.git --politica "$pol" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json")"
+# a reserva nunca vai ao remoto local: só os envelopes (a publicação da reserva fica pendente no CA14)
+oR="$tmp/origem-reserva.git"; git init -q --bare "$oR"; cRs="$(nova_custodia)"
+rr store reserve --custodia "$cRs" --remoto "$oR" --entrada "$(rent 1 null 80)" >/dev/null 2>&1
+check CA14 "store reserve --remoto não publica nada: a reserva fica só na custódia local (publicação remota pendente)" "0" \
+  "$(git --git-dir "$oR" for-each-ref | wc -l | tr -d ' ')"
 
 echo "== SPEC-262: propriedades do gate em processo (P1 a P8, CA3 e CA9)"
 prop_out="$(python3 "$raiz/scripts/test-review-gate-properties.py" 2>&1)"; prop_rc=$?
