@@ -1,4 +1,4 @@
-# Fixtures do `review-execution.py` (SPEC-262, CA12 e CA13)
+# Fixtures do `review-execution.py` (SPEC-262, CA12, CA13 e C262-01)
 
 Todas as fixtures são **sintéticas**: foram escritas à mão (pelo gerador do PR, sem nenhuma sessão real) para exercitar o leitor. Nenhuma vem de `~/.claude/projects` nem de outra transcrição real. Os ids, o `nonce` (`0123456789abcdef0123456789abcdef`), a sessão (`5e55a110-0000-4000-8000-000000000001`) e os modelos (`claude-opus-sint`) são inventados.
 
@@ -15,6 +15,7 @@ Todas valem como `natureza: sintetica`.
 |---|---|
 | Layout `<sessao>/subagents/agent-<id>.jsonl` para o subagente e `<sessao>.jsonl` para a sessão pai | localização dos arquivos (`--dir` e `--transcricao`) |
 | Linhas reconhecidas só com `type`, `sessionId`, `agentId`, `timestamp` (ISO 8601 com fuso) e `version` (`x.y.z`); só a linha `2.` é reconhecida | "formato desconhecido" dá `status: null` |
+| Exceção fechada, observada na estrutura de uma transcrição do Claude Code 2.1.332 (C262-01): os registros `data-flow-records` e `api-request-blob` podem vir sem `timestamp` e sem `version`, mas exigem `sessionId` e `agentId`. Entram nas checagens de sessão e de agente único e saem da conclusão, do teto, dos modelos e do bloco. Qualquer outro tipo sem os campos continua desconhecido | `TIPOS_AUXILIARES` |
 | A mensagem final do assistente com `message.stop_reason == "end_turn"` é o fim de turno normal | conclusão |
 | O resultado da ferramenta Agent devolvido à sessão pai é uma linha `type: "user"` do pai com `toolUseResult.agentId` igual ao do subagente e um `tool_result` sem `is_error` | conclusão |
 | Teto de saída: `message.stop_reason == "max_tokens"`. Teto de turnos: uma linha `type: "system"` com `subtype: "error_max_turns"` | `parcial` |
@@ -40,6 +41,7 @@ Cada pasta de caso tem `<sessao>/subagents/*.jsonl`, `<sessao>.jsonl` (pai, quan
 | `sem-retorno-ao-pai`, `retorno-com-erro` | `desconhecido` |
 | `parcial-teto-de-saida`, `parcial-teto-de-turnos` | `parcial` |
 | `formato-desconhecido` | `null` (versão `99.0.0`) |
+| `cc-2.1.332` | `succeeded`: estrutura da 2.1.332 (registros auxiliares sem `timestamp` nem `version`, mensagem final em dois pedaços com o mesmo `message.id`, sessão pai com tipos novos), com valores inventados e nenhuma linha copiada de uma sessão real. As variantes positivas e negativas saem de cópias no próprio teste |
 | `modelo-multiplo` | `succeeded`, lista com dois modelos e `modelo-divergente` |
 | `modelo-nao-observavel` | `succeeded`, `modelo_observado` null |
 | `bruto-nao-json` | `succeeded`, `validade: false` (a validação do esquema é do `review-result.py`) |

@@ -16,6 +16,12 @@ Layout do Claude Code assumido (sem contrato estável, ver o README das fixtures
   <dir-da-sessao>/subagents/agent-<id>.jsonl   transcrição de cada subagente
   <dir-da-sessao>.jsonl                        transcrição da sessão pai
 
+Registros auxiliares (lista fechada TIPOS_AUXILIARES, observada no Claude Code 2.1.332):
+podem vir sem `timestamp` e sem `version`, mas exigem `sessionId` e `agentId`, que entram
+nas checagens de sessão e de agente único. Depois de validados, saem da conclusão, do teto,
+dos modelos e do bloco; o hash da transcrição continua sobre o arquivo inteiro. Qualquer
+outro tipo sem os campos obrigatórios continua `formato-desconhecido`.
+
 O OpenCode e o Antigravity só têm leitores sobre fixtures sintéticas (CA13): a
 saída tem sempre `suporte: nao-comprovado` e `status: null`. O Codex é recusado.
 
@@ -39,6 +45,9 @@ RE_NONCE = re.compile(r"^[0-9a-f]{32}$")
 RE_VERSAO = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 # Suposição sintética: só se reconhece a linha 2.x do Claude Code (a das fixtures).
 VERSOES_RECONHECIDAS = ("2.",)
+# Registros que a 2.1.332 grava na transcrição do subagente sem `timestamp` nem `version`
+# (C262-01). Lista fechada: um tipo novo fica de fora até ser observado e testado.
+TIPOS_AUXILIARES = ("data-flow-records", "api-request-blob")
 RE_BLOCO = re.compile(r"```json[ \t]*\r?\n(.*?)```", re.S)
 RE_KIND = re.compile(r'"kind"\s*:\s*"review_result"')
 
@@ -179,20 +188,40 @@ def candidatos_claude(a):
     return [t], None
 
 
+def auxiliar(linha):
+    return linha.get("type") in TIPOS_AUXILIARES
+
+
 def validar_formato(linhas):
-    """Devolve a versão do Claude Code se TODAS as linhas têm o formato reconhecido."""
+    """Devolve a versão do Claude Code se TODAS as linhas têm o formato reconhecido.
+
+    Linha principal: `type`, `sessionId`, `timestamp`, `agentId` e `version` obrigatórios.
+    Linha auxiliar (TIPOS_AUXILIARES): `sessionId` e `agentId` obrigatórios; `timestamp` e
+    `version` opcionais, mas válidos e iguais aos das outras linhas quando presentes. Um
+    arquivo sem nenhuma linha principal não é reconhecido."""
     if not linhas:
         return None
-    versoes = set()
+    versoes, principais = set(), 0
     for l in linhas:
         if not (isinstance(l.get("type"), str) and isinstance(l.get("sessionId"), str)
-                and instante(l.get("timestamp")) and isinstance(l.get("agentId"), str)
-                and isinstance(l.get("version"), str) and RE_VERSAO.match(l["version"])):
+                and isinstance(l.get("agentId"), str)):
+            return None
+        if auxiliar(l):
+            if "timestamp" in l and not instante(l["timestamp"]):
+                return None
+            if "version" in l:
+                if not (isinstance(l["version"], str) and RE_VERSAO.match(l["version"])):
+                    return None
+                versoes.add(l["version"])
+            continue
+        if not (instante(l.get("timestamp")) and isinstance(l.get("version"), str)
+                and RE_VERSAO.match(l["version"])):
             return None
         if l["type"] == "assistant" and not isinstance(l.get("message"), dict):
             return None
         versoes.add(l["version"])
-    if len(versoes) != 1:
+        principais += 1
+    if not principais or len(versoes) != 1:
         return None
     v = versoes.pop()
     return v if v.startswith(VERSOES_RECONHECIDAS) else None
@@ -275,7 +304,11 @@ def extrair_claude(a, nat, reserva):
     def E(valor, fonte):
         return ev(valor, fonte, nat, versao, origem)
 
+    # agente e sessão: sobre todas as linhas, inclusive as auxiliares
     agentes = {l["agentId"] for l in linhas}
+    sessoes = {l["sessionId"] for l in linhas}
+    # daqui em diante, só as linhas principais (conclusão, teto, modelos e bloco)
+    linhas = [l for l in linhas if not auxiliar(l)]
     if len(agentes) != 1:
         r.motivos.add("agentes-multiplos-no-arquivo")
         return r, EXIT_OK
@@ -284,7 +317,6 @@ def extrair_claude(a, nat, reserva):
     r.dim["identidade"] = E(aid, "transcricao:agentId")
 
     # sessão correta
-    sessoes = {l["sessionId"] for l in linhas}
     partes = set(os.path.normpath(os.path.abspath(escolhido)).split(os.sep))
     if sessao_env is None:
         r.motivos.add("sessao-nao-informada")

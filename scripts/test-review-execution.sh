@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Testes do scripts/review-execution.py (SPEC-262, CA12 e CA13).
+# Testes do scripts/review-execution.py (SPEC-262, CA12, CA13 e C262-01).
 #
 # Tudo offline, sobre fixtures sintéticas de scripts/fixtures/review-execution/.
 # Nenhum teste fala com a rede, chama modelo ou lê transcrições reais.
@@ -203,6 +203,81 @@ done
 ext feliz >/dev/null
 rc="$(python3 "$script" extract --harness claude-code --nonce "$NONCE" --dir "$fx/sem-bloco/$SES" --reserva "$fx/sem-bloco/reserva.json" --saida-bruto "$tmp/b" --saida-execucao "$tmp/e" 2>/dev/null; echo $?)"
 check CA12 "bruto de uma extração anterior é apagado quando não há bruto" 'nao' "$(tem_bruto)"
+
+# --- C262-01: transcrição do Claude Code 2.1.332 (registros auxiliares) -----
+# A fixture cc-2.1.332 é sintética: reproduz só a estrutura observada (tipos de registro e
+# presença de campos), com valores inventados. As variantes saem de cópias em $tmp.
+cc="$fx/cc-2.1.332"; sub="$SES/subagents/agent-a7.jsonl"
+variante() { # variante <nome> <filtro jq -s que recebe as linhas e devolve as linhas>
+  rm -rf "$tmp/v-$1"; cp -r "$cc" "$tmp/v-$1"
+  jq -s -c "$2 | .[]" "$cc/$sub" >"$tmp/v-$1/$sub"
+}
+extv() { # extv <dir da variante>: extrai e imprime o código
+  rm -f "$tmp/b" "$tmp/e"
+  python3 "$script" extract --harness claude-code --nonce "$NONCE" --dir "$1/$SES" --reserva "$1/reserva.json" \
+    --saida-bruto "$tmp/b" --saida-execucao "$tmp/e" 2>"$tmp/err"; echo $?
+}
+check C262-01 "2.1.332: sai com 0" 0 "$(extv "$cc")"
+check C262-01 "2.1.332: succeeded só pelos sinais positivos" '["succeeded",[],{"fim_de_turno":true,"retorno_ao_pai":true},{"blocos":1,"subagentes":1}]' \
+  "$(jq -c '[.status,.motivos,.dimensoes.conclusao.valor,.dimensoes.unicidade.valor]' "$tmp/e")"
+check C262-01 "2.1.332: versão lida da transcrição" '"2.1.332"' "$(j .dimensoes.runtime_observado.versao)"
+check C262-01 "2.1.332: hash da transcrição sobre o arquivo inteiro, com os auxiliares" \
+  "$(sha256sum "$cc/$sub" | cut -d' ' -f1)" "$(jq -r .dimensoes.custodia.valor.sha256_transcricao "$tmp/e")"
+check C262-01 "2.1.332: a fixture tem registros auxiliares sem timestamp nem version" 'true' \
+  "$(jq -s '[.[] | select(.type == "data-flow-records" or .type == "api-request-blob") | (has("timestamp") or has("version"))] | (length > 0 and (any | not))' "$cc/$sub")"
+cp "$tmp/b" "$tmp/b-cc"; sha_cc="$(jq -r .dimensoes.custodia.valor.sha256_bruto "$tmp/e")"
+
+variante sem-aux 'map(select(.type != "data-flow-records" and .type != "api-request-blob"))'
+check C262-01 "sem os auxiliares: mesmo status e mesmo bruto" "succeeded $sha_cc" "$(extv "$tmp/v-sem-aux" >/dev/null; jq -r '"\(.status) \(.dimensoes.custodia.valor.sha256_bruto)"' "$tmp/e")"
+check C262-01 "sem os auxiliares: bruto byte a byte igual" 'sim' "$(cmp -s "$tmp/b" "$tmp/b-cc" && echo sim || echo nao)"
+variante aux-inicio '[{"type":"api-request-blob","sessionId":"'"$SES"'","agentId":"a7","hash":"5"}] + .'
+check C262-01 "auxiliar antes da primeira mensagem: succeeded, mesmo bruto" "succeeded $sha_cc" "$(extv "$tmp/v-aux-inicio" >/dev/null; jq -r '"\(.status) \(.dimensoes.custodia.valor.sha256_bruto)"' "$tmp/e")"
+variante aux-fim '. + [{"type":"api-request-blob","sessionId":"'"$SES"'","agentId":"a7","hash":"6"},{"type":"data-flow-records","sessionId":"'"$SES"'","agentId":"a7","records":[],"v":1}]'
+check C262-01 "auxiliares depois da mensagem final: succeeded, mesmo bruto" "succeeded $sha_cc" "$(extv "$tmp/v-aux-fim" >/dev/null; jq -r '"\(.status) \(.dimensoes.custodia.valor.sha256_bruto)"' "$tmp/e")"
+variante aux-com-versao '. + [{"type":"api-request-blob","sessionId":"'"$SES"'","agentId":"a7","version":"2.1.332","timestamp":"2026-01-01T10:00:21.000Z","hash":"7"}]'
+check C262-01 "auxiliar com timestamp e version iguais: succeeded" '"succeeded"' "$(extv "$tmp/v-aux-com-versao" >/dev/null; j .status)"
+check C262-01 "mensagem final em dois pedaços, bloco no último: succeeded" 'true' \
+  "$(jq -s '[.[] | select(.type == "assistant") | .message.id] | .[-1] == .[-2]' "$cc/$sub")"
+check C262-01 "sessão pai com tipos novos sem timestamp: retorno ao pai encontrado" 'true' \
+  "$(extv "$cc" >/dev/null; jq '.dimensoes.conclusao.valor.retorno_ao_pai' "$tmp/e")"
+
+# negativos: falham fechados
+variante tipo-novo '. + [{"type":"tipo-novo","sessionId":"'"$SES"'","agentId":"a7"}]'
+check C262-01 "tipo desconhecido sem timestamp: formato-desconhecido" '[null,["formato-desconhecido"],"nao"]' \
+  "$(extv "$tmp/v-tipo-novo" >/dev/null; jq -c --arg b "$(tem_bruto)" '[.status,.motivos,$b]' "$tmp/e")"
+variante aux-outra-sessao '. + [{"type":"api-request-blob","sessionId":"5e55a110-0000-4000-8000-000000000099","agentId":"a7","hash":"8"}]'
+check C262-01 "auxiliar de outra sessão: sessao-divergente" '[null,true]' \
+  "$(extv "$tmp/v-aux-outra-sessao" >/dev/null; jq -c '[.status,(.motivos | index("sessao-divergente") != null)]' "$tmp/e")"
+variante aux-outro-agente '. + [{"type":"data-flow-records","sessionId":"'"$SES"'","agentId":"a8","records":[],"v":1}]'
+check C262-01 "auxiliar de outro agente: agentes-multiplos-no-arquivo" '[null,["agentes-multiplos-no-arquivo"]]' \
+  "$(extv "$tmp/v-aux-outro-agente" >/dev/null; jq -c '[.status,.motivos]' "$tmp/e")"
+variante aux-outra-versao '. + [{"type":"api-request-blob","sessionId":"'"$SES"'","agentId":"a7","version":"2.1.400","hash":"9"}]'
+check C262-01 "auxiliar com version diferente: formato-desconhecido" '[null,["formato-desconhecido"]]' \
+  "$(extv "$tmp/v-aux-outra-versao" >/dev/null; jq -c '[.status,.motivos]' "$tmp/e")"
+variante aux-ts-invalido '. + [{"type":"api-request-blob","sessionId":"'"$SES"'","agentId":"a7","timestamp":"ontem","hash":"a"}]'
+check C262-01 "auxiliar com timestamp inválido: formato-desconhecido" '[null,["formato-desconhecido"]]' \
+  "$(extv "$tmp/v-aux-ts-invalido" >/dev/null; jq -c '[.status,.motivos]' "$tmp/e")"
+variante aux-sem-sessao '. + [{"type":"api-request-blob","agentId":"a7","hash":"b"}]'
+check C262-01 "auxiliar sem sessionId: formato-desconhecido" '[null,["formato-desconhecido"]]' \
+  "$(extv "$tmp/v-aux-sem-sessao" >/dev/null; jq -c '[.status,.motivos]' "$tmp/e")"
+check C262-01 "arquivo só com auxiliares: formato não reconhecido" 'None' \
+  "$(python3 - "$script" "$SES" <<'PY'
+import importlib.util, sys
+s = importlib.util.spec_from_file_location("rx", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+aux = [{"type": "api-request-blob", "sessionId": sys.argv[2], "agentId": "a7", "hash": "c"},
+       {"type": "data-flow-records", "sessionId": sys.argv[2], "agentId": "a7", "records": [], "v": 1}]
+print(m.validar_formato(aux))
+PY
+)"
+variante bloco-no-pedaco-anterior '(map(select(.type == "assistant" and .message.stop_reason == "end_turn")) | .[0].message.content[0].text) as $t
+  | map(if .type == "assistant" and .message.id == "msg_2" then
+      (if .message.stop_reason == "end_turn" then .message.content = [{"type":"text","text":"fim"}] else .message.content = [{"type":"text","text":$t}] end)
+    else . end)'
+check C262-01 "bloco só no pedaço anterior da mensagem final: bloco-ausente" '[null,["bloco-ausente"],"nao"]' \
+  "$(extv "$tmp/v-bloco-no-pedaco-anterior" >/dev/null; jq -c --arg b "$(tem_bruto)" '[.status,.motivos,$b]' "$tmp/e")"
+rm -rf "$tmp/v-trunc"; cp -r "$cc" "$tmp/v-trunc"; printf '{"type":"api-request-blob","sessionId":"%s","agentId":"a7","ha' "$SES" >>"$tmp/v-trunc/$sub"
+check C262-01 "auxiliar final truncado: artefato-truncado, nunca succeeded, sem bruto" '["desconhecido",true,"nao"]' \
+  "$(extv "$tmp/v-trunc" >/dev/null; jq -c --arg b "$(tem_bruto)" '[.status,(.motivos | index("artefato-truncado") != null),$b]' "$tmp/e")"
 
 echo
 echo "$((total - failures))/$total ok"
