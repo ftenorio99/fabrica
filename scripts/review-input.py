@@ -30,7 +30,10 @@ Em `sombra`, `efeitos_legado` é sempre `[]`: o núcleo não tem autoridade. Em 
 a decisão é de falha fechada (D25): saída do gate diferente de 0 ou ausente, JSON ausente ou
 inválido e identidade insuficiente nunca autorizam, e só o gate sem bloqueio com a regra atual
 em `pronto`, o snapshot verificado e a continuidade comprovada (D30) chegam a
-`permitir-pronto-revisao` (a revalidação da label, D18, é da coordenação). Nenhum caminho
+`permitir-pronto-revisao` (a revalidação da label, D18, é da coordenação). O snapshot
+`ok-sem-ancora-previa` nunca autoriza, nem com a continuidade declarada (D39), e a autorização
+exige a referência da evidência de execução completa e coerente com o review_input
+(`execucao.evidencia`, D40), que o `build` preenche com `--reserva` e `--execucao`. Nenhum caminho
 de `decide` pede uma rodada nova, e política ou sanitização indeterminadas nunca publicam.
 `decide` sai com 0 ao decidir e com 2 por uso incorreto.
 """
@@ -646,13 +649,13 @@ def cmd_build(a):
         raise Falha(EXIT_FONTE, f.motivo)
     envs = ler_historico(mod, raiz, a.issue, serie, a.remoto)
     saida_rev, validos = mod.revalidar_serie(envs)
-    nonce, tentativa = None, None
+    nonce, tentativa, reserva = None, None, None
     if a.reserva:
         try:
             res = mod.reserva_por_nonce(raiz, a.issue, serie, a.reserva)
         except mod.Falha as f:
             raise Falha(EXIT_FONTE, f"reserva indisponível: {f.motivo}")
-        rodada, tentativa, nonce = res["rodada"], res["tentativa"], res["nonce"]
+        rodada, tentativa, nonce, reserva = res["rodada"], res["tentativa"], res["nonce"], res
     elif a.rodada:
         rodada = a.rodada
     elif not envs:
@@ -693,6 +696,10 @@ def cmd_build(a):
                 all(v is None or isinstance(v, str) for v in ee.values()) and \
                 (nonce is None or ex.get("nonce") in (None, nonce)):
             execucao = {"fonte": ee["fonte"], "id": ee["id"], "status": ee["status"]}
+            # D40: referência compacta à evidência custodiada, só com a reserva e o mesmo nonce
+            ref = mod.referencia_evidencia(ex, reserva) if reserva is not None else None
+            if ref is not None:
+                execucao["evidencia"] = ref
     ambiente = None
     if a.ambiente:
         ambiente = ler_json_arquivo(a.ambiente)
@@ -766,6 +773,8 @@ def cmd_build(a):
 MODOS = ("desligado", "sombra", "concordancia")
 ESTADOS_PUT = ("valido", "julgamento-invalido", "malformado", "versao-desconhecida", "parcial")
 ESTADOS_SNAPSHOT_OK = ("ok", "ausente-comprovado", "ok-sem-ancora-previa")
+# D39: `ok-sem-ancora-previa` é lido (projeção e registro), mas nunca autoriza a concordância
+ESTADOS_SNAPSHOT_AUTORIZAVEIS = ("ok", "ausente-comprovado")
 ESTADOS_SNAPSHOT_FALHA = ("inacessivel", "corrompido", "reescrito", "ambiguo", "lacuna", "pendente",
                           "desatualizado", "sem-ancora")
 # Bloqueios que a regra atual também trata e que seguem o fluxo legado de espera (D11).
@@ -858,12 +867,17 @@ def decidir(modo, put_saida, gate_arq, gate_saida, regra_atual, entrada, put_est
         reg = "pronto" if gate["pronto_revisao"] else ", ".join(codigos)
         return fim("registrar-gate", "gate-bloqueado" if codigos else "gate-pronto",
                    registro=[f"**Gate (sombra):** {reg}"]
-                   + (["divergência com a regra atual"] if saida["divergencia"] else []))
+                   + (["divergência com a regra atual"] if saida["divergencia"] else [])
+                   + (["continuidade inicial sem prova histórica (D39)"] if snapshot == "ok-sem-ancora-previa" else []))
 
     # --- concordância: falha fechada -----------------------------------------------------
     if snapshot not in ESTADOS_SNAPSHOT_OK:
         saida["publicar"] = False
         return fim("escalonar", f"snapshot-{snapshot}", ESCALONAR, True)
+    if snapshot not in ESTADOS_SNAPSHOT_AUTORIZAVEIS:
+        # D39: a âncora começou sem prova histórica; nem a continuidade declarada a supre
+        saida["publicar"] = False
+        return fim("escalonar", "continuidade-inicial-sem-prova", ESCALONAR, True)
     if continuidade != "comprovada":
         # D30: sem continuidade comprovável nenhum runner opera em concordância
         saida["publicar"] = False
@@ -891,6 +905,9 @@ def decidir(modo, put_saida, gate_arq, gate_saida, regra_atual, entrada, put_est
         return fim("escalonar", "gate-bloqueado:" + ",".join(codigos), ESCALONAR, True)
     if regra_atual != "pronto":
         return fim("sem-pronto-revisao", "regra-atual-nao-concorda", ["comentar"])
+    if not rr.evidencia_completa(((entrada or {}).get("execucao") or {}).get("evidencia"), entrada):
+        # D40: fonte, id e status não bastam; sem a referência vinculada, não autoriza
+        return fim("escalonar", "execucao-sem-evidencia-vinculada", ESCALONAR, True)
     return fim("permitir-pronto-revisao", "gate-e-regra-atual-concordam", ["aplicar-label:pronto-revisao"],
                registro=["revalidar o head imediatamente antes e depois da aplicação (D18)"], autoriza=True)
 

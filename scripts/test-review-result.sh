@@ -1173,7 +1173,7 @@ spec = importlib.util.spec_from_file_location("m", sys.argv[1]); m = importlib.u
 raiz, serie = sys.argv[2], sys.argv[3]
 m.os.remove(m.os.path.join(raiz, "fabrica", "revisoes", m._nome_ancora(900, serie, "local")))
 envs = m.ler_locais(raiz, 900, serie)
-m.atualizar_ancora(raiz, 900, serie, "local", envs)   # a âncora passa a conhecer só a R1
+m.atualizar_ancora(raiz, 900, serie, "local", envs, inicio=m.INICIO_COMPROVADO)   # só a R1; o mesmo UID também forja o início (D39)
 PY
 s4u="$(snap "$c4u")"
 check CA4 "limite do mesmo UID: reescrever de forma coordenada a custódia e a âncora não é detectado (o snapshot sai ok)" "0 ok" \
@@ -1206,6 +1206,41 @@ gpn5="$(gent "$tmp/ge2.json" '.ponteiros_publicados=[{"caminho":"issue-900/serie
 check CA4 "ok-sem-ancora-previa aceito quando nenhum ponteiro falta" "true" "$(gsj "$cn5" "$sn5" "$gpn5" "$(env_de "$sn5" 2 1)" | jq -r .pronto_revisao)"
 gpn6="$(gent "$tmp/ge2.json" '.ponteiros_publicados=[{"caminho":"issue-900/serie-x/r003/t001-'"$H2"'.json","sha256":"'"$sha_n"'"}]' 1)"
 check CA4 "ok-sem-ancora-previa com ponteiro faltando: bloqueia" "sim" "$(gs "$cn5" "$sn5" "$gpn6" "$(env_de "$sn5" 2 1)" | grep -q historico-corrompido && echo sim)"
+
+echo "== SPEC-262 D39: a âncora inicial sem prova histórica não vira continuidade comprovada"
+anc5="$(find "$cn5" -name 'ancora-*' | head -1)"
+check D39 "a âncora criada pelo snapshot remoto guarda inicio sem-ancora-previa, e o manifesto também" "sem-ancora-previa sem-ancora-previa" \
+  "$(jq -r .inicio "$anc5") $(jq -r .ancora_vista.inicio "$sn5/manifesto.json")"
+sn6="$(snap "$cn5" "$or2")"
+check D39 "segunda leitura, com a âncora já criada: continua ok-sem-ancora-previa (saída 0), com o motivo" \
+  "0 ok-sem-ancora-previa ancora-inicial-sem-prova-historica" "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out") $(jq -r '.motivos|join(",")' "$tmp/snap.out")"
+sn6b="$(snap "$cn5" "$or2")"
+check D39 "terceira leitura: o mesmo estado (a repetição não contorna a condição)" "0 ok-sem-ancora-previa" "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
+check D39 "o catálogo do gate não muda: o gate da R2 fica pronto, e a restrição vale no decide (review-input)" "true" \
+  "$(gsj "$cn5" "$sn6b" "$gpn5" "$(env_de "$sn6b" 2 1)" | jq -r .pronto_revisao)"
+rr store put --custodia "$cn5" --remoto "$or2" --politica "$pol" --entrada "$tmp/ge2.json" --bruto "$tmp/g2a.json" >/dev/null 2>&1; rp=$?
+sn7="$(snap "$cn5" "$or2")"
+check D39 "um put seguinte na série (idempotente) atualiza a âncora e preserva o início: ok-sem-ancora-previa" \
+  "0 0 ok-sem-ancora-previa sem-ancora-previa" "$rp $(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out") $(jq -r .inicio "$anc5")"
+rm -f "$anc5"; sn8="$(snap "$cn5" "$or2")"
+check D39 "âncora apagada e recriada pelo snapshot remoto: continua ok-sem-ancora-previa" "0 ok-sem-ancora-previa sem-ancora-previa" \
+  "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out") $(jq -r .inicio "$(find "$cn5" -name 'ancora-*' | head -1)")"
+cn7="$(nova_custodia)"
+rr store put --custodia "$cn7" --remoto "$or2" --politica "$pol" --entrada "$tmp/ge2.json" --bruto "$tmp/g2a.json" >/dev/null 2>&1; rp=$?
+sn9="$(snap "$cn7" "$or2")"
+# comportamento anterior à D39, mantido: o put ancora só o registro local, e o snapshot remoto vê as tentativas
+# anteriores fora da âncora (corrompido, falha fechada); a D39 acrescenta o início sem prova
+check D39 "a âncora criada por um put sobre um remoto que já tinha histórico começa sem-ancora-previa (e o snapshot não autoriza)" "0 4 corrompido sem-ancora-previa" \
+  "$rp $(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out") $(jq -r .inicio "$(find "$cn7" -name 'ancora-*' | head -1)")"
+cl9="$(cadeia)"; sl9="$(snap "$cl9")"; ancl="$(find "$cl9" -name 'ancora-*' | head -1)"
+check D39 "controle: a série que começou sem histórico (put local na R1) é ausente-comprovado e o snapshot sai ok" \
+  "ausente-comprovado 0 ok" "$(jq -r .inicio "$ancl") $(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
+chmod u+w "$ancl"; jq -c 'del(.inicio)' "$ancl" >"$ancl.n" && mv "$ancl.n" "$ancl"; chmod 600 "$ancl"
+sl10="$(snap "$cl9")"
+check D39 "âncora antiga sem o campo inicio: tratada como sem-ancora-previa (conservador)" "0 ok-sem-ancora-previa" "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
+jq -c '.inicio="comprovado-por-mim"' "$ancl" >"$ancl.n" && mv "$ancl.n" "$ancl"; chmod 600 "$ancl"
+sl11="$(snap "$cl9")"
+check D39 "âncora com inicio fora do domínio: corrompida" "4 corrompido" "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
 
 echo "== SPEC-262: identidade e continuidade (CA5)"
 # um campo por vez, sobre o histórico verificado da R2 (h8); cada fixture tem exatamente o código esperado

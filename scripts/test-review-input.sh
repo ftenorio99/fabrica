@@ -519,7 +519,12 @@ printf '{"kind":"review_execucao","nonce":"%s","entrada_execucao":{"fonte":"clau
 check CA11 "execução de outro nonce não é usada: execucao null" "null" "$(build --pr 77 --custodia "$cr" --reserva "$nonce" --execucao "$tmp/exec-outro.json" >/dev/null; campo .execucao)"
 
 echo "== SPEC-262.2-D: decide por modo e falha (D11, D25, D30, CA16)"
-ent_d="$tmp/dec-ent.json"; jq -n --arg h "$H2" '{head:$h,rodada:2,tentativa:1}' >"$ent_d"
+ent_d="$tmp/dec-ent.json"
+# D40: o caminho feliz traz a referência da evidência de execução, completa e coerente com a entrada
+N_D="$(printf 'd%.0s' {1..32})"; EV_SESSAO="5e55a110-0000-4000-8000-000000000001"
+jq -n --arg h "$H2" --arg n "$N_D" --arg s "$EV_SESSAO" --arg a "$(printf '7%.0s' {1..64})" --arg b "$(printf '8%.0s' {1..64})" --arg e "$(printf '9%.0s' {1..64})" \
+  '{head:$h,rodada:2,tentativa:1,nonce:$n,execucao:{fonte:"claude-code:artefato-nativo",id:"a1",status:"succeeded",
+    evidencia:{sha256:$e,artefato_sha256:$a,bruto_sha256:$b,nonce:$n,sessao:$s,rodada:2,tentativa:1}}}' >"$ent_d"
 mkgate() { # mkgate <arquivo> <filtro jq sobre o gate pronto>
   jq -n --arg h "$H2" '{pronto_revisao:true,avaliado_em_head:$h,rodada:2,tentativa:1,bloqueios:[],escalonar:false,correcoes_total_issue:1,correcoes_ciclo:1,ciclo:{id:1,fonte:"inicial"},catalogo_versao:1}' | jq "$2" >"$1"; }
 g_ok="$tmp/dec-gate-ok.json"; mkgate "$g_ok" '.'
@@ -600,6 +605,34 @@ for est in ok ausente-comprovado; do
   check CA16 "concordancia: snapshot $est com continuidade comprovada segue para o gate" "permitir-pronto-revisao" "$(dj -r .acao)"
 done
 
+# --- D39: a âncora inicial sem prova histórica não autoriza -----------------------------------------------------
+dd snap=ok-sem-ancora-previa >/dev/null; r1="$(dj -r .acao) $(dj -r .motivo) $(dj .autoriza) $(dj -c .efeitos_legado)"
+dd snap=ok-sem-ancora-previa cont=incerta >/dev/null; r2="$(dj -r .motivo) $(dj .autoriza)"
+check D39 "concordancia: ok-sem-ancora-previa escala mesmo com --continuidade comprovada (e com incerta)" \
+  'escalonar continuidade-inicial-sem-prova false ["aplicar-label:escalonado","comentar"] continuidade-inicial-sem-prova false' "$r1 $r2"
+dd snap=ok-sem-ancora-previa modo=sombra >/dev/null
+check D39 "sombra: ok-sem-ancora-previa só registra (efeitos [], autoriza false), com a continuidade inicial no registro" \
+  'registrar-gate [] false continuidade inicial sem prova histórica (D39)' "$(dj -r .acao) $(dj -c .efeitos_legado) $(dj .autoriza) $(dj -r '.registro[-1]')"
+check D39 "a projeção não é liberada pela concordância com ok-sem-ancora-previa" "false" "$(dd snap=ok-sem-ancora-previa >/dev/null; dj .publicar)"
+
+# --- D40: fonte, id e status não bastam; a referência da evidência precisa estar completa e coerente -------------
+d40() { # d40 <filtro jq sobre a entrada do caminho feliz> -> ação, motivo e autoriza em concordancia
+  jq "$1" "$ent_d" >"$tmp/dec-ent40.json"; dd ent="$tmp/dec-ent40.json" >/dev/null; echo "$(dj -r .acao) $(dj -r .motivo) $(dj .autoriza)"; }
+NEG40="escalonar execucao-sem-evidencia-vinculada false"
+check D40 "sem a referência (só fonte, id e status, como nos envelopes antigos): não autoriza" "$NEG40" "$(d40 'del(.execucao.evidencia)')"
+check D40 "referência nula: não autoriza" "$NEG40" "$(d40 '.execucao.evidencia=null')"
+check D40 "sem o hash do artefato: não autoriza" "$NEG40" "$(d40 '.execucao.evidencia.artefato_sha256=null')"
+check D40 "sem o hash do bruto: não autoriza" "$NEG40" "$(d40 '.execucao.evidencia.bruto_sha256=null')"
+check D40 "sem a sessão: não autoriza" "$NEG40" "$(d40 '.execucao.evidencia.sessao=null')"
+check D40 "nonce da referência diferente do nonce da entrada: não autoriza" "$NEG40" "$(d40 '.execucao.evidencia.nonce="'"$(printf 'e%.0s' {1..32})"'"')"
+check D40 "entrada sem nonce: não autoriza" "$NEG40" "$(d40 'del(.nonce)')"
+check D40 "tentativa da referência diferente da entrada: não autoriza" "$NEG40" "$(d40 '.execucao.evidencia.tentativa=2')"
+check D40 "rodada da referência diferente da entrada: não autoriza" "$NEG40" "$(d40 '.execucao.evidencia.rodada=1')"
+check D40 "hash fora do formato: não autoriza" "$NEG40" "$(d40 '.execucao.evidencia.sha256="x"')"
+check D40 "controle: a referência completa e coerente autoriza" "permitir-pronto-revisao gate-e-regra-atual-concordam true" "$(d40 '.')"
+jq 'del(.execucao.evidencia)' "$ent_d" >"$tmp/dec-ent40.json"; dd ent="$tmp/dec-ent40.json" modo=sombra >/dev/null
+check D40 "sombra sem a referência: só registro, efeitos [] e autoriza false" 'registrar-gate [] false' "$(dj -r .acao) $(dj -c .efeitos_legado) $(dj .autoriza)"
+
 # --- D25: o que nunca autoriza ------------------------------------------------------------------------------
 nao_autoriza() { # nao_autoriza <descrição> <chave=valor do dd...>
   local d="$1"; shift
@@ -676,14 +709,21 @@ for nome, g in gates.items():
     arq[nome] = os.path.join(tmp, f"comb-{nome}.json")
     if g is not None:
         json.dump(g, open(arq[nome], "w"))
-ent = {"head": h2, "rodada": 2, "tentativa": 1}
-n = viola_efeito = viola_rodada = viola_pronto = viola_sem_pub = 0
-for modo, g, put, reg, snap, estp, regra, cont, gs, (pol, san), apos in itertools.product(
-        ri.MODOS, gates, (0, 3, 5, 6, 12, 14), (True, False), ("ok", "ausente-comprovado", "sem-ancora", "pendente"),
+nonce = "d" * 32
+ev = {"sha256": "9" * 64, "artefato_sha256": "7" * 64, "bruto_sha256": "8" * 64, "nonce": nonce,
+      "sessao": "5e55a110-0000-4000-8000-000000000001", "rodada": 2, "tentativa": 1}
+base = {"head": h2, "rodada": 2, "tentativa": 1, "nonce": nonce,
+        "execucao": {"fonte": "claude-code:artefato-nativo", "id": "a1", "status": "succeeded"}}
+entradas = {"completa": dict(base, execucao=dict(base["execucao"], evidencia=ev)), "sem-evidencia": base,
+            "incoerente": dict(base, execucao=dict(base["execucao"], evidencia=dict(ev, tentativa=2)))}
+n = viola_efeito = viola_rodada = viola_pronto = viola_sem_pub = autorizou = 0
+for modo, g, put, reg, snap, estp, regra, cont, gs, (pol, san), apos, evid in itertools.product(
+        ri.MODOS, gates, (0, 3, 5, 6, 12, 14), (True, False),
+        ("ok", "ausente-comprovado", "ok-sem-ancora-previa", "sem-ancora", "pendente"),
         ("valido", "julgamento-invalido", "parcial"), ("pronto", "nao"), ("comprovada", "incerta"), (0, 6, None),
-        ((True, True), (False, True), (True, False)), ("convergente", "divergente")):
+        ((True, True), (False, True), (True, False)), ("convergente", "divergente"), entradas):
     n += 1
-    r = ri.decidir(modo, put, arq[g], gs, regra, ent, estp, reg, 1, snap, cont, pol, san, apos)
+    r = ri.decidir(modo, put, arq[g], gs, regra, entradas[evid], estp, reg, 1, snap, cont, pol, san, apos)
     if modo != "concordancia" and r["efeitos_legado"] != []:
         viola_efeito += 1
     if r["rodada_nova"] is not False:
@@ -691,16 +731,19 @@ for modo, g, put, reg, snap, estp, regra, cont, gs, (pol, san), apos in itertool
     if (not pol or not san) and r["publicar"] is not False:
         viola_sem_pub += 1
     if "aplicar-label:pronto-revisao" in r["efeitos_legado"] or r["autoriza"]:
-        # a autorização só sai com todas as condições juntas (D25, D30, matriz de D11)
-        if not (modo == "concordancia" and g == "ok" and put == 0 and snap in ri.ESTADOS_SNAPSHOT_OK and estp == "valido"
-                and regra == "pronto" and cont == "comprovada" and gs == 0 and pol and san and apos == "convergente"):
+        autorizou += 1
+        # a autorização só sai com todas as condições juntas (D25, D30, D39, D40, matriz de D11)
+        if not (modo == "concordancia" and g == "ok" and put == 0 and snap in ("ok", "ausente-comprovado") and estp == "valido"
+                and regra == "pronto" and cont == "comprovada" and gs == 0 and pol and san and apos == "convergente"
+                and evid == "completa"):
             viola_pronto += 1
-print(n, viola_efeito, viola_rodada, viola_pronto, viola_sem_pub)
+print(n, viola_efeito, viola_rodada, viola_pronto, viola_sem_pub, autorizou)
 PY
-read -r n_comb v_efeito v_rodada v_pronto v_pub <"$tmp/dec-comb.out"
+read -r n_comb v_efeito v_rodada v_pronto v_pub n_aut <"$tmp/dec-comb.out"
+check D40 "a varredura não é vazia: alguma combinação, com todas as condições juntas, autoriza" "sim" "$( ((n_aut > 0)) && echo sim)"
 check CA16 "em $n_comb combinações, sombra e desligado têm efeitos_legado [] (nada muda label, orçamento, escalonado nem rodada do legado)" "0" "$v_efeito"
 check CA16 "em $n_comb combinações, nenhuma decisão pede uma rodada nova" "0" "$v_rodada"
-check CA16 "em $n_comb combinações, pronto-revisao só sai com as condições juntas (modo, put 0 valido, snapshot, gate pronto, regra, continuidade, saída 0, política, sanitização)" "0" "$v_pronto"
+check CA16 "em $n_comb combinações, pronto-revisao só sai com as condições juntas (modo, put 0 valido, snapshot sem ok-sem-ancora-previa, gate pronto, regra, continuidade, saída 0, política, sanitização, evidência de execução completa)" "0" "$v_pronto"
 check CA16 "em $n_comb combinações, política ou sanitização com falha nunca publica" "0" "$v_pub"
 
 # --- saídas reais do store put: _falha_injetada, a linha de comando e arquivos falsos --------------------------
@@ -743,18 +786,33 @@ julgado() { # julgado <entrada> <saída>: a R1 da fixture, aprovando, julgada so
   jq -s '.[0] as $e | .[1] | .validade=null | .gate=null | .pr=$e.pr | .head=$e.head | .base=$e.base | .arvore=$e.arvore
     | .spec=($e.spec + {aprovada: $e.spec_aprovada}) | .veredito="aprovar" | .cas|=map(.estado="atendido") | .achados=[]' "$1" "$tmp/ca6-r1.json" >"$2"
 }
-cadeia() { # cadeia <rótulo>: uma rodada inteira numa custódia nova; os artefatos ficam em $tmp/ca6-<rótulo>/
-  local d="$tmp/ca6-$1" c n e se ge; mkdir -m 700 "$d"; c="$(nova_custodia)"; echo "$c" >"$d/custodia"
-  ri build --issue 900 --wt "$p" --repo exemplo/projeto --pr 77 --custodia "$c" --ambiente "$ambiente" --saida "$d/i0.json" >/dev/null 2>"$d/err" || { echo build0; return; }
-  rr store reserve --custodia "$c" --entrada "$d/i0.json" >"$d/res.json" 2>>"$d/err" || { echo reserve; return; }
+EV_ARTEFATO="$(printf '7%.0s' {1..64})"
+execucao_sintetica() { # execucao_sintetica <nonce> <bruto>: saída sintética do extract, com a custódia e a sessão (D15, D40)
+  jq -n --arg n "$1" --arg b "$(sha256sum "$2" | cut -d' ' -f1)" --arg a "$EV_ARTEFATO" --arg s "$EV_SESSAO" \
+    '{kind:"review_execucao",version:1,harness:"claude-code",suporte:"nao-comprovado",nonce:$n,status:null,
+      entrada_execucao:{fonte:"sintetica:teste-ca6",id:"exec-ca6",status:"succeeded"},
+      dimensoes:{custodia:{valor:{sha256_transcricao:$a,sha256_bruto:$b},fonte:"sha256-do-arquivo",natureza:"sintetica",versao:null,origem:null},
+                 sessao:{valor:$s,fonte:"sintetica",natureza:"sintetica",versao:null,origem:null}}}'
+}
+ate_concluida() { # ate_concluida <rótulo> [sim|nao]: build, reserva, lançamento, julgamento, extract, build, classify e concluida
+  # numa custódia nova; com `sim` (padrão), a concluida custodia a classificação (D38) e a evidência (D40)
+  local d="$tmp/ca6-$1" c n extra=(); mkdir -m 700 "$d"; c="$(nova_custodia)"; echo "$c" >"$d/custodia"
+  ri build --issue 900 --wt "$p" --repo exemplo/projeto --pr 77 --custodia "$c" --ambiente "$ambiente" --saida "$d/i0.json" >/dev/null 2>"$d/err" || { echo build0; return 1; }
+  rr store reserve --custodia "$c" --entrada "$d/i0.json" >"$d/res.json" 2>>"$d/err" || { echo reserve; return 1; }
   n="$(jq -r .nonce "$d/res.json")"; echo "$n" >"$d/nonce"
-  rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n" --marcar lancada >/dev/null 2>>"$d/err" || { echo lancada; return; }
-  jq -n --arg n "$n" '{kind:"review_execucao",nonce:$n,entrada_execucao:{fonte:"sintetica:teste-ca6",id:"exec-ca6",status:"succeeded"}}' >"$d/exec.json"
-  ri build --issue 900 --wt "$p" --repo exemplo/projeto --pr 77 --custodia "$c" --reserva "$n" --execucao "$d/exec.json" --ambiente "$ambiente" --saida "$d/in.json" >/dev/null 2>>"$d/err" || { echo build; return; }
+  rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n" --marcar lancada >/dev/null 2>>"$d/err" || { echo lancada; return 1; }
+  julgado "$d/i0.json" "$d/bruto.json"
+  execucao_sintetica "$n" "$d/bruto.json" >"$d/exec.json"
+  ri build --issue 900 --wt "$p" --repo exemplo/projeto --pr 77 --custodia "$c" --reserva "$n" --execucao "$d/exec.json" --ambiente "$ambiente" --saida "$d/in.json" >/dev/null 2>>"$d/err" || { echo build; return 1; }
   mkdir -m 700 "$d/hist"
-  rr classify --entrada "$d/in.json" --historico "$d/hist" --repo "$p" >"$d/class.json" 2>>"$d/err" || { echo classify; return; }
-  julgado "$d/in.json" "$d/bruto.json"
-  rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n" --marcar concluida --bruto "$d/bruto.json" >/dev/null 2>>"$d/err" || { echo concluida; return; }
+  rr classify --entrada "$d/in.json" --historico "$d/hist" --repo "$p" >"$d/class.json" 2>>"$d/err" || { echo classify; return 1; }
+  [[ ${2:-sim} == sim ]] && extra=(--execucao "$d/exec.json" --entrada "$d/in.json" --classificacao "$d/class.json" --repo "$p")
+  rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n" --marcar concluida --bruto "$d/bruto.json" "${extra[@]}" >/dev/null 2>>"$d/err" || { echo concluida; return 1; }
+}
+cadeia() { # cadeia <rótulo>: uma rodada inteira numa custódia nova; os artefatos ficam em $tmp/ca6-<rótulo>/
+  local d="$tmp/ca6-$1" c n e se ge
+  ate_concluida "$1" || return
+  c="$(cat "$d/custodia")"; n="$(cat "$d/nonce")"
   rr store put --custodia "$c" --reserva "$n" --entrada "$d/in.json" --bruto "$d/bruto.json" --classificacao "$d/class.json" --repo "$p" >"$d/put.json" 2>>"$d/err" || { echo put; return; }
   rr store snapshot --custodia "$c" --issue 900 --serie "$serie" --saida "$d/snap" >"$d/snap.json" 2>>"$d/err"; se=$?
   e="$(find "$d/snap" -name 'r001-t001-*.json' | head -1)"; echo "$e" >"$d/env"
@@ -825,6 +883,126 @@ check CA6 "continuidade: com o snapshot corrompido, a decisão escala mesmo decl
 check CA6 "continuidade incerta (ou não informada) com o gate pronto: concordancia escala e sombra não executa nada" \
   '["escalonar",["aplicar-label:escalonado","comentar"],false] ["escalonar",["aplicar-label:escalonado","comentar"],false] ["registrar-gate",[],false]' \
   "$(decide_real pos incerta concordancia) $(decide_real pos - concordancia) $(decide_real pos incerta sombra)"
+echo "== D38 e D40: classificação e evidência de execução custodiadas na reserva (interfaces reais, offline)"
+# Mesma cadeia do CA6 integrado: build, reserva, lançamento, extract sintético, build, classify e concluida com
+# a custódia. O julgador e o extract são sintéticos; nada aqui prova conformidade nativa.
+base_gh  # sem o ponteiro do clone A do cenário anterior
+cust() { cat "$tmp/ca6-$1/custodia"; }
+non() { cat "$tmp/ca6-$1/nonce"; }
+lat() { find "$(cust "$1")" -name "$(non "$1").$2" | head -1; }
+estado_res() { jq -r .estado "$(lat "$1" json)"; }
+sha() { sha256sum "$1" | cut -d' ' -f1; }
+canon_sha() { python3 -I -c 'import json,sys,hashlib;o=json.load(open(sys.argv[1]));print(hashlib.sha256((json.dumps(o,ensure_ascii=False,sort_keys=True,separators=(",",":"))+"\n").encode()).hexdigest())' "$1"; }
+env_local() { find "$(cust "$1")" -path '*local*' -name "r001-t00${2:-1}-*.json" | head -1; }
+putr() { # putr <rótulo> [opções extras do put] -> código de saída; saída em put.out e put.err
+  local d="$tmp/ca6-$1"; shift
+  rr store put --custodia "$(cust "${d##*/ca6-}")" --reserva "$(non "${d##*/ca6-}")" --entrada "${ENT:-$d/in.json}" --repo "$p" "$@" >"$d/put.out" 2>"$d/put.err"; echo $?; }
+gate_de() { # gate_de <rótulo> [entrada] [tentativa]: snapshot novo e gate do envelope r001-t<n>
+  local d="$tmp/ca6-$1" s; s="$(mktemp -u "$d/snapg-XXXXXX")"
+  rr store snapshot --custodia "$(cust "$1")" --issue 900 --serie "$serie" --saida "$s" >/dev/null 2>&1
+  rr gate --snapshot "$s" --custodia "$(cust "$1")" --repo "$p" --resultado "$(find "$s" -name "r001-t00${3:-1}-*.json" | head -1)" \
+    --entrada "${2:-$d/in.json}" 2>/dev/null | jq -c '[.pronto_revisao,.bloqueios]'; }
+
+# --- D40: a referência compacta na entrada, no envelope e na custódia ------------------------------------------
+d="$tmp/ca6-pos"
+check D40 "build: a referência separa artefato, bruto e evidência estruturada (sha256 canônico do arquivo lido) e liga nonce, sessão, rodada e tentativa" \
+  "[\"$(canon_sha "$d/exec.json")\",\"$EV_ARTEFATO\",\"$(sha "$d/bruto.json")\",\"$(non pos)\",\"$EV_SESSAO\",1,1]" \
+  "$(jq -c '.execucao.evidencia|[.sha256,.artefato_sha256,.bruto_sha256,.nonce,.sessao,.rodada,.tentativa]' "$d/in.json")"
+check D40 "a referência do envelope persistido é a da entrada, e o bruto dela é o sha256_bruto do envelope" "sim sim" \
+  "$([[ "$(jq -cS .entrada.execucao.evidencia "$(cat "$d/env")")" == "$(jq -cS .execucao.evidencia "$d/in.json")" ]] && echo sim) $([[ "$(jq -r .sha256_bruto "$(cat "$d/env")")" == "$(sha "$d/bruto.json")" ]] && echo sim)"
+check D40 "a concluida custodiou a mesma referência (arquivo lateral fora do formato publicado da reserva)" "sim" \
+  "$([[ "$(jq -cS .referencia "$(lat pos execucao)")" == "$(jq -cS .execucao.evidencia "$d/in.json")" ]] && echo sim)"
+ri build --issue 900 --wt "$p" --repo exemplo/projeto --pr 77 --custodia "$(nova_custodia)" --execucao "$d/exec.json" --ambiente "$ambiente" --saida "$tmp/d40-semres.json" >/dev/null 2>&1
+check D40 "build sem --reserva: fonte, id e status, sem a referência (nada liga a evidência à tentativa)" "false succeeded" \
+  "$(jq -c '.execucao|has("evidencia")' "$tmp/d40-semres.json") $(jq -r .execucao.status "$tmp/d40-semres.json")"
+jq '.execucao.evidencia.bruto_sha256="'"$(printf 'a%.0s' {1..64})"'"' "$d/in.json" >"$tmp/d40-g1.json"
+check D40 "gate: referência atual com outro bruto não confirma a execução" "sim" "$(gate_de pos "$tmp/d40-g1.json" | grep -q execucao-nao-confirmada && echo sim)"
+jq '.nonce="'"$(printf 'e%.0s' {1..32})"'"' "$d/in.json" >"$tmp/d40-g2.json"
+check D40 "gate: nonce da entrada diferente do da referência: execucao-nao-confirmada" "sim" "$(gate_de pos "$tmp/d40-g2.json" | grep -q execucao-nao-confirmada && echo sim)"
+jq 'del(.execucao.evidencia)' "$d/in.json" >"$tmp/d40-g3.json"
+check D40 "gate: a referência julgada some da entrada atual: entrada-divergente:execucao e execucao-nao-confirmada" "sim sim" \
+  "$(r="$(gate_de pos "$tmp/d40-g3.json")"; grep -q 'entrada-divergente:execucao' <<<"$r" && echo sim) $(gate_de pos "$tmp/d40-g3.json" | grep -q execucao-nao-confirmada && echo sim)"
+check D40 "gate: controle com a entrada julgada" '[true,[]]' "$(gate_de pos)"
+
+ate_concluida e40a >/dev/null
+jq '.execucao.evidencia.sessao="outra-sessao"' "$tmp/ca6-e40a/in.json" >"$tmp/ca6-e40a/in-x.json"
+check D40 "put com uma referência diferente da custodiada: conflito (3), a reserva fica concluida" "3 concluida" "$(ENT="$tmp/ca6-e40a/in-x.json" putr e40a) $(estado_res e40a)"
+ate_concluida e40b nao >/dev/null
+jq --arg b "$(printf 'b%.0s' {1..64})" '.dimensoes.custodia.valor.sha256_bruto=$b' "$tmp/ca6-e40b/exec.json" >"$tmp/ca6-e40b/exec-x.json"
+jq --arg n "$(printf 'c%.0s' {1..32})" '.nonce=$n' "$tmp/ca6-e40b/exec.json" >"$tmp/ca6-e40b/exec-n.json"
+cb() { rr store reserve --custodia "$(cust e40b)" --issue 900 --serie "$serie" --nonce "$(non e40b)" --marcar concluida --bruto "$tmp/ca6-e40b/bruto.json" --execucao "$1" >/dev/null 2>&1; echo $?; }
+check D40 "custódia: evidência que cita outro bruto, ou de outro nonce, é recusada (3) sem gravar nada" "3 3 nao" \
+  "$(cb "$tmp/ca6-e40b/exec-x.json") $(cb "$tmp/ca6-e40b/exec-n.json") $([[ -n "$(lat e40b execucao)" ]] && echo sim || echo nao)"
+check D40 "reserva antiga sem a referência custodiada: a entrada que cita uma evidência é recusada (3), a reserva fica aberta" "3 concluida" \
+  "$(putr e40b) $(estado_res e40b)"
+
+# --- D38: classificação custodiada e recuperação idempotente ----------------------------------------------------
+ate_concluida r38a >/dev/null; d="$tmp/ca6-r38a"; L="$(lat r38a classificacao)"
+check D38 "a concluida custodia a classificação canônica, o sha256 dela, o da entrada e o contexto, ligados à tentativa" \
+  "[\"$(canon_sha "$d/class.json")\",\"$(canon_sha "$d/in.json")\",\"$(non r38a)\",1,1,[]] sim" \
+  "$(jq -c --arg n x '[.classificacao_sha256,.entrada_sha256,.nonce,.rodada,.tentativa,.contexto.tentativas]' "$L") $(cmp -s <(jq -cS .classificacao "$L") <(jq -cS . "$d/class.json") && echo sim)"
+r1="$(putr r38a)"; e1="$(sha "$(env_local r38a)")"; t1="$(jq -r .estado "$d/put.out")"
+check D38 "interrupção em concluida: o put --reserva sem --classificacao usa a custodiada e persiste válido" "0 valido fechada" "$r1 $t1 $(estado_res r38a)"
+check D38 "recuperação idempotente: repetir o put (com ou sem a --classificacao igual) dá o mesmo envelope" "0 0 sim" \
+  "$(putr r38a) $(putr r38a --classificacao "$d/class.json") $([[ "$(sha "$(env_local r38a)")" == "$e1" ]] && echo sim)"
+check D38 "a autoridade continua recalculada pelo gate sobre o estado atual: pronto" '[true,[]]' "$(gate_de r38a)"
+echo '{"x":1}' >"$d/class-outra.json"
+check D38 "uma --classificacao informada diferente da custodiada é recusada (3)" "3" "$(putr r38a --classificacao "$d/class-outra.json")"
+
+ate_concluida r38b >/dev/null
+rb1="$(REVIEW_RESULT_TESTE_INTERROMPER=reserva-apos-persistindo putr r38b)"; eb1="$(estado_res r38b)"
+rb2="$(putr r38b)"; sb2="$(sha "$(env_local r38b)")"; rb3="$(putr r38b)"
+check D38 "interrupção em persistindo: a reserva fica persistindo; o put seguinte usa a custódia, persiste válido e fecha" \
+  "6 persistindo 0 valido fechada" "$rb1 $eb1 $rb2 $(jq -r .estado "$tmp/ca6-r38b/put.out") $(estado_res r38b)"
+check D38 "repetir depois do fechamento é idempotente: mesmo envelope" "0 sim" "$rb3 $([[ "$(sha "$(env_local r38b)")" == "$sb2" ]] && echo sim)"
+
+ate_concluida r38c >/dev/null
+rc1="$(REVIEW_RESULT_TESTE_INTERROMPER=reserva-apos-envelope putr r38c)"; ec1="$(sha "$(env_local r38c)")"
+check D38 "histórico avançando: interrompido depois do envelope, a própria tentativa já está no histórico" "6 persistindo sim" \
+  "$rc1 $(estado_res r38c) $([[ -n "$ec1" ]] && echo sim)"
+check D38 "a recuperação pela custódia ignora o histórico posterior e é idempotente: 0, mesmo envelope, reserva fechada" "0 sim fechada" \
+  "$(putr r38c) $([[ "$(sha "$(env_local r38c)")" == "$ec1" ]] && echo sim) $(estado_res r38c)"
+# reserva antiga: sem a custódia da D38 nem a referência da D40 (a entrada também sem ela)
+ate_concluida r38d nao >/dev/null; d="$tmp/ca6-r38d"
+jq 'del(.execucao.evidencia)' "$d/in.json" >"$d/in-leg.json"
+rr classify --entrada "$d/in-leg.json" --historico "$d/hist" --repo "$p" >"$d/class-leg.json" 2>/dev/null
+rd1="$(ENT="$d/in-leg.json" REVIEW_RESULT_TESTE_INTERROMPER=reserva-apos-envelope putr r38d --classificacao "$d/class-leg.json")"
+mkdir -m 700 "$d/hist2"; cp "$(env_local r38d)" "$d/hist2/"
+rr classify --entrada "$d/in-leg.json" --historico "$d/hist2" --repo "$p" >"$d/class2.json" 2>/dev/null
+check D38 "contraste sem custódia (reserva antiga): o classify refeito sobre o histórico avançado muda" "6 sim" \
+  "$rd1 $(cmp -s <(jq -cS . "$d/class-leg.json") <(jq -cS . "$d/class2.json") || echo sim)"
+rd2="$(ENT="$d/in-leg.json" putr r38d --classificacao "$d/class2.json")"
+check D38 "contraste: o put com a classificação refeita não é idempotente e falha fechado; a reserva fica aberta e o gate não autoriza" \
+  "sim persistindo tentativa-pendente" "$( ((rd2 != 0)) && echo sim) $(estado_res r38d) $(gate_de r38d | grep -o tentativa-pendente)"
+
+ate_concluida r38e >/dev/null; L="$(lat r38e classificacao)"; cp "$L" "$tmp/ca6-r38e/class-orig"
+chmod u+w "$L"; jq -c '.classificacao.adulterada=true' "$tmp/ca6-r38e/class-orig" >"$L"
+check D38 "classificação adulterada (conteúdo sem o hash): corrompida (4), a reserva fica concluida" "4 concluida" "$(putr r38e) $(estado_res r38e)"
+jq -c '.classificacao.adulterada=true' "$tmp/ca6-r38e/class-orig" | python3 -I -c 'import json,sys,hashlib
+d=json.load(sys.stdin); d["classificacao_sha256"]=hashlib.sha256((json.dumps(d["classificacao"],ensure_ascii=False,sort_keys=True,separators=(",",":"))+"\n").encode()).hexdigest(); print(json.dumps(d))' >"$L"
+check D38 "adulteração coerente (conteúdo e hash): o hash não prova a correção; o recálculo registra julgamento-invalido (classificacao)" \
+  "0 julgamento-invalido sim" "$(putr r38e) $(jq -r .estado "$tmp/ca6-r38e/put.out") $(jq -r '.motivos|map(select(startswith("classificacao")))|length>0' "$tmp/ca6-r38e/put.out" | sed 's/true/sim/')"
+check D38 "a tentativa incompatível não é autorizada pelo gate" "sim" "$(gate_de r38e | grep -q resultado-invalido && echo sim)"
+
+ate_concluida r38f >/dev/null; L="$(lat r38f classificacao)"; chmod u+w "$L"; cp "$(lat r38a classificacao)" "$L"
+check D38 "classificação de outra tentativa (copiada de outra reserva): corrompida (4), a reserva fica concluida" "4 concluida" "$(putr r38f) $(estado_res r38f)"
+ate_concluida r38g >/dev/null; L="$(lat r38g classificacao)"; chmod u+w "$L"; jq -c 'del(.contexto)' "$L" >"$L.n" && cat "$L.n" >"$L"
+rr store snapshot --custodia "$(cust r38g)" --issue 900 --serie "$serie" --saida "$tmp/ca6-r38g/snapx" >/dev/null 2>&1; sg=$?
+check D38 "evidência incompleta na reserva (sem o contexto): corrompida (4); a reserva aberta deixa o snapshot pendente (12)" "4 concluida 12" \
+  "$(putr r38g) $(estado_res r38g) $sg"
+
+ate_concluida r38h >/dev/null; d="$tmp/ca6-r38h"; c="$(cust r38h)"
+putr r38h >/dev/null; check D38 "superação: a t1 persiste válida e o gate a autoriza" '[true,[]]' "$(gate_de r38h)"
+rr store reserve --custodia "$c" --entrada "$d/i0.json" >"$d/res2.json" 2>/dev/null; n2="$(jq -r .nonce "$d/res2.json")"
+rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n2" --marcar lancada >/dev/null 2>&1
+rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n2" --marcar concluida --bruto "$d/bruto.json" >/dev/null 2>&1
+rr store reconcile --custodia "$c" --issue 900 --serie "$serie" --nonce "$n2" --motivo "teste D38" >/dev/null 2>&1
+rr store put --custodia "$c" --reserva "$n2" --entrada "$d/in.json" --repo "$p" >/dev/null 2>&1; rh=$?
+check D38 "a t2 reconciliada (abandonada) não é recuperável pelo put (3), e a t1 fica superada" "2 3 tentativa-superada" \
+  "$(jq -r .tentativa "$d/res2.json") $rh $(gate_de r38h | grep -o tentativa-superada)"
+check D38 "repetir a recuperação da t1 (custódia, idempotente) não devolve autoridade a ela" "0 tentativa-superada" \
+  "$(putr r38h) $(gate_de r38h | grep -o tentativa-superada)"
+
 check CA6 "o gh falso só recebeu leituras (nenhum método de escrita, campo ou corpo enviado)" "0" \
   "$(grep -cE -- '(-X|--method)[ =]*(POST|PATCH|PUT|DELETE)|(^| )(-f|-F|--field|--raw-field|--input) ' "$gd/chamadas.log")"
 

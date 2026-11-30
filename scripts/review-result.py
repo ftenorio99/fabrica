@@ -20,6 +20,7 @@ Subcomandos:
   store snapshot --issue <n> --serie <branch> --saida <pasta> [--remoto <url>] [--custodia <dir>]
   store reserve --entrada <review_input> [--remoto <url>] [--custodia <dir>]
   store reserve --marcar lancada|concluida --issue <n> --serie <branch> --nonce <n> [--bruto <arquivo>]
+                [--execucao <saída do extract>] [--entrada <review_input> --classificacao <saída do classify>] [--remoto <url>]
   store reserve --retomar --issue <n> --serie <branch> --nonce <n> [--artefato achado|ausente|ambiguo --bruto <arquivo>]
   store put --reserva <nonce> --entrada <review_input> [--bruto <arquivo>]   (a reserva precisa estar concluida)
   store reconcile --issue <n> --serie <branch> --nonce <n> --motivo <texto>   (só o usuário: o hook protect-main.sh a recusa ao agente)
@@ -32,6 +33,15 @@ linha de comando a recusa (11).
 `store put --classificacao` recalcula o `classify` da tentativa pela mesma função `classificar` do gate
 e registra a tentativa incompatível como `julgamento-invalido` (motivo `classificacao`, D22). Sem a opção
 o put não confere, e o gate recalcula de qualquer modo.
+
+`store reserve --marcar concluida --entrada --classificacao` custodia a classificação na reserva, com o
+SHA-256 da entrada e o contexto das tentativas anteriores (D38); `--execucao` custodia a referência da
+evidência de execução (D40). O `put --reserva` usa a classificação custodiada sem novo `classify` (uma
+`--classificacao` informada precisa ser igual) e recalcula sobre o contexto fixado. Custódia adulterada,
+de outra tentativa ou incompleta, ou contexto anterior alterado: 4; entrada ou referência diferente: 3.
+
+O `inicio` da âncora (D39) separa a série que começou sem histórico (`ausente-comprovado`) da âncora criada
+sobre histórico existente; enquanto não for `ausente-comprovado`, o snapshot sai `ok-sem-ancora-previa`.
 
 Os dados entram por arquivo JSON, nunca como texto de argumento (ADR 0008).
 
@@ -539,6 +549,14 @@ APROVACAO = S.obj({"evento": S.obj({"id": S.inteiro(1, 2**63, nulo=True), "ator"
                    "revogada": S.booleano(nulo=True),
                    "substituida": S.booleano(nulo=True)}, nulo=True)
 LABELS_FECHADAS = ("escalonado", "acao-externa", "precisa-info", "spec-aprovada")
+# Referência compacta à evidência de execução custodiada (D40 da SPEC-262). Aditiva e
+# opcional no esquema: os envelopes antigos continuam legíveis, sem autoridade retroativa.
+EVIDENCIA_EXECUCAO = S.obj({"sha256": S.ident(r"^[0-9a-f]{64}$"),
+                            "artefato_sha256": S.ident(r"^[0-9a-f]{64}$", nulo=True),
+                            "bruto_sha256": S.ident(r"^[0-9a-f]{64}$", nulo=True),
+                            "nonce": S.ident(r"^[0-9a-f]{32}$"),
+                            "sessao": S.ident(r"^[A-Za-z0-9._:-]{1,128}$", nulo=True),
+                            "rodada": S.inteiro(1, 999), "tentativa": S.inteiro(1, 999)}, nulo=True)
 ENTRADA = S.obj(
     {"kind": S.enum("review_input"), "version": S.qualquer(),
      "projeto": S.obj({"repo": S.ident(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"),
@@ -552,7 +570,7 @@ ENTRADA = S.obj(
                                               "fonte": S.texto(nulo=True)}, nulo=True),
      "cas_esperados": S.lista(S.ident(r"^CA[1-9][0-9]{0,3}$")),
      "execucao": S.obj({"fonte": S.texto(nulo=True), "id": S.texto(nulo=True),
-                        "status": S.texto(nulo=True)}, nulo=True),
+                        "status": S.texto(nulo=True)}, {"evidencia": EVIDENCIA_EXECUCAO}, nulo=True),
      "arvore": S.obj({"head_antes": S.sha(), "head_depois": S.sha(),
                       "status_antes": S.texto(), "status_depois": S.texto(),
                       "temporarios_permitidos": S.lista(S.caminho())}),
@@ -1034,6 +1052,62 @@ def _validar_contra_entrada(rr, ent, erros):
 def execucao_confirmada(ent):
     ex = ent.get("execucao") if isinstance(ent, dict) else None
     return bool(ex and ex.get("fonte") and ex.get("id") and ex.get("status") == "succeeded")
+
+
+RE_SESSAO = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+
+
+def referencia_evidencia(ext, reserva):
+    """Referência compacta da evidência de execução (D40), ou None. `ext` é a saída do
+    `review-execution.py extract` e `reserva`, a reserva da tentativa: a referência só existe
+    com o `nonce` do arquivo igual ao da reserva. O `sha256` é calculado aqui, sobre o arquivo
+    canônico lido, e não declarado pelo produtor. Uma única implementação, usada pelo `build`
+    e pela custódia da reserva."""
+    if not isinstance(ext, dict) or not isinstance(reserva, dict) or ext.get("kind") != "review_execucao" \
+            or not RE_NONCE.match(str(ext.get("nonce") or "")) or ext.get("nonce") != reserva.get("nonce"):
+        return None
+    try:
+        sha = sha256_hex(canonico(ext))
+    except (TypeError, ValueError):
+        return None
+    dims = ext.get("dimensoes") if isinstance(ext.get("dimensoes"), dict) else {}
+
+    def valor(nome):
+        d = dims.get(nome)
+        return d.get("valor") if isinstance(d, dict) else None
+
+    cust = valor("custodia") if isinstance(valor("custodia"), dict) else {}
+    hexa = lambda v: v if isinstance(v, str) and RE_HEX64.match(v) else None
+    sessao = valor("sessao")
+    return {"sha256": sha, "artefato_sha256": hexa(cust.get("sha256_transcricao")),
+            "bruto_sha256": hexa(cust.get("sha256_bruto")), "nonce": reserva["nonce"],
+            "sessao": sessao if isinstance(sessao, str) and RE_SESSAO.match(sessao) else None,
+            "rodada": reserva["rodada"], "tentativa": reserva["tentativa"]}
+
+
+def evidencia_completa(ev, entrada):
+    """A referência existe, sem campo nulo, e é coerente com o review_input (nonce, rodada e
+    tentativa). É o que o `decide` exige para autorizar a concordância (D40)."""
+    if not isinstance(ev, dict) or not isinstance(entrada, dict):
+        return False
+    erros = Erros()
+    checar(ev, EVIDENCIA_EXECUCAO, "evidencia", erros)
+    if erros or any(ev.get(k) is None for k in ("artefato_sha256", "bruto_sha256", "sessao")):
+        return False
+    return (ev["nonce"] == entrada.get("nonce") and ev["rodada"] == entrada.get("rodada")
+            and ev["tentativa"] == entrada.get("tentativa"))
+
+
+def evidencia_vinculada(env, entrada, hist_e):
+    """Conferência da referência de D40 pelo gate, quando ela aparece na entrada atual ou na
+    julgada: completa, coerente com a entrada e ligada ao envelope (bruto, rodada e
+    tentativa). Sem a referência nas duas, devolve True: a ausência é tratada no `decide`."""
+    ev = ((entrada or {}).get("execucao") or {}).get("evidencia")
+    ev_hist = ((hist_e or {}).get("execucao") or {}).get("evidencia")
+    if ev is None and ev_hist is None:
+        return True
+    return (evidencia_completa(ev, entrada) and ev["bruto_sha256"] == env.get("sha256_bruto")
+            and (ev["rodada"], ev["tentativa"]) == (env.get("rodada"), env.get("tentativa")))
 
 
 def _validar_contra_anterior(rr, ant, erros):
@@ -2089,6 +2163,8 @@ def avaliar_gate(env, entrada, envelopes, repo, verificacao=None):
         b.add("execucao-nao-confirmada")
     elif (exec_hist["fonte"], exec_hist["id"]) != (entrada["execucao"]["fonte"], entrada["execucao"]["id"]):
         b.add("execucao-nao-confirmada")
+    if not evidencia_vinculada(env, entrada, hist_e):
+        b.add("execucao-nao-confirmada")  # D40: referência incompleta, incoerente ou de outro bruto
 
     # --- resultado: veredito, modo, piso, DoD, CAs (I12, I13, I18) -------------
     labels = entrada["labels"]
@@ -3339,7 +3415,8 @@ def ler_ancora(raiz, issue, serie, destino="local"):
               and anc.get("sha256_conjunto") == _sha_conjunto([tuple(t) for t in anc["tentativas"]])
               and isinstance(anc.get("ponteiros", []), list)
               and all(isinstance(p, list) and len(p) == 2 and all(isinstance(x, str) for x in p)
-                      for p in anc.get("ponteiros", [])))
+                      for p in anc.get("ponteiros", []))
+              and anc.get("inicio", INICIO_SEM_PROVA) in INICIOS_ANCORA)
     except ErroJson:
         ok = False
     if not ok:
@@ -3363,11 +3440,24 @@ def _tip_avanca(raiz, antigo, novo):
     return antigo
 
 
-def _montar_ancora(issue, serie, destino, atuais, anterior, tip, ponteiros=None, raiz=None):
+# Início da âncora (D39 da SPEC-262): `ausente-comprovado` quando a série começou sem
+# histórico; `sem-ancora-previa` quando a âncora foi criada sobre um histórico já existente.
+# A âncora antiga sem o campo vale como `sem-ancora-previa` (conservador), e as atualizações
+# preservam o início: nem uma segunda leitura nem um `put` seguinte o tornam comprovado.
+INICIO_COMPROVADO, INICIO_SEM_PROVA = "ausente-comprovado", "sem-ancora-previa"
+INICIOS_ANCORA = (INICIO_COMPROVADO, INICIO_SEM_PROVA)
+
+
+def inicio_da_ancora(anc):
+    return (anc or {}).get("inicio", INICIO_SEM_PROVA)
+
+
+def _montar_ancora(issue, serie, destino, atuais, anterior, tip, ponteiros=None, raiz=None, inicio=None):
     """Âncora = união das tentativas e dos ponteiros já vistos e dos presentes:
     uma tentativa ancorada nunca sai dela, a marca d'água nunca diminui e o
     tip nunca recua. Um ponteiro com o mesmo caminho e outro SHA-256 não
-    substitui o visto primeiro (o conflito aparece na comparação do gate)."""
+    substitui o visto primeiro (o conflito aparece na comparação do gate).
+    O `inicio` vem da âncora anterior; só a primeira gravação o recebe (D39)."""
     tent = {(r, t): sha for r, t, sha in (anterior["tentativas"] if anterior else [])}
     for chave, sha in atuais.items():
         if tent.setdefault(chave, sha) != sha:
@@ -3383,16 +3473,17 @@ def _montar_ancora(issue, serie, destino, atuais, anterior, tip, ponteiros=None,
             "envelopes": len(pares), "tentativas": [list(p) for p in pares],
             "sha256_conjunto": _sha_conjunto(pares),
             "ponteiros": [[c, sh] for c, sh in sorted(pont.items())],
-            "tip": _tip_avanca(raiz, antigo, tip) if raiz else (tip if tip is not None else antigo)}
+            "tip": _tip_avanca(raiz, antigo, tip) if raiz else (tip if tip is not None else antigo),
+            "inicio": inicio_da_ancora(anterior) if anterior else (inicio or INICIO_SEM_PROVA)}
 
 
-def atualizar_ancora(raiz, issue, serie, destino, envs, tip=None, ponteiros=None):
+def atualizar_ancora(raiz, issue, serie, destino, envs, tip=None, ponteiros=None, inicio=None):
     """Grava a âncora da série (só o store escreve). Leitura, união e gravação
     dentro da trava da série (D26); a gravação é uma substituição atômica."""
     with trava_serie(raiz, issue, serie):
         anterior, _ = ler_ancora(raiz, issue, serie, destino)
         atuais = {_chave(e): sha256_hex(canonico(e)) for e in envs}
-        nova = _montar_ancora(issue, serie, destino, atuais, anterior, tip, ponteiros, raiz)
+        nova = _montar_ancora(issue, serie, destino, atuais, anterior, tip, ponteiros, raiz, inicio)
         _exigir_trava(raiz, issue, serie)
         fd = _abrir_dir_seguro(raiz, ["fabrica", "revisoes"])
         try:
@@ -3609,19 +3700,157 @@ def bruto_da_reserva(raiz, res):
     return sha, False, dados
 
 
-def marcar_reserva(raiz, issue, serie, nonce, estado, bruto=None):
-    """`store reserve --marcar lancada|concluida`."""
+# ---------------------------------------------------------------------------
+# Classificação e evidência de execução custodiadas na reserva (D38 e D40)
+#
+# Na passagem a `concluida`, as entradas da classificação já existem (o review_input
+# com a execução e a saída do `classify`). A custódia guarda, em arquivos laterais
+# fora do formato publicado da reserva e com escrita exclusiva:
+#   <nonce>.classificacao  classificação canônica e SHA-256, SHA-256 da entrada
+#                          canônica e o contexto (tentativas anteriores à reservada);
+#   <nonce>.execucao       a referência compacta da evidência de execução (D40).
+# O `put --reserva` usa o que foi custodiado, sem novo julgamento nem novo `classify`,
+# e recalcula a classificação sobre o contexto fixado (o hash prova só a custódia).
+# ---------------------------------------------------------------------------
+
+CAMPOS_CLASSIFICACAO_CUSTODIADA = {"kind", "version", "nonce", "issue", "serie", "rodada", "tentativa",
+                                   "entrada_sha256", "contexto", "classificacao", "classificacao_sha256"}
+
+
+def contexto_da_tentativa(envs, rodada, tentativa):
+    """Tentativas anteriores à `(rodada, tentativa)`, com o SHA-256 de cada envelope e do conjunto."""
+    pares = sorted((e["rodada"], e["tentativa"], sha256_hex(canonico(e))) for e in envs
+                   if _chave(e) < (rodada, tentativa))
+    return {"tentativas": [list(p) for p in pares], "sha256_conjunto": _sha_conjunto(pares)}
+
+
+def _ler_lateral_json(raiz, issue, serie, nome):
+    fd = _dir_reservas(raiz, issue, serie)
+    try:
+        dados = ler_relativo(fd, nome, MAX_OBJETO)
+    finally:
+        os.close(fd)
+    if dados is None:
+        return None
+    try:
+        return carregar_bytes(dados, MAX_OBJETO)
+    except ErroJson:
+        raise Falha(EXIT_CORROMPIDO, f"custódia ilegível: {nome}")
+
+
+def _gravar_lateral_json(raiz, issue, serie, nome, obj):
+    """Escrita exclusiva e idempotente (mesmo conteúdo canônico); diferente é conflito."""
+    _exigir_trava(raiz, issue, serie)
+    fd = _dir_reservas(raiz, issue, serie)
+    try:
+        escrever_exclusivo(fd, nome, canonico(obj))
+    finally:
+        os.close(fd)
+
+
+def ler_classificacao_custodiada(raiz, res):
+    """A classificação custodiada da reserva (D38), ou None se a reserva não tem. Adulterada,
+    incompleta ou de outra tentativa: corrompida (4), e a reserva fica aberta."""
+    doc = _ler_lateral_json(raiz, res["issue"], res["serie"], f"{res['nonce']}.classificacao")
+    if doc is None:
+        return None
+    ctx = doc.get("contexto") if isinstance(doc, dict) else None
+    try:
+        ok = (isinstance(doc, dict) and set(doc) == CAMPOS_CLASSIFICACAO_CUSTODIADA
+              and doc["kind"] == "review_classificacao_custodiada" and doc["version"] == 1
+              and all(doc[k] == res[k] for k in ("nonce", "issue", "serie", "rodada", "tentativa"))
+              and isinstance(doc["entrada_sha256"], str) and bool(RE_HEX64.match(doc["entrada_sha256"]))
+              and isinstance(ctx, dict) and set(ctx) == {"tentativas", "sha256_conjunto"}
+              and isinstance(ctx["tentativas"], list)
+              and all(isinstance(t, list) and len(t) == 3 and isinstance(t[0], int) and isinstance(t[1], int)
+                      and isinstance(t[2], str) for t in ctx["tentativas"])
+              and ctx["sha256_conjunto"] == _sha_conjunto([tuple(t) for t in ctx["tentativas"]])
+              and isinstance(doc["classificacao"], dict)
+              and doc["classificacao_sha256"] == sha256_hex(canonico(doc["classificacao"])))
+    except (TypeError, ValueError):
+        ok = False
+    if not ok:
+        raise Falha(EXIT_CORROMPIDO, "a classificação custodiada da reserva está adulterada, incompleta "
+                                     "ou é de outra tentativa")
+    return doc
+
+
+def ler_execucao_custodiada(raiz, res):
+    """A referência da evidência de execução custodiada (D40), ou None. Fora do formato ou de
+    outra tentativa: corrompida (4)."""
+    doc = _ler_lateral_json(raiz, res["issue"], res["serie"], f"{res['nonce']}.execucao")
+    if doc is None:
+        return None
+    ref = doc.get("referencia") if isinstance(doc, dict) else None
+    erros = Erros()
+    if isinstance(ref, dict):
+        checar(ref, EVIDENCIA_EXECUCAO, "referencia", erros)
+    ok = (isinstance(doc, dict) and set(doc) == {"kind", "version", "referencia"}
+          and doc["kind"] == "review_execucao_custodiada" and doc["version"] == 1
+          and isinstance(ref, dict) and not erros
+          and (ref["nonce"], ref["rodada"], ref["tentativa"]) == (res["nonce"], res["rodada"], res["tentativa"]))
+    if not ok:
+        raise Falha(EXIT_CORROMPIDO, "a evidência de execução custodiada da reserva está adulterada, incompleta "
+                                     "ou é de outra tentativa")
+    return ref
+
+
+def _custodias_da_conclusao(raiz, res, bruto, entrada, classificacao, execucao, remoto):
+    """Monta (sem gravar) os arquivos laterais de D38 e D40. Tudo é conferido antes da primeira
+    escrita: uma recusa não deixa custódia parcial nova."""
+    docs, ref = [], None
+    if execucao is not None:
+        ref = referencia_evidencia(execucao, res)
+        if ref is None:
+            raise Falha(EXIT_CONFLITO, "a evidência de execução não é desta reserva (nonce) ou está fora do formato")
+        if ref["bruto_sha256"] is not None and ref["bruto_sha256"] != sha256_hex(bruto):
+            raise Falha(EXIT_CONFLITO, "a evidência de execução cita outro bruto que o custodiado")
+        docs.append((f"{res['nonce']}.execucao", {"kind": "review_execucao_custodiada", "version": 1,
+                                                    "referencia": ref}))
+    if classificacao is not None:
+        if entrada is None:
+            raise Falha(EXIT_USO, "--classificacao na custódia exige --entrada")
+        if (entrada["issue"], entrada["serie"], entrada["rodada"]) != (res["issue"], res["serie"], res["rodada"]) \
+                or entrada.get("tentativa") not in (None, res["tentativa"]) \
+                or entrada.get("nonce") not in (None, res["nonce"]):
+            raise Falha(EXIT_CONFLITO, "a entrada não corresponde à reserva (série, rodada, tentativa ou nonce)")
+        ev = (entrada.get("execucao") or {}).get("evidencia")
+        if (ref is not None or ev is not None) and canonico(ev) != canonico(ref):
+            raise Falha(EXIT_CONFLITO, "a referência da evidência de execução da entrada difere da custodiada")
+        envs = _envelopes_para_reserva(raiz, remoto, res["issue"], res["serie"])
+        docs.append((f"{res['nonce']}.classificacao", {
+            "kind": "review_classificacao_custodiada", "version": 1, "nonce": res["nonce"],
+            "issue": res["issue"], "serie": res["serie"], "rodada": res["rodada"], "tentativa": res["tentativa"],
+            "entrada_sha256": sha256_hex(canonico(entrada)),
+            "contexto": contexto_da_tentativa(envs, res["rodada"], res["tentativa"]),
+            "classificacao": classificacao, "classificacao_sha256": sha256_hex(canonico(classificacao))}))
+    return docs
+
+
+def marcar_reserva(raiz, issue, serie, nonce, estado, bruto=None, entrada=None, classificacao=None,
+                   execucao=None, remoto=None):
+    """`store reserve --marcar lancada|concluida`. Na passagem a `concluida`, custodia
+    também a classificação (D38) e a referência da evidência de execução (D40), se dadas."""
     with trava_serie(raiz, issue, serie):
         res = reserva_por_nonce(raiz, issue, serie, nonce)
+        extras = classificacao is not None or execucao is not None
+        if extras and estado != "concluida":
+            raise Falha(EXIT_USO, "a classificação e a evidência de execução só são custodiadas em --marcar concluida")
+        if extras and res["estado"] not in ("lancada", "concluida"):
+            raise Falha(EXIT_CONFLITO, f"a custódia da classificação vale só antes do put (reserva {res['estado']})")
         if estado == "concluida":
             if bruto is None:
                 raise Falha(EXIT_USO, "--marcar concluida exige --bruto")
+            docs = _custodias_da_conclusao(raiz, res, bruto, entrada, classificacao, execucao, remoto)
             if res["estado"] == "lancada":
                 _custodiar_bruto(raiz, issue, serie, nonce, bruto)
             elif res["estado"] == "concluida":
                 custodiado = bruto_da_reserva(raiz, res)
                 if custodiado is None or custodiado[0] != sha256_hex(bruto):
                     raise Falha(EXIT_CONFLITO, "a reserva já tem outro bruto custodiado")
+            for nome, doc in docs:
+                _gravar_lateral_json(raiz, issue, serie, nome, doc)
+                _falha_injetada(f"reserva-apos-{nome.split('.')[-1]}")
         return _transitar(raiz, res, estado)
 
 
@@ -3822,7 +4051,7 @@ def _produzir_snapshot(raiz, issue, serie, remoto, saida):
                                       "motivo": _ler_lateral(raiz, issue, serie, f"{r['nonce']}.motivo")})
         if anc is None and envs:
             if remoto and not estados:
-                anc = atualizar_ancora(raiz, issue, serie, destino, envs, tip)
+                anc = atualizar_ancora(raiz, issue, serie, destino, envs, tip, inicio=INICIO_SEM_PROVA)
                 anc_bytes = canonico(anc)
                 estados.add("ok-sem-ancora-previa")
             else:
@@ -3831,6 +4060,10 @@ def _produzir_snapshot(raiz, issue, serie, remoto, saida):
     if estado is None:
         estado = "ok-sem-ancora-previa" if "ok-sem-ancora-previa" in estados else (
             "ausente-comprovado" if not envs and anc is None else "ok")
+    if estado == "ok" and anc is not None and inicio_da_ancora(anc) != INICIO_COMPROVADO:
+        # D39: a âncora começou sem prova histórica; continua assim em toda leitura seguinte
+        estado = "ok-sem-ancora-previa"
+        motivos.append("ancora-inicial-sem-prova-historica")
     # saída: pasta nova, só do dono
     pai = os.path.dirname(os.path.abspath(saida)) or "/"
     nome_saida = os.path.basename(os.path.abspath(saida))
@@ -3853,8 +4086,8 @@ def _produzir_snapshot(raiz, issue, serie, remoto, saida):
             "marca_dagua": {"rodada": marca[0], "tentativa": marca[1]} if marca else None,
             "arquivos": arquivos,
             "sha256_conjunto": _sha_conjunto([(e["rodada"], e["tentativa"], arquivos[_nome_local(e)]) for e in envs]),
-            "ancora_vista": ({"sha256": sha256_hex(anc_bytes), "maior": anc["maior"], "tip": anc.get("tip")}
-                             if anc is not None else None),
+            "ancora_vista": ({"sha256": sha256_hex(anc_bytes), "maior": anc["maior"], "tip": anc.get("tip"),
+                              "inicio": inicio_da_ancora(anc)} if anc is not None else None),
             "abandonadas": [list(c) for c in pendente_abandonadas],
             "reconciliadas": reconciliadas}
         dados_m = canonico(manifesto)
@@ -4174,7 +4407,7 @@ def _historico_store(raiz, a):
     return envs, None
 
 
-def _guardar_recusado(raiz, entrada, remoto, real, lacuna, tentativa=None):
+def _guardar_recusado(raiz, entrada, remoto, real, lacuna, tentativa=None, inicio=None):
     """Guarda só o registro mínimo (D12) e sai com 5. Sem identidades seguras,
     ou com lacuna, ou se a escrita falhar, nada é fabricado: o avanço fica
     bloqueado pela continuidade das rodadas até haver registro."""
@@ -4196,7 +4429,7 @@ def _guardar_recusado(raiz, entrada, remoto, real, lacuna, tentativa=None):
             gravado = guardar_local(raiz, rec, destino_local(real))
             atualizar_ancora(raiz, rec["issue"], rec["serie"], destino_local(real),
                              ler_locais(raiz, rec["issue"], rec["serie"], destino_local(real)),
-                             res.get("commit"), entrada.get("ponteiros_publicados"))
+                             res.get("commit"), entrada.get("ponteiros_publicados"), inicio)
             res.update({"registrado": True, "tentativa": gravado["tentativa"],
                         "local": f"{destino_local(real)}/{_nome_local(gravado)}"})
         except Falha as f:
@@ -4225,6 +4458,8 @@ def _store_put_travado(a, raiz, entrada):
         raise Falha(EXIT_USO, "--politica só faz sentido com --remoto")
     reserva = None
     bruto = None
+    class_cust = None
+    ev_exec = (entrada.get("execucao") or {}).get("evidencia")
     if a.reserva:
         reserva = reserva_por_nonce(raiz, issue, serie, a.reserva)
         if reserva["rodada"] != entrada["rodada"] or entrada["tentativa"] not in (None, reserva["tentativa"]):
@@ -4246,7 +4481,27 @@ def _store_put_travado(a, raiz, entrada):
             bruto = dado
         if bruto is None:  # bruto com segredo: não foi guardado, precisa vir de novo
             raise Falha(EXIT_USO, "o bruto da reserva tem padrão de segredo e não foi guardado: informe --bruto")
+        # D40: a referência da evidência de execução da entrada é a custodiada na reserva
+        ref_exec = ler_execucao_custodiada(raiz, reserva)
+        if canonico(ref_exec) != canonico(ev_exec):
+            raise Falha(EXIT_CONFLITO, "a referência da evidência de execução da entrada difere da custodiada "
+                                       "na reserva" if ref_exec is not None else
+                        "a entrada cita uma evidência de execução que a reserva não custodiou")
+        # D38: a recuperação usa a classificação custodiada, ligada a esta entrada
+        class_cust = ler_classificacao_custodiada(raiz, reserva)
+        if class_cust is not None:
+            if sha256_hex(canonico(entrada)) != class_cust["entrada_sha256"]:
+                raise Falha(EXIT_CONFLITO, "a entrada difere da custodiada com a classificação da reserva")
+            if a.classificacao:
+                try:
+                    informada = carregar_arquivo(a.classificacao, MAX_OBJETO)
+                except ErroJson:
+                    informada = None
+                if canonico(informada) != canonico(class_cust["classificacao"]):
+                    raise Falha(EXIT_CONFLITO, "a --classificacao informada difere da custodiada na reserva")
     else:
+        if ev_exec is not None:
+            raise Falha(EXIT_CONFLITO, "a entrada cita uma evidência de execução sem reserva que a custodie")
         if not a.bruto:
             raise Falha(EXIT_USO, "store put exige --entrada e --bruto")
         if any(r["estado"] in RESERVA_ABERTA for r in ler_reservas(raiz, issue, serie)):
@@ -4264,8 +4519,14 @@ def _store_put_travado(a, raiz, entrada):
         conferir_historico_ancorado(raiz, issue, serie, destino_local(real), envs, tip_remoto, True)
     else:
         envs = ler_locais(raiz, issue, serie)
-        conferir_historico_ancorado(raiz, issue, serie, "local", envs)
+        if not _so_o_proprio_envelope(raiz, issue, serie, envs, reserva):
+            conferir_historico_ancorado(raiz, issue, serie, "local", envs)
     lacuna = lacuna_de_rodadas(envs, entrada["rodada"])
+    # D39: a âncora criada por este put só começa comprovada se não havia histórico antes dele
+    # (o envelope desta própria reserva, gravado antes de uma interrupção, não conta)
+    proprio = (reserva or {}).get("envelope_sha256")
+    outros = [e for e in envs if not (proprio and sha256_hex(canonico(e)) == proprio)]
+    inicio = INICIO_COMPROVADO if not outros else INICIO_SEM_PROVA
     saida, validos = revalidar_serie(envs)
     try:
         if lacuna:
@@ -4276,7 +4537,14 @@ def _store_put_travado(a, raiz, entrada):
         ant = selecionar_anterior(saida, validos_antes(validos, entrada["rodada"]))
         anterior_rr = ant["resultado"] if ant else None
         classif = None
-        if a.classificacao:
+        if class_cust is not None:
+            # D38: o contexto fixado na custódia; o histórico posterior à tentativa pode ter avançado
+            ctx = contexto_da_tentativa(envs, entrada["rodada"], reserva["tentativa"])
+            if ctx["sha256_conjunto"] != class_cust["contexto"]["sha256_conjunto"]:
+                raise Falha(EXIT_CORROMPIDO, "o histórico anterior à tentativa mudou desde a custódia da classificação")
+            classif = {"arquivo": class_cust["classificacao"], "repo": a.repo,
+                       "historico": [e for e in envs if _chave(e) < (entrada["rodada"], reserva["tentativa"])]}
+        elif a.classificacao:
             # D22: o histórico daquele momento é o anterior à tentativa (a da reserva, ou a nova)
             limite = (entrada["rodada"], reserva["tentativa"]) if reserva else (entrada["rodada"], 10**6)
             try:
@@ -4291,7 +4559,7 @@ def _store_put_travado(a, raiz, entrada):
         if reserva:
             reserva = _avancar(raiz, reserva, "persistindo")
         codigo, rec = _guardar_recusado(raiz, entrada, a.remoto if publicar_remoto else None, real, lacuna,
-                                        reserva["tentativa"] if reserva else None)
+                                        reserva["tentativa"] if reserva else None, inicio)
         if reserva and rec["registrado"] and rec.get("tentativa") == reserva["tentativa"]:
             sha = _sha_registro_local(raiz, entrada, real, reserva["tentativa"])
             if sha:
@@ -4324,7 +4592,7 @@ def _store_put_travado(a, raiz, entrada):
         raise Falha(EXIT_CONFLITO, "o envelope gravado tem outra tentativa que a reservada")
     _falha_injetada("reserva-apos-envelope")
     atualizar_ancora(raiz, issue, serie, destino_local(real), ler_locais(raiz, issue, serie, destino_local(real)),
-                     res.get("commit"), entrada.get("ponteiros_publicados"))
+                     res.get("commit"), entrada.get("ponteiros_publicados"), inicio)
     if reserva:
         reserva = _avancar(raiz, reserva, "persistida", sha256_hex(canonico(gravado)))
         reserva = _avancar(raiz, reserva, "fechada", sha256_hex(canonico(gravado)))
@@ -4333,6 +4601,20 @@ def _store_put_travado(a, raiz, entrada):
     res["local"] = f"{destino_local(real)}/{_nome_local(gravado)}"
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return EXIT_OK
+
+
+def _so_o_proprio_envelope(raiz, issue, serie, envs, reserva):
+    """D38: a interrupção entre a gravação do envelope e a da âncora, na primeira rodada, deixa
+    o histórico local só com o envelope da própria reserva e sem âncora. A recuperação desse
+    caso não é `sem-ancora`: o envelope é o declarado pela reserva em `persistindo`, e a âncora
+    nasce neste put. Qualquer outro envelope, ou uma âncora existente, segue a conferência."""
+    proprio = (reserva or {}).get("envelope_sha256")
+    if not proprio or reserva["estado"] not in ("persistindo", "persistida") or not envs:
+        return False
+    if ler_ancora(raiz, issue, serie, "local")[0] is not None:
+        return False
+    return all(sha256_hex(canonico(e)) == proprio and _chave(e) == (reserva["rodada"], reserva["tentativa"])
+               for e in envs)
 
 
 def _sha_registro_local(raiz, entrada, real, tentativa):
@@ -4360,7 +4642,23 @@ def _store_reserva(a, raiz):
     if a.retomar:
         res, acao, saida = retomar_reserva(raiz, a.issue, a.serie, a.nonce, a.artefato, bruto)
     elif a.marcar:
-        res, acao, saida = marcar_reserva(raiz, a.issue, a.serie, a.nonce, a.marcar, bruto), "ok", EXIT_OK
+        entrada = _ler_entrada(a.entrada) if a.entrada else None
+        classificacao = execucao = None
+        if a.classificacao:
+            try:
+                classificacao = carregar_arquivo(a.classificacao, MAX_OBJETO)
+            except ErroJson as e:
+                raise Falha(EXIT_USO, f"--classificacao ilegível: {e.codigo}")
+            if not isinstance(classificacao, dict):
+                raise Falha(EXIT_USO, "--classificacao não é a saída do classify")
+        if a.execucao:
+            try:
+                execucao = carregar_arquivo(a.execucao, MAX_OBJETO)
+            except ErroJson as e:
+                raise Falha(EXIT_USO, f"--execucao ilegível: {e.codigo}")
+        res = marcar_reserva(raiz, a.issue, a.serie, a.nonce, a.marcar, bruto, entrada, classificacao,
+                             execucao, a.remoto)
+        acao, saida = "ok", EXIT_OK
     else:
         res, acao, saida = reservar(raiz, _ler_entrada(a.entrada), a.remoto), "lancar", EXIT_OK
     print(json.dumps({"nonce": res["nonce"], "estado": res["estado"], "rodada": res["rodada"],
@@ -4470,6 +4768,7 @@ def main(argv=None):
     st.add_argument("--marcar", choices=("lancada", "concluida"))
     st.add_argument("--artefato", choices=("achado", "ausente", "ambiguo"))
     st.add_argument("--classificacao")
+    st.add_argument("--execucao")
     st.add_argument("--repo", default=".")
     try:
         a = p.parse_args(argv)
