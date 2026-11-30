@@ -22,6 +22,8 @@ Em `sombra` e `concordancia`, o comentário `<!-- fabrica:revisar -->` traz linh
 - **`**Gate (sombra):** …`:** o que o gate decidiria, e se isso diverge da regra de antes. Em `sombra`, a divergência é só informação, mas é ela que mostra se a `concordancia` está pronta.
 - **`**Núcleo (sombra):** indisponível — …`:** o núcleo falhou nesta rodada. A revisão segue como antes.
 
+Quando o revisor termina mas o bloco JSON não pode ser extraído da transcrição (formato não reconhecido, bloco ausente ou repetido), o núcleo registra a tentativa como inválida (`malformado`, motivo `execucao-sem-bruto`), desde que a execução esteja comprovada: a sessão, a rodada e o encerramento da chamada. Essa tentativa não autoriza nada e não chama o revisor de novo. Sem a comprovação, a rodada fica pendente e o núcleo fica indisponível na série até a reconciliação, que só você pode fazer (`review-result.py store reconcile`; o agente é barrado).
+
 O corpo do PR mostra os achados com ID, estado e SHA, pela projeção sanitizada do Review Result. Os IDs se mantêm entre rodadas: o `A2` da rodada 1 é o mesmo `A2` da rodada 2, agora `resolvido` ou ainda `aberto`.
 
 ## Na `concordancia`: a janela da label

@@ -16,19 +16,100 @@ Rode `python3 <diretório base desta skill>/../../scripts/review-input.py modo`.
 - **`concordancia`:** o núcleo só restringe. `pronto-revisao` só sai quando o gate e a regra atual concordam, pela janela da label abaixo. É falha fechada: qualquer fonte indisponível, identidade incoerente ou leitura que falha não autoriza. Este modo só chega por um PR de ativação separado.
 
 ## Fluxo de uma rodada com o núcleo (`sombra` e `concordancia`)
-O núcleo usa a mesma chamada do revisor do passo 3 do `SKILL.md`; a ordem do legado (revisor, correções, CI, base, label) não muda.
-1. **Snapshot:** `python3 <diretório base desta skill>/../../scripts/review-result.py store snapshot --issue <nº> --serie <branch> --saida <pasta nova>` (com `--remoto <url>` quando a política publica). Estado diferente de `ok` e `ausente-comprovado` segue a matriz de falhas da SPEC-262 (em `sombra`, só a linha "indisponível").
-2. **Entrada:** `python3 <diretório base desta skill>/../../scripts/review-input.py build --issue <nº> --wt <wt> --pr <nº do PR> --saida <i0.json>` (com `--motivo-rodada <motivo>` quando há histórico).
-3. **Reserva:** `python3 <diretório base desta skill>/../../scripts/review-result.py store reserve --entrada <i0.json>`; guarde o `nonce`. Logo antes de chamar o revisor, marque `--marcar lancada`.
-4. **Revisor:** passe a ele o caminho do `<i0.json>`, o caminho do esquema (`<diretório base desta skill>/review-result-v1.md`), o Review Result anterior válido (só leitura, para manter os IDs) e o `nonce` no prompt. A rodada é sempre completa.
-5. **Execução:** `python3 <diretório base desta skill>/../../scripts/review-execution.py extract --harness <claude-code|opencode|antigravity> --nonce <nonce> --transcricao <artefato nativo> --reserva <arquivo da reserva> --natureza <natureza> --saida-bruto <bruto> --saida-execucao <exec.json>`, sobre o artefato nativo da chamada. A `<natureza>` é `nativa-observada` só no Claude Code; no OpenCode e no Antigravity, `sintetica`. No Codex, o `extract` recusa o harness (D15): em `sombra`, isso vira a linha `**Núcleo (sombra):** indisponível`, e o legado segue. O suporte continua `nao-comprovado` nos três harnesses; depois, `build` de novo com `--reserva <nonce> --execucao <exec.json>` (a entrada `<in.json>`), `python3 <diretório base desta skill>/../../scripts/review-result.py classify` e `store reserve --marcar concluida --bruto <bruto> --execucao <exec.json> --entrada <in.json> --classificacao <class.json> --repo <wt>`.
-6. **Persistência:** `python3 <diretório base desta skill>/../../scripts/review-result.py store put --reserva <nonce> --entrada <in.json> --bruto <bruto> --repo <wt>`; a publicação remota só acontece pela política.
-7. **Gate:** sobre um snapshot novo, `python3 <diretório base desta skill>/../../scripts/review-result.py gate --snapshot … --resultado <envelope> --entrada <in.json> --repo <wt>`. O gate registra o `entrada_sha256` da entrada que avaliou.
-8. **Decisão:** `python3 <diretório base desta skill>/../../scripts/review-input.py decide --modo <modo> --gate <gate.json> --gate-saida <código> --entrada <in.json> --regra-atual <pronto|nao> --put-saida <código> …`, com a **mesma** `<in.json>` do gate: o `decide` recusa o gate de outra entrada. Em `sombra`, o `decide` só devolve o registro (`efeitos_legado: []`).
-9. **Base com sobreposição (CA23):** `python3 <diretório base desta skill>/../../scripts/review-input.py base --modo <modo> --drift "<linha do base-drift.sh>"`. Em `sombra`, vale a ação do legado do passo "Conferir a base", e o registro da divergência vai no comentário. Em `concordancia`, `merge-e-nova-rodada-completa`: depois do merge, uma rodada completa nova sobre o head do merge, com `--motivo-rodada base`, que não conta como correção pelos fatos.
+O núcleo usa a mesma chamada do revisor do passo 3 do `SKILL.md`; a ordem do legado (revisor, correções, CI, base, label) não muda. Rode os blocos abaixo como estão, na ordem, numa mesma sessão de shell. Só o primeiro bloco tem valores a preencher, além do `<diretório base desta skill>` nos comandos; um passo que sai com código diferente de 0 interrompe os seguintes e segue a tabela "Falha por passo".
+
+**Valores da rodada** (preencha):
+```bash
+cd "<worktree da issue>"
+ISSUE=<nº da issue>; PR=<nº do PR>; REPO=<dono>/<repo>
+MOTIVO=<vazio na primeira rodada da série; senão correcao, ci-pendente, base, repeticao-invalido ou repeticao-teto>
+REMOTO=<url do origin quando a política publica; senão vazio>
+REGRA=<pronto se a regra atual do SKILL.md aplicaria pronto-revisao; senão nao>
+```
+
+**Preparação** (custódia do clone, pasta temporária da sessão e modo):
+```bash
+SERIE="$(git rev-parse --abbrev-ref HEAD)"
+CUSTODIA="$(git rev-parse --path-format=absolute --git-common-dir)"
+T="$(mktemp -d)"
+python3 <diretório base desta skill>/../../scripts/review-input.py modo >"$T/modo"
+MODO="$(cat "$T/modo")"
+```
+
+1. **Snapshot** (o estado diferente de `ok`, `ok-sem-ancora-previa` e `ausente-comprovado` sai com código diferente de 0) e o Review Result anterior válido, que o revisor lê do snapshot (vazio na primeira rodada):
+   ```bash
+   python3 <diretório base desta skill>/../../scripts/review-result.py store snapshot --issue "$ISSUE" --serie "$SERIE" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} --saida "$T/snap0" >"$T/snap0.json"
+   python3 <diretório base desta skill>/../../scripts/review-result.py store latest --issue "$ISSUE" --serie "$SERIE" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} >"$T/latest.json"
+   ANTERIOR="$(jq -r 'if .situacao == "valido" then "r\(.rodada + 1000 | tostring | .[1:])-t\(.tentativa + 1000 | tostring | .[1:])-\(.head).json" else "" end' "$T/latest.json")"
+   ANTERIOR="${ANTERIOR:+$T/snap0/$ANTERIOR}"
+   ```
+2. **Entrada:**
+   ```bash
+   python3 <diretório base desta skill>/../../scripts/review-input.py build --issue "$ISSUE" --wt "$PWD" --repo "$REPO" --pr "$PR" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} \
+     ${MOTIVO:+--motivo-rodada "$MOTIVO"} --saida "$T/i0.json"
+   ```
+3. **Reserva** (o `arquivo` da saída é o caminho da reserva que o `extract` lê) e, logo antes de chamar o revisor, o lançamento:
+   ```bash
+   python3 <diretório base desta skill>/../../scripts/review-result.py store reserve --entrada "$T/i0.json" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} >"$T/res.json"
+   NONCE="$(jq -r .nonce "$T/res.json")"; RESERVA="$(jq -r .arquivo "$T/res.json")"
+   python3 <diretório base desta skill>/../../scripts/review-result.py store reserve --marcar lancada --issue "$ISSUE" --serie "$SERIE" --nonce "$NONCE" --custodia "$CUSTODIA"
+   ```
+4. **Revisor:** passe a ele o caminho `$T/i0.json`, o caminho do esquema (`<diretório base desta skill>/review-result-v1.md`), o Review Result anterior válido em `$ANTERIOR` (só leitura, para manter os IDs; vazio na primeira rodada) e o `$NONCE` no prompt. A rodada é sempre completa.
+5. **Execução, entrada atualizada, classificação e conclusão.** No Claude Code, o `extract` lê a sessão pelo `CLAUDE_CODE_SESSION_ID`, com a natureza `nativa-observada`. No OpenCode e no Antigravity, troque `--harness claude-code` por `--harness opencode` ou `--harness antigravity`, e `--dir "${PAI%.jsonl}" --natureza nativa-observada` por `--transcricao "<artefato nativo da chamada>" --natureza sintetica`; para eles, a conclusão sem bruto (D43) não se aplica e sai com 12. No Codex, o `extract` recusa o harness (D15), e o passo segue a tabela abaixo. O suporte continua `nao-comprovado` nos três harnesses.
+   ```bash
+   PAI="$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -mindepth 2 -maxdepth 2 -name "$CLAUDE_CODE_SESSION_ID.jsonl")"
+   python3 <diretório base desta skill>/../../scripts/review-execution.py extract --harness claude-code --nonce "$NONCE" --dir "${PAI%.jsonl}" --natureza nativa-observada \
+     --reserva "$RESERVA" --saida-bruto "$T/bruto" --saida-execucao "$T/exec.json"
+   python3 <diretório base desta skill>/../../scripts/review-input.py build --issue "$ISSUE" --wt "$PWD" --repo "$REPO" --pr "$PR" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} \
+     ${MOTIVO:+--motivo-rodada "$MOTIVO"} --reserva "$NONCE" --execucao "$T/exec.json" --saida "$T/in.json"
+   python3 <diretório base desta skill>/../../scripts/review-result.py store get --issue "$ISSUE" --serie "$SERIE" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} --destino "$T/hist" >/dev/null
+   python3 <diretório base desta skill>/../../scripts/review-result.py classify --entrada "$T/in.json" --historico "$T/hist" --repo "$PWD" >"$T/class.json"
+   if [ -f "$T/bruto" ]; then
+     python3 <diretório base desta skill>/../../scripts/review-result.py store reserve --marcar concluida --issue "$ISSUE" --serie "$SERIE" --nonce "$NONCE" --custodia "$CUSTODIA" \
+       --bruto "$T/bruto" --execucao "$T/exec.json" --entrada "$T/in.json" --classificacao "$T/class.json" --repo "$PWD"
+   else
+     python3 <diretório base desta skill>/../../scripts/review-result.py store reserve --marcar concluida --sem-bruto --issue "$ISSUE" --serie "$SERIE" --nonce "$NONCE" --custodia "$CUSTODIA" \
+       --artefato "$(grep -l -- "$NONCE" "${PAI%.jsonl}"/subagents/*.jsonl)" --execucao "$T/exec.json" --entrada "$T/in.json" \
+       --classificacao "$T/class.json" --repo "$PWD"
+   fi
+   ```
+   Sem bruto, a conclusão só passa com todas as condições da D43 (tentativa inválida registrada como `malformado`, motivo `execucao-sem-bruto`). Faltando alguma, ela sai com 12 sem efeito, a reserva fica `lancada` e só a reconciliação humana a fecha. Em nenhum caso chame o revisor de novo por causa do núcleo.
+6. **Persistência** (o bruto vem da custódia da reserva; a publicação remota só acontece pela política):
+   ```bash
+   python3 <diretório base desta skill>/../../scripts/review-result.py store put --reserva "$NONCE" --entrada "$T/in.json" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} --repo "$PWD" >"$T/put.json"
+   ```
+7. **Gate**, sobre um snapshot novo. O gate registra o `entrada_sha256` da entrada que avaliou:
+   ```bash
+   python3 <diretório base desta skill>/../../scripts/review-result.py store snapshot --issue "$ISSUE" --serie "$SERIE" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} --saida "$T/snap1" >"$T/snap1.json"
+   python3 <diretório base desta skill>/../../scripts/review-result.py gate --snapshot "$T/snap1" --custodia "$CUSTODIA" --resultado "$T/snap1/$(basename "$(jq -r .local "$T/put.json")")" \
+     --entrada "$T/in.json" --repo "$PWD" >"$T/gate.json"
+   ```
+8. **Decisão**, com a **mesma** `$T/in.json` do gate (o `decide` recusa o gate de outra entrada). Em `sombra`, o `decide` só devolve o registro (`efeitos_legado: []`):
+   ```bash
+   python3 <diretório base desta skill>/../../scripts/review-input.py decide --modo "$MODO" --gate "$T/gate.json" --gate-saida 0 --entrada "$T/in.json" --regra-atual "$REGRA" \
+     --put-saida 0 --put-estado "$(jq -r .estado "$T/put.json")" --snapshot-estado "$(jq -r .estado "$T/snap1.json")" >"$T/dec.json"
+   ```
+9. **Base com sobreposição (CA23):** `python3 <diretório base desta skill>/../../scripts/review-input.py base --modo "$MODO" --drift "<linha do base-drift.sh>"`. Em `sombra`, vale a ação do legado do passo "Conferir a base", e o registro da divergência vai no comentário. Em `concordancia`, `merge-e-nova-rodada-completa`: depois do merge, uma rodada completa nova sobre o head do merge, com `MOTIVO=base`, que não conta como correção pelos fatos.
+
+### Falha por passo
+Um passo que sai com código diferente de 0 interrompe os seguintes. A decisão continua pelo `decide`, com o código do passo que falhou e o `--gate "$T/gate.json"` mesmo que o gate não tenha rodado. A matriz por modo e tipo de falha (D11) e a D43 da SPEC-262 valem por trás de cada linha. Em `sombra`, a linha de `registro` vai para o comentário e o legado segue sem mudança. Em `concordancia`, execute os `efeitos_legado`.
+
+| Passo que falhou | Decisão |
+|---|---|
+| 1 ou 7, snapshot com código diferente de 0 (`pendente`, `desatualizado`, `sem-ancora`, `corrompido`, `reescrito`, `ambiguo`, `lacuna` ou `inacessivel`) | `python3 <diretório base desta skill>/../../scripts/review-input.py decide --modo "$MODO" --gate "$T/gate.json" --regra-atual "$REGRA" --put-saida 0 --snapshot-estado "$(jq -r .estado "$T/snap0.json")"` (no passo 7, `snap1.json`) |
+| 2, 3 ou 5, antes da conclusão (`build`, `reserve`, `extract`, `store get`, `classify`), ou a conclusão que sai com 12 (sem as condições da D43) | `python3 <diretório base desta skill>/../../scripts/review-input.py decide --modo "$MODO" --gate "$T/gate.json" --regra-atual "$REGRA" --put-saida <código do passo>`. A reserva aberta deixa o próximo snapshot `pendente` até a reconciliação |
+| 6, `store put` (3, 5, 6, 7, 8, 10 ou 11) | `python3 <diretório base desta skill>/../../scripts/review-input.py decide --modo "$MODO" --gate "$T/gate.json" --regra-atual "$REGRA" --put-saida <código>`, com `--put-registrado "$(jq -r 'if .registrado then "sim" else "nao" end' "$T/put.json")"` na saída 5 |
+| 7, `gate` | `python3 <diretório base desta skill>/../../scripts/review-input.py decide --modo "$MODO" --gate "$T/gate.json" --gate-saida <código> --entrada "$T/in.json" --regra-atual "$REGRA" --put-saida 0 --put-estado "$(jq -r .estado "$T/put.json")"` |
+
+O `store reconcile` não está nesta tabela: ele é só do usuário, e o hook `protect-main.sh` o recusa vindo do agente (D13).
 
 ## Janela da label em `concordancia` (D18)
-Com a regra atual em `pronto`, rode `python3 <diretório base desta skill>/../../scripts/review-input.py janela --modo concordancia --entrada <in.json> --wt <wt> --custodia <custódia> --resultado <envelope> --dir <pasta nova> --regra-atual pronto --continuidade <comprovada|incerta>`. Ele faz, nesta ordem:
+Com a regra atual em `pronto`, rode, com as variáveis do fluxo acima:
+```bash
+python3 <diretório base desta skill>/../../scripts/review-input.py janela --modo concordancia --entrada "$T/in.json" --wt "$PWD" --custodia "$CUSTODIA" \
+  --resultado "$T/snap1/$(basename "$(jq -r .local "$T/put.json")")" --dir "$T/janela" --regra-atual pronto --continuidade <comprovada|incerta> >"$T/janela.json"
+```
+Ele faz, nesta ordem:
 1. **revalidação imediatamente anterior:** relê a observação fresca (head do PR, labels, pedidos, CI, base e a aprovação da spec), tira um snapshot novo e recalcula o gate e o `decide` sobre a mesma entrada revalidada;
 2. **aplicação de `pronto-revisao`**, só com o `decide` em `permitir-pronto-revisao` e o head relido igual ao `avaliado_em_head`;
 3. **verificação imediatamente posterior:** relê o head, as labels, os pedidos e a aprovação;
@@ -48,10 +129,10 @@ Aja pelo campo `acao` da saída:
 **Risco residual:** entre a revalidação e a verificação, uma mudança concorrente pode coexistir com a label por alguns segundos; depois da verificação, uma mudança só é vista na próxima execução ou pelo `/fabrica:status`.
 
 ## O que vai no comentário `fabrica:revisar`
-- **Ponteiro (CA22):** `python3 <diretório base desta skill>/../../scripts/review-input.py ponteiro --put <saída do put> --custodia <custódia> --issue <nº> --serie <branch>` imprime a linha `**Review Result:** <caminho> (sha256 <hash>, local|publicado)`; cole-a sem mudar. Ela não muda o estado da issue.
-- **Pedidos tratados (D36):** para cada pedido do passo 2 do `SKILL.md`, `python3 <diretório base desta skill>/../../scripts/review-input.py processado --repo <dono>/<repo> --pr <nº do PR> --tipo <comentario|review|linha> --id <id> --acao <ajuste|nao-procede|mudanca-de-escopo> --commit <sha da correção|->` imprime a linha `**Pedido processado:** …`; cole-a sem mudar, junto da linha `**Pedidos lidos até:**`. O registro sozinho não autoriza nada.
+- **Ponteiro (CA22):** `python3 <diretório base desta skill>/../../scripts/review-input.py ponteiro --put "$T/put.json" --custodia "$CUSTODIA" --issue "$ISSUE" --serie "$SERIE"` imprime a linha `**Review Result:** <caminho> (sha256 <hash>, local|publicado)`; cole-a sem mudar. Ela não muda o estado da issue.
+- **Pedidos tratados (D36):** para cada pedido do passo 2 do `SKILL.md`, `python3 <diretório base desta skill>/../../scripts/review-input.py processado --repo "$REPO" --pr "$PR" --tipo <comentario|review|linha> --id <id> --acao <ajuste|nao-procede|mudanca-de-escopo> --commit <sha da correção|->` imprime a linha `**Pedido processado:** …`; cole-a sem mudar, junto da linha `**Pedidos lidos até:**`. O registro sozinho não autoriza nada.
 - Em `sombra`, as linhas `**Gate (sombra):**` ou `**Núcleo (sombra):**` do `decide`.
-- A projeção nova do Review Result só sai pelo `python3 <diretório base desta skill>/../../scripts/review-result.py render <envelope>` (sanitizado), nunca do bruto do revisor. O Markdown do revisor continua indo como hoje.
+- A projeção nova do Review Result só sai pelo `python3 <diretório base desta skill>/../../scripts/review-result.py render "$T/snap1/$(basename "$(jq -r .local "$T/put.json")")"` (sanitizado), nunca do bruto do revisor. O Markdown do revisor continua indo como hoje.
 
 ## O que vai no corpo do PR
-No passo 5 do `SKILL.md`, em `sombra` e `concordancia`, acrescente ao fim da seção "Revisão automática" a saída de `python3 <diretório base desta skill>/../../scripts/review-result.py render <envelope da última rodada>`: os critérios e os achados com ID, estado e SHA. Os IDs se mantêm entre rodadas (o revisor recebe o resultado anterior só para isso, e o `validate` recusa `achado-sumiu` e `achado-id-alterado`).
+No passo 5 do `SKILL.md`, em `sombra` e `concordancia`, acrescente ao fim da seção "Revisão automática" a saída do `render` do envelope da última rodada (o mesmo comando acima): os critérios e os achados com ID, estado e SHA. Os IDs se mantêm entre rodadas (o revisor recebe o resultado anterior só para isso, e o `validate` recusa `achado-sumiu` e `achado-id-alterado`).

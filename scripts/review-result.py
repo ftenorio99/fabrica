@@ -4833,8 +4833,11 @@ def _store_reserva(a, raiz):
         acao, saida = "ok", EXIT_OK
     else:
         res, acao, saida = reservar(raiz, _ler_entrada(a.entrada), a.remoto), "lancar", EXIT_OK
+    # `arquivo` (aditivo): o caminho da reserva na custódia, que o `extract --reserva` lê
+    arquivo = os.path.join(raiz, "fabrica", "revisoes", f"issue-{res['issue']}",
+                           f"serie-{codificar_serie(res['serie'])}", "reservas", f"{res['nonce']}.json")
     print(json.dumps({"nonce": res["nonce"], "estado": res["estado"], "rodada": res["rodada"],
-                      "tentativa": res["tentativa"], "acao": acao}, indent=2))
+                      "tentativa": res["tentativa"], "acao": acao, "arquivo": arquivo}, ensure_ascii=False, indent=2))
     return saida
 
 

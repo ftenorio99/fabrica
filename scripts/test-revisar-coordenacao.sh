@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Testes da coordenação do /fabrica:revisar por modo (SPEC-262, etapa 262.3: CA20 e CA23).
+# Testes da coordenação do /fabrica:revisar por modo (SPEC-262, etapa 262.3: CA20 e CA23; C262-03).
 # - o arquivo do modo (`skills/revisar/modo-gate.txt`, entregue em `sombra`) e o leitor estrito;
 # - o texto da skill e da `coordenacao.md` (desligado não chama o núcleo; sombra sem efeito;
 #   concordância na ordem de D18; cenário obrigatório de revogação);
@@ -259,6 +259,149 @@ jq '.publicado=true|del(.caminho)' "$d/put.json" >"$tmp/put-z.json"
 check CA22 "publicado sem o caminho publicado: uso incorreto (2)" 2 "$(rc ri ponteiro --put "$tmp/put-z.json" --custodia "$cpos" --issue 900 --serie "$serie")"
 base_gh
 
+echo "== C262-03: os comandos do próprio coordenacao.md, executados em R1, R2, na tentativa sem bruto e num negativo da D43"
+# Os blocos `bash` do "Fluxo de uma rodada" saem do documento como estão; só o primeiro (os valores a
+# preencher) é trocado pelos valores do teste. O revisor é sintético: grava uma sessão no formato do
+# Claude Code (valores inventados) com o julgamento da fixture. Nada aqui prova conformidade nativa.
+blocos="$tmp/blocos"; mkdir -m 700 "$blocos"
+python3 -I - "$coord" "$blocos" <<'PY'
+import re, sys
+s = open(sys.argv[1], encoding="utf-8").read()
+partes = {"fluxo": s.split("## Fluxo de uma rodada com o núcleo", 1)[1].split("\n## ", 1)[0],
+          "janela": s.split("## Janela da label", 1)[1].split("\n## ", 1)[0]}
+for nome, texto in partes.items():
+    for i, m in enumerate(re.finditer(r"^( *)```bash\n(.*?)^\1```", texto, re.M | re.S)):
+        ind = len(m.group(1))
+        corpo = "".join(l[ind:] if l[:ind].strip() == "" else l for l in m.group(2).splitlines(True))
+        open(f"{sys.argv[2]}/{nome}-{i:02d}.sh", "w", encoding="utf-8").write(corpo)
+# comandos em código inline fora dos blocos: a tabela de falhas, o ponteiro e o render
+inline = re.findall(r"`(python3 <diretório base desta skill>/\.\./\.\./scripts/review-(?:input|result)\.py (?:decide|ponteiro|render)[^`]*)`", s)
+open(f"{sys.argv[2]}/inline.txt", "w", encoding="utf-8").write("\n".join(inline) + "\n")
+PY
+nb="$(ls "$blocos"/fluxo-*.sh | wc -l | tr -d ' ')"
+check C262-03 "o fluxo tem os 9 blocos (valores, preparação e os passos 1, 2, 3, 5, 6, 7 e 8) e a janela, 1" "9 1" "$nb $(ls "$blocos"/janela-*.sh | wc -l | tr -d ' ')"
+check C262-03 "nenhum comando com reticências ou marcador a preencher fora do bloco de valores (salvo o diretório base)" "" \
+  "$(sed 's|<diretório base desta skill>||g' "$blocos"/fluxo-0[1-9].sh | grep -nE '…|\.\.\.|<[a-zà-ú]')"
+check C262-03 "todo python3 chama o script do núcleo pelo caminho literal do diretório base (formato do gerador do Codex)" "" \
+  "$(grep -hoE 'python3 (<diretório base desta skill>[^ ]*|[^ ]+)' "$blocos"/*.sh "$blocos/inline.txt" | grep -vE '^python3 <diretório base desta skill>/\.\./\.\./scripts/review-(input|result|execution)\.py$' | sort -u)"
+check C262-03 "os blocos são shell válido (bash -n)" 0 "$(cat "$blocos"/fluxo-0[1-9].sh "$blocos"/janela-*.sh | sed 's/<comprovada|incerta>/comprovada/' | bash -n 2>&1; echo $?)"
+check C262-03 "toda variável usada é definida antes (valores, preparação ou passo anterior) ou é do ambiente" "" \
+  "$(python3 -I - "$blocos" <<'PY'
+import glob, re, sys
+definidas = {"HOME", "PWD", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR"}
+falta = []
+for f in sorted(glob.glob(f"{sys.argv[1]}/fluxo-*.sh")) + sorted(glob.glob(f"{sys.argv[1]}/janela-*.sh")):
+    t = open(f, encoding="utf-8").read()
+    for v in re.findall(r"\$\{?([A-Z_][A-Z0-9_]*)", t):
+        if v not in definidas and not re.search(rf"(^|[\s;]){v}=", t):
+            falta.append(f"{f.rsplit('/', 1)[1]}:{v}")
+    definidas |= set(re.findall(r"(?:^|[\s;])([A-Z_][A-Z0-9_]*)=", t))
+print(" ".join(sorted(set(falta))))
+PY
+)"
+check C262-03 "toda marcação da reserva traz --issue, --serie, --nonce e --custodia" "" \
+  "$(tr -d '\\\n' <"$blocos/fluxo-04.sh" | cat - "$blocos/fluxo-05.sh" | tr -d '\\\n' | grep -oE 'store reserve --marcar[^>]*' | while read -r l; do for o in --issue --serie --nonce --custodia; do grep -q -- "$o" <<<"$l" || echo "falta $o"; done; done)"
+check C262-03 "o gate traz --snapshot, --custodia, --resultado, --entrada e --repo" "" \
+  "$(tr -d '\\\n' <"$blocos/fluxo-07.sh" | grep -oE ' gate .*' | { read -r l; for o in --snapshot --custodia --resultado --entrada --repo; do grep -q -- "$o" <<<"$l" || echo "falta $o"; done; })"
+check C262-03 "o classify lê o histórico exportado pelo store get (não a pasta do snapshot)" sim \
+  "$(grep -q 'store get .*--destino "$T/hist"' "$blocos/fluxo-05.sh" && grep -q 'classify --entrada "$T/in.json" --historico "$T/hist"' "$blocos/fluxo-05.sh" && echo sim)"
+check C262-03 "a tabela de falhas: cada decide traz --modo, --gate, --regra-atual e --put-saida" "4 0" \
+  "$(grep -c ' decide ' "$blocos/inline.txt") $(grep ' decide ' "$blocos/inline.txt" | while read -r l; do for o in --modo --gate --regra-atual --put-saida; do grep -q -- "$o" <<<"$l" || echo "falta $o"; done; done | wc -l | tr -d ' ')"
+
+# --- execução dos blocos ---------------------------------------------------------------------------------
+SESD=5e55a110-0000-4000-8000-0000000000dc
+export CLAUDE_CONFIG_DIR="$tmp/claude-cfg" CLAUDE_CODE_SESSION_ID="$SESD"
+mkdir -p "$CLAUDE_CONFIG_DIR/projects/-proj-doc/$SESD/subagents"
+printf '%s\n' "{\"type\":\"session-owner\",\"sessionId\":\"$SESD\"}" >"$CLAUDE_CONFIG_DIR/projects/-proj-doc/$SESD.jsonl"
+julgado_seguinte() { # julgado_seguinte <entrada> <envelope anterior> <julgamento anterior> <classify> <saída>: a rodada
+  # completa seguinte, sobre o mesmo head: evidências novas e as anteriores como o classify as classifica
+  jq --slurpfile e "$1" --slurpfile a "$2" --slurpfile c "$4" '($a[0].resultado) as $r | $e[0] as $e
+    | ($r.evidencias|map(.id)) as $old | (reduce range(0; $old|length) as $i ({}; .[$old[$i]] = "E\($i + 1 + ($old|length))")) as $m
+    | .rodada=$e.rodada | .head_anterior=$e.head_anterior | .resultado_anterior={rodada:$r.rodada, head:$r.head}
+    | .intervalo="\($r.head)..\($e.head)" | .evidencias|=map(.id=$m[.id] | .reaproveitada_de=null) | .cas|=map(.evidencias|=map($m[.]))
+    | .evidencias_invalidadas=[$c[0].evidencias[]|select(.classe=="invalidada")|{id,regras}]
+    | .evidencias_nao_reutilizadas=[$c[0].evidencias[]|select(.classe=="reutilizavel")|{id,motivo:"rodada-completa"}]' "$3" >"$5"
+}
+revisor_sintetico() { # revisor_sintetico <nonce> <agente> <variante: feliz|sem-bloco|sem-pai>: grava a chamada do revisor na sessão
+  julgado "$T/i0.json" "$T/julgado.json"
+  if [[ -n "$ANTERIOR" ]]; then
+    python3 -I "$nucleo" store get --issue "$ISSUE" --serie "$SERIE" --custodia "$CUSTODIA" --destino "$T/hist-revisor" >/dev/null
+    python3 -I "$nucleo" classify --entrada "$T/i0.json" --historico "$T/hist-revisor" --repo "$PWD" >"$T/class-revisor.json"
+    julgado_seguinte "$T/i0.json" "$ANTERIOR" "$T/julgado.json" "$T/class-revisor.json" "$T/julgado2.json" && mv "$T/julgado2.json" "$T/julgado.json"
+  fi
+  python3 -I - "$CLAUDE_CONFIG_DIR/projects/-proj-doc" "$SESD" "$1" "$2" "$3" "$T/julgado.json" <<'PY'
+import json, sys
+base, ses, nonce, ag, var, jul = sys.argv[1:7]
+t = lambda n: f"2099-01-01T00:00:{n:02d}.000Z"
+def L(tipo, n, **k):
+    return dict({"type": tipo, "sessionId": ses, "agentId": ag, "timestamp": t(n), "version": "2.1.332"}, **k)
+bloco = "```json\n" + json.dumps(json.load(open(jul)), ensure_ascii=False) + "\n```\n"
+final = "Sem bloco." if var != "feliz" else "Resumo.\n\n" + bloco
+linhas = [L("user", 1, message={"role": "user", "content": "Revise. nonce=" + nonce}),
+          {"type": "data-flow-records", "sessionId": ses, "agentId": ag},
+          L("assistant", 2, message={"id": "m-" + ag, "role": "assistant", "model": "claude-sint", "stop_reason": "end_turn",
+                                     "content": [{"type": "text", "text": final}]})]
+open(f"{base}/{ses}/subagents/agent-{ag}.jsonl", "w").write("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in linhas))
+if var != "sem-pai":
+    with open(f"{base}/{ses}.jsonl", "a") as f:
+        f.write(json.dumps({"type": "user", "sessionId": ses, "timestamp": t(9), "version": "2.1.332",
+                            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t-" + ag, "content": "ok"}]},
+                            "toolUseResult": {"agentId": ag, "status": "completed"}}) + "\n")
+PY
+}
+roda_doc() { # roda_doc <rótulo> <MOTIVO> <agente> <variante>: os blocos do documento em sequência; imprime o código
+  local d="$tmp/doc-$1" b; mkdir -m 700 "$d"
+  {
+    printf 'set -e; export TMPDIR=%q\n' "$tmp"
+    printf 'trap %q EXIT\n' "declare -p T NONCE RESERVA SERIE CUSTODIA MODO PAI ISSUE PR REPO REGRA ANTERIOR 2>/dev/null >$d/vars"
+    printf 'cd %q || exit 90\n' "$p"
+    printf 'ISSUE=900; PR=77; REPO=exemplo/projeto; MOTIVO=%q; REMOTO=; REGRA=pronto\n' "$2"
+    for b in "$blocos"/fluxo-0[1-9].sh; do
+      grep -q 'extract --harness' "$b" && printf 'revisor_sintetico "$NONCE" %q %q || exit 91\n' "$3" "$4"
+      base_real "$b"
+    done
+  } >"$d/run.sh"
+  ( source "$d/run.sh" ) >"$d/out" 2>"$d/err"; echo $?
+}
+base_real() { sed "s|<diretório base desta skill>|$raiz/skills/revisar|g" "$@"; }
+dv() { ( cd "$p" && source "$tmp/doc-$1/vars" && eval "$(base_real <<<"$2")" ) 2>/dev/null; }  # dv <rótulo> <expressão>: na worktree, com as variáveis da rodada
+base_gh
+check C262-03 "R1 (primeira rodada): todos os blocos do documento saem com 0" 0 "$(roda_doc r1 '' a1 feliz)"
+check C262-03 "R1: extract real succeeded, put válido na r1/t1, snapshot ok e gate pronto, decide em sombra só registra" \
+  '"succeeded" valido 1 1 ok [true,[]] [] false' \
+  "$(dv r1 'echo "$(jq -c .status "$T/exec.json") $(jq -r .estado "$T/put.json") $(jq -r "[.rodada,.tentativa]|map(tostring)|join(\" \")" "$T/res.json") $(jq -r .estado "$T/snap1.json") $(jq -c "[.pronto_revisao,.bloqueios]" "$T/gate.json") $(jq -c .efeitos_legado "$T/dec.json") $(jq -c .autoriza "$T/dec.json")"')"
+check C262-03 "R1: o arquivo da saída do reserve é a reserva na custódia do clone, e ANTERIOR fica vazio" "sim ''" \
+  "$(dv r1 '[[ "$RESERVA" == "$CUSTODIA"/fabrica/revisoes/issue-900/*/reservas/"$NONCE".json && -f "$RESERVA" ]] && echo sim') '$(dv r1 'echo "$ANTERIOR"')'"
+check C262-03 "R2 (segunda rodada, ci-pendente): todos os blocos saem com 0" 0 "$(roda_doc r2 ci-pendente a2 feliz)"
+check C262-03 "R2: put válido na r2/t1, o classify viu a R1 pelo store get, snapshot ok e gate pronto" \
+  'valido 2 1 1 ok [true,[]]' \
+  "$(dv r2 'echo "$(jq -r .estado "$T/put.json") $(jq -r "[.rodada,.tentativa]|map(tostring)|join(\" \")" "$T/res.json") $(jq ".tentativas|length" "$T/class.json") $(jq -r .estado "$T/snap1.json") $(jq -c "[.pronto_revisao,.bloqueios]" "$T/gate.json")"')"
+check C262-03 "R2: ANTERIOR é o envelope válido da R1 no snapshot do passo 1" "sim" \
+  "$(dv r2 '[[ -f "$ANTERIOR" && "$(jq -r "[.rodada,.estado]|map(tostring)|join(\" \")" "$ANTERIOR")" == "1 valido" ]] && echo sim')"
+check C262-03 "R2: com duas chamadas na sessão, o extract escolhe a do nonce (unicidade 1)" '1' "$(dv r2 'jq -c .dimensoes.unicidade.valor.subagentes "$T/exec.json"')"
+pont="$(grep ' ponteiro ' "$blocos/inline.txt")"; rend="$(grep ' render ' "$blocos/inline.txt" | head -1)"
+check C262-03 "R2: o comando do ponteiro do documento imprime a linha Review Result da r2" sim \
+  "$(dv r2 "$pont" | grep -qE '^\*\*Review Result:\*\* local/r002-t001-[0-9a-f]{40}\.json \(sha256 [0-9a-f]{64}, local\)$' && echo sim)"
+check C262-03 "R2: o comando do render do documento sai com 0 e projeta a rodada" sim "$(dv r2 "$rend" | grep -q 'r002\|Rodada\|rodada' && echo sim)"
+jan="$(sed 's/<comprovada|incerta>/comprovada/' "$blocos/janela-00.sh")"; : >"$gd/escritas.log"
+check C262-03 "R2: o comando da janela do documento (concordancia) aplica pronto-revisao sobre a mesma entrada" "aplicado POST $R/issues/900/labels" \
+  "$(dv r2 "$jan; jq -r .acao \"\$T/janela.json\"") $(escritas)"
+base_gh
+check C262-03 "R3 (sem bloco, D43): todos os blocos saem com 0 pelo ramo --sem-bruto" 0 "$(roda_doc r3 ci-pendente a3 sem-bloco)"
+check CA28 "R3: sem bruto, envelope malformado com execucao-sem-bruto, gate sem pronto, sombra sem efeitos" \
+  'nao malformado ["execucao-sem-bruto","bloco-ausente"] false true []' \
+  "$(dv r3 'echo "$([[ -f "$T/bruto" ]] && echo sim || echo nao) $(jq -r .estado "$T/put.json") $(jq -c .motivos "$T/snap1/$(basename "$(jq -r .local "$T/put.json")")") $(jq -r .pronto_revisao "$T/gate.json") $(jq -r "(.bloqueios|index(\"resultado-invalido\"))!=null" "$T/gate.json") $(jq -c .efeitos_legado "$T/dec.json")"')"
+check C262-03 "R4 (sem bloco e sem retorno ao pai): a conclusão sai com 12 e para os passos seguintes" 12 "$(roda_doc r4 repeticao-invalido a4 sem-pai)"
+lin2="$(grep -- '--put-saida <código do passo>' "$blocos/inline.txt" | sed 's/<código do passo>/12/')"
+check C262-03 "R4: a linha da tabela de falhas (código 12) só registra em sombra, e a reserva fica lancada" "registrar-codigo [] lancada" \
+  "$(dv r4 "$lin2 | jq -r '\"\(.acao) \(.efeitos_legado|tojson)\"'") $(dv r4 'jq -r .estado "$RESERVA"')"
+lin1="$(grep -- 'snap0.json' "$blocos/inline.txt")"
+dv r4 'rm -rf "$T/snap0"; python3 <diretório base desta skill>/../../scripts/review-result.py store snapshot --issue "$ISSUE" --serie "$SERIE" --custodia "$CUSTODIA" --saida "$T/snap0" >"$T/snap0.json"' >/dev/null
+check C262-03 "R4: a rodada seguinte vê o snapshot pendente, e a linha do snapshot da tabela registra indisponível" \
+  'pendente registrar-indisponivel []' "$(dv r4 'jq -r .estado "$T/snap0.json"') $(dv r4 "$lin1 | jq -r '\"\(.acao) \(.efeitos_legado|tojson)\"'")"
+check C262-03 "nenhuma rodada do documento usou --custodia diferente da do clone (custódia única da série)" "1" \
+  "$(for r in r1 r2 r3 r4; do dv "$r" 'echo "$CUSTODIA"'; done | sort -u | wc -l | tr -d ' ')"
+
 echo "== CA21: segunda rodada completa com os mesmos IDs (fixture de duas rodadas, offline)"
 # As duas rodadas da fixture do ADR 0024, como o julgador as devolve (campos da coordenação em null).
 jq '.validade=null|.gate=null|.conta_como_correcao=null|.medicao=null' "$fx/adr-0024-r1.json" >"$tmp/j21-1.json"
@@ -324,7 +467,7 @@ check CA24 "inventário do Codex: os arquivos novos do revisar e os três script
 check CA24 "inventário do Codex: o review-input.py depende do núcleo e do modo-gate.txt" '["scripts/review-result.py","skills/revisar/modo-gate.txt"]' \
   "$(jq -c '.dependencies["scripts/review-input.py"]' "$raiz/codex/resources.json")"
 check CA24 "paridade: os harnesses da coordenação são os do extract, e o Codex é recusado" sim \
-  "$(python3 -I -c 'import re,sys;s=open(sys.argv[1]).read();print("sim" if re.search(r"HARNESSES = \(\"claude-code\", \"opencode\", \"antigravity\"\)",s) else "não")' "$raiz/scripts/review-execution.py" | grep -q sim && tem "$tc" '<claude-code|opencode|antigravity>' 'No Codex, o `extract` recusa o harness')"
+  "$(python3 -I -c 'import re,sys;s=open(sys.argv[1]).read();print("sim" if re.search(r"HARNESSES = \(\"claude-code\", \"opencode\", \"antigravity\"\)",s) else "não")' "$raiz/scripts/review-execution.py" | grep -q sim && tem "$tc" '--harness claude-code' '`--harness opencode` ou `--harness antigravity`' 'No Codex, o `extract` recusa o harness')"
 check CA24 "paridade: o OpenCode lê o revisor e as skills do próprio repositório (sem cópia a manter)" sim \
   "$(grep -q 'join(root, "agents", "revisor.md")' "$raiz/opencode/server.ts" && grep -q 'join(root, "skills", folder, "SKILL.md")' "$raiz/opencode/server.ts" && echo sim)"
 check CA24 "versão do plugin inalterada nesta etapa (reservada ao portão de publicação)" 0.70.0 "$(jq -r .version "$raiz/.claude-plugin/plugin.json")"
