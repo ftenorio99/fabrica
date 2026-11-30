@@ -89,6 +89,11 @@ Um `modelo_configurado` preenchido com `modelo_observado` em `null` é o caso co
 - **Identidade julgada diferente da aprovada:** a spec mudou depois da aprovação, e isso exige a reaprovação do usuário antes do gate (a I4 também vale). Uma edição do comentário da spec curta conta como mudança.
 - **Identidade aprovada que não pode ser determinada** (sem registro, comentário apagado, fonte ilegível): `spec.aprovada.fonte` fica `null`, e a spec é tratada como não aprovada. O julgamento pode rodar, mas o gate fica bloqueado até o usuário reaprovar.
 
+**Ajuste da SPEC-262 (seção 2):**
+- **Execução do julgador por harness (D15):** a identidade, a atribuição, a conclusão, a integridade e a validade da execução são dimensões separadas, cada uma com evidência própria, natureza (`sintetica` ou `nativa-observada`), versão e origem. `succeeded` exige sinais positivos, nunca a ausência de falha. Fixtures sintéticas provam o leitor, não o suporte nativo do harness, que fica `nao-comprovado` até a evidência nativa.
+- **Bruto pelo artefato nativo (D8):** o bruto e a identidade da execução saem do artefato nativo da chamada do julgador (no Claude Code, a transcrição do subagente), e não do texto que o modelo coordenador repassa.
+- **Fonte da aprovação (D16):** a identidade aprovada vem do evento `labeled` de `spec-aprovada` na timeline da issue, feito por quem tem permissão `admin`, `maintain` ou `write`, ligado ao último pedido `fabrica:spec` anterior ao evento e sem edição posterior a ele, com o blob existente no repositório. O pedido não é a aprovação, e a branch não atesta a própria aprovação. `unlabeled` ou um `fabrica:spec` novo depois do evento derrubam a aprovação; um registro insuficiente a deixa indeterminada.
+
 ### 3. Evidência
 Toda evidência tem estes campos:
 - `id` (`E1`, `E2`…), `tipo` e `natureza`;
@@ -300,7 +305,7 @@ Um resultado inválido não é publicado como julgamento, e a rodada se repete c
 | `incompleta` | Não há motivo para `corrigir`, mas falta evidência: o teto de turnos, um CA `pendente-ci`, um CA manual fora do alcance sem resposta do usuário ou um item do `piso` em `false`. As pendências vão em `pendencias`. |
 | `aprovar` | O `piso` está todo em `true`. Todo CA está `atendido` ou `depois-do-merge` com motivo. Nenhum achado `bloqueante` ou `importante` está `aberto`. Todo item de DoD está `atendido`, `excecao-aprovada` ou `nao-se-aplica`. |
 
-**Gate de `pronto-revisao` (coordenação, campo `gate`):** é a autorização operacional, e não um julgamento. O gate recalcula a validade e não confia em valores declarados pelo julgador. A falta de informação indispensável bloqueia. A coordenação aplica `pronto-revisao` só quando todas estas condições valem sobre o head atual do PR, e lista em `gate.bloqueios` as que faltam, com códigos fixos (SPEC-134, CA8):
+**Gate de `pronto-revisao` (coordenação, campo `gate`):** é a autorização operacional, e não um julgamento. O gate recalcula a validade e não confia em valores declarados pelo julgador. A falta de informação indispensável bloqueia. A coordenação aplica `pronto-revisao` só quando todas estas condições valem sobre o head atual do PR, e lista em `gate.bloqueios` as que faltam, com os códigos fixos do catálogo de bloqueios versão 1 (ajuste da SPEC-262, abaixo):
 - o resultado é `valido`, com o veredito `aprovar` dado sobre esse mesmo head. Um veredito de outro head não vale, mesmo com o CI verde (seção 5);
 - a identidade da spec julgada é igual à aprovada, e a aprovada foi determinada (seção 2);
 - o CI desse head está verde: evidência `ci` com `head_sha` igual ao head e `conclusao` `success`, em `evidencias` ou em `gate.evidencias_ci`. O gate distingue seis situações: CI obrigatório ausente (`ci-ausente`), pendente (`ci-pendente`), vermelho (`ci-vermelho`), de outro head (`ci-outro-head`), disponibilidade indeterminada (`ci-indeterminado`) e projeto comprovadamente sem CI. O erro de consulta não vale como ausência de CI. No projeto comprovadamente sem CI, vale a verificação válida do usuário, como na regra atual do `revisar` (`sem-ci-sem-verificacao` quando falta);
@@ -308,6 +313,16 @@ Um resultado inválido não é publicado como julgamento, e a rodada se repete c
 - não há pedido novo no PR sem tratar, nem `escalonado` ou `acao-externa` na issue.
 
 Os CAs `depois-do-merge` com motivo não bloqueiam e vão ao PR com ⏳, como hoje. O gate nunca autoriza o merge, que é do usuário.
+
+**Ajuste da SPEC-262 (seção 9):**
+- **Catálogo de bloqueios versão 1:** substitui a referência à lista do CA8 da SPEC-134. O catálogo, com os grupos, as implicações e os códigos parametrizados, é o que `review-result.py gate --catalogo` imprime. Ele acrescenta:
+  - **I1, só a última tentativa autoriza:** o envelope avaliado é o maior `(rodada, tentativa)` do snapshot; uma tentativa posterior, em qualquer estado, dá `rodada-superada` ou `tentativa-superada`;
+  - **P4, sem restauração:** nenhuma tentativa posterior, válida ou não, leva uma autorização anterior de `false` para `true`;
+  - **P8, sem transferência:** a label só é aplicada com `avaliado_em_head` igual ao head do PR relido logo antes da aplicação, e é removida se a verificação logo depois divergir;
+  - **os modos `sombra` e `concordancia`:** o gate só tem efeito em `concordancia`.
+- **Matriz por modo (D11):** em `desligado`, a coordenação não chama o núcleo. Em `sombra`, o núcleo só observa, guarda, projeta e registra: nenhuma falha dele muda label, orçamento, `escalonado` ou rodada do legado, mas a confidencialidade vale igual. Em `concordancia`, a falha é fechada e o gate só restringe: `pronto-revisao` sai só quando o gate e a regra atual concordam.
+- **Janela da label (D18):** em `concordancia`, revalidação imediatamente anterior (head do PR, labels, pedidos, CI, base e aprovação relidos, com o gate e a decisão recalculados sobre a mesma entrada), aplicação, verificação imediatamente posterior e compensação, que remove a label quando a verificação diverge. A releitura não é atômica e não há fencing: uma mudança concorrente entre as duas leituras pode conviver com a label até a próxima execução, e esse risco é declarado.
+- **Evidência de execução (D40):** a entrada traz uma referência compacta à evidência custodiada, além de fonte, `id` e `status`: o hash do artefato nativo, o hash do bruto extraído, o SHA-256 canônico da evidência estruturada (calculado sobre o arquivo lido, não declarado pelo produtor) e a ligação com a reserva, a sessão, a rodada e a tentativa. O gate confere a referência contra o envelope e a entrada (`execucao-nao-confirmada`), e a autorização em `concordancia` exige a referência completa e coerente. Execução sem evidência vinculada não autoriza; envelopes antigos sem a referência continuam legíveis, sem autoridade retroativa.
 
 ### 10. Distinção do Execution Result v1
 | | Execution Result v1 | Review Result v1 |

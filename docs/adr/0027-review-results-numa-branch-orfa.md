@@ -31,7 +31,7 @@ Restrições que pesam:
 3. **Publicação remota autorizada:** o mesmo envelope vai para a branch órfã `fabrica-revisoes` do `origin` **só** com uma política explícita do projeto (`publicar: true`) e a visibilidade `private` determinada pela coordenação.
    - Um repositório público, ou de visibilidade desconhecida, recusa por padrão.
    - O texto livre dos achados `seguranca` e os trechos que eles citam são publicados como `<restrito>`.
-   - Até a #262, o script só aceita um remoto local de teste.
+   - O destino `https` é controlado (ajuste da SPEC-262, abaixo). Até a prova operacional autorizada, o transporte `https` real é recusado (saída 11), e a linha de comando só publica num remoto local.
 
 **Envelope `review_attempt`:**
 - **Campos:** `kind`, `version`, `projeto` (`repo` e `repo_id`), `issue`, `pr`, `serie` (a branch), `rodada`, `tentativa`, `head` (completo), `estado`, `motivos`, `sha256_bruto`, `entrada` (o `review_input` sanitizado daquela tentativa), `sanitizacao` (os campos alterados) e, conforme o estado, `resultado` ou `falha`. A exceção é o registro mínimo `recusado-confidencialidade`, que tem campos próprios (abaixo).
@@ -130,6 +130,17 @@ Restrições que pesam:
 - Entre sessões, elas são `verificavel: false`, e as evidências que dependem delas caem pela I11.
 - Só as entradas declaradas `nao-sensivel` pelo projeto têm SHA-256.
 - Não há gerenciamento de chaves.
+
+**Ajuste da SPEC-262:**
+- **Snapshot verificado com âncora e ponteiros (D12):** o gate só aceita um snapshot do `store snapshot` da própria execução, conferido contra a âncora da custódia local (a marca d'água da série) e contra os ponteiros `**Review Result:**` publicados nos comentários. Sem âncora e com histórico conhecido, o estado é `sem-ancora`, e a perda local nunca vira primeira rodada. O runner sem publicação não opera em `concordancia` depois da primeira rodada. O limite do mesmo UID é declarado.
+- **Estados da reserva (D13):** uma reserva é gravada antes de chamar o julgador e passa por `reservada`, `lancada`, `concluida`, `persistindo`, `persistida`, `fechada` ou `abandonada`, com recuperação idempotente onde há artefato. Uma reserva aberta bloqueia a série.
+- **Reconciliação de autoridade limitada (D13):** o `store reconcile` só fecha uma reserva como `abandonada`, um registro mínimo que entra nas transições da contagem e nunca autoriza nem reinicia o orçamento. Ela é sinalizada no PR, e um hook a recusa vinda do agente.
+- **Saída 12:** o `store snapshot` sai com 12 (`pendente`) quando há reserva aberta na série, e o gate devolve `tentativa-pendente`.
+- **Política lida da `main` (D9):** a política é a de `.fabrica/revisoes.json` em `origin/main`; a da branch do PR é ignorada, para que o próprio PR não libere a publicação.
+- **Destino `https` controlado (D17):** além da política e da visibilidade `private` lidas no momento do push, com o `repo_id` igual ao da entrada, o `remote.origin.url` normalizado tem de ser `https://github.com/<full_name>(.git)`, sem renomeação nem redirecionamento (`http.followRedirects=false`). O git roda sem configuração de sistema nem global, só com o protocolo `https`, sem hooks e só com o credential helper do `gh` para o `github.com`. O push vai só para `refs/heads/fabrica-revisoes`, sem force e sem tags, e o `git ls-remote` precisa confirmar o commit no ref (`publicacao-nao-confirmada`, saída 6). Isso ajusta o "Destino efetivo" acima. A credencial é a do `gh` da sessão e não fica limitada à `fabrica-revisoes`, limite declarado. A prova real é condicionada a autorização própria.
+- **Classificação custodiada (D38):** ao passar a `concluida`, a reserva custodia a classificação canônica, o SHA-256 dela, o da entrada e o contexto das tentativas anteriores. O `put --reserva` recalcula a classificação sobre o contexto fixado, sem novo julgamento, e falha fechado diante de adulteração, de outra tentativa ou de custódia incompleta. O formato publicado dos envelopes não muda.
+- **Início da âncora (D39):** a âncora guarda o `inicio`, `ausente-comprovado` (a série começou sem histórico) ou `sem-ancora-previa` (criada sobre um histórico existente), preservado nas atualizações. Enquanto o `inicio` não for `ausente-comprovado`, o snapshot sai `ok-sem-ancora-previa`, que nunca autoriza a `concordancia`.
+- **Publicação remota das reservas (D41):** pendente. As reservas ficam só na custódia local, então outro clone, máquina ou runner não vê uma tentativa em andamento, e a continuidade distribuída não é declarada comprovada.
 
 **Acesso:** o `scripts/review-result.py` (`store put|get|latest|list`) é o único que lê e escreve as camadas. Sem publicação, a tentativa é alocada no registro local, com escrita exclusiva. Os diretórios são abertos sem seguir links, e as permissões 0700/0600 protegem contra outros usuários, não contra processos do mesmo usuário.
 
