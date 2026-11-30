@@ -1,0 +1,776 @@
+#!/usr/bin/env python3
+"""Monta o `review_input` do Review Result a partir de fontes determinísticas (SPEC-262, 262.2-B).
+
+Subcomando:
+  build --issue <n> --wt <worktree> --saida <arquivo> [--pr <n>] [--repo <dono/nome>]
+        [--custodia <dir>] [--remoto <url>] [--reserva <nonce>] [--rodada <n>]
+        [--motivo-rodada <m>] [--execucao <arquivo>] [--ambiente <arquivo>]
+        [--verificacoes <arquivo>] [--arvore-antes <arquivo>] [--temporario <glob>]...
+        [--spec-caminho <caminho>] [--dod-caminho <caminho>] [--base <ref>]
+
+Cada campo vem da fonte da tabela "Fontes do review_input" da SPEC-262: `git` na
+worktree, `gh` (sempre pelo `FABRICA_GH_BIN`, padrão `gh`), a custódia do
+`review-result.py` e o `base-drift.sh`. Uma fonte que falha vira `null` (ou o
+estado explícito do contrato): nenhum valor é adivinhado. Nunca se lê um campo
+gravado de autoridade (`estado`, `validade`, `gate`, `conta_como_correcao`,
+`pronto_revisao`): o orçamento sai dos fatos do histórico. A branch candidata
+nunca é fonte da aprovação: a aprovação vem da timeline da issue (D16).
+
+Saídas: 0 montou (mesmo com campos null); 2 uso; 6 erro de git na worktree;
+7 fonte sem valor possível no contrato (campo que não aceita null) indisponível.
+O comando `decide` é da parte D e não existe aqui.
+"""
+
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+
+EXIT_OK, EXIT_USO, EXIT_GIT, EXIT_FONTE = 0, 2, 6, 7
+
+RE_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+RE_REPO = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+RE_TS = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+RE_NONCE = re.compile(r"^[0-9a-f]{32}$")
+RE_MARCADOR = re.compile(r"\s*<!--\s*fabrica:", re.I)
+RE_MARCADOR_REVISAR = re.compile(r"\s*<!--\s*fabrica:revisar\b", re.I)
+RE_MARCADOR_SPEC = re.compile(r"\s*<!--\s*fabrica:spec\b", re.I)
+RE_LIDOS_ATE = re.compile(r"^\*\*Pedidos lidos até:\*\*\s*(\S+)", re.M)
+# Registro "processada" de um pedido humano (proposta desta parte, D14): uma linha por
+# pedido, na resposta `fabrica:revisar` que o tratou. <tipo> é comentario, review ou linha.
+RE_PROCESSADO = re.compile(
+    r"^\*\*Pedido processado:\*\*\s+(comentario|review|linha)#([1-9][0-9]*)\s+sha256\s+([0-9a-f]{64})"
+    r"\s+acao\s+(ajuste|nao-procede|mudanca-de-escopo)\s+commit\s+([0-9a-f]{40}|[0-9a-f]{64}|-)\s*$", re.M)
+RE_PONTEIRO = re.compile(
+    r"^\*\*Review Result:\*\*\s+(\S+)\s+\(sha256\s+([0-9a-f]{64})(?:,\s*(?:local|publicado))?\)\s*$", re.M)
+RE_COMMIT_CITADO = re.compile(r"^\*\*Commit:\*\*\s*`?([0-9a-f]{40}|[0-9a-f]{64})`?\s*$", re.M)
+RE_BLOB_CITADO = re.compile(r"^\*\*Blob:\*\*\s*`?([0-9a-f]{40}|[0-9a-f]{64})`?\s*$", re.M)
+RE_PERMALINK = re.compile(r"/blob/([0-9a-f]{40})/(specs/[A-Za-z0-9._/-]+\.md)")
+LABELS_FECHADAS = ("escalonado", "acao-externa", "precisa-info", "spec-aprovada")
+PERMISSOES = ("admin", "maintain", "write", "triage", "read", "none")
+PERMISSOES_ESCRITA = ("admin", "maintain", "write")
+MOTIVOS = ("correcao", "ci-pendente", "base", "repeticao-invalido", "repeticao-teto", "primeira")
+MAX_INVALIDAS_SEGUIDAS = 2
+
+
+class Falha(Exception):
+    def __init__(self, codigo, motivo):
+        super().__init__(motivo)
+        self.codigo = codigo
+        self.motivo = motivo
+
+
+def say(msg):
+    print(f"review-input: {msg}", file=sys.stderr)
+
+
+def carregar_rr():
+    import importlib.util
+    caminho = os.path.join(os.path.dirname(os.path.abspath(__file__)), "review-result.py")
+    spec = importlib.util.spec_from_file_location("review_result_nucleo", caminho)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# ---------------------------------------------------------------------------
+# git (na worktree) e gh (sempre por FABRICA_GH_BIN)
+# ---------------------------------------------------------------------------
+
+def _env_git():
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+    env["LC_ALL"] = "C"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
+def git(wt, args, ok=(0,)):
+    proc = subprocess.run(["git", "-C", wt, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_env_git())
+    if proc.returncode not in ok:
+        raise Falha(EXIT_GIT, f"git {' '.join(args[:3])}: {proc.stderr.decode('utf-8', 'replace').strip()[:300]}")
+    return proc
+
+
+def git_texto(wt, args):
+    return git(wt, args).stdout.decode("utf-8", "replace").strip()
+
+
+def git_opcional(wt, args):
+    """Saída do git, ou None quando o comando falha (fonte indisponível)."""
+    proc = subprocess.run(["git", "-C", wt, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_env_git())
+    if proc.returncode != 0:
+        return None
+    return proc.stdout
+
+
+def gh_bruto(args, tempo=60):
+    binario = os.environ.get("FABRICA_GH_BIN", "gh")
+    try:
+        proc = subprocess.run([binario, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=tempo)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.decode("utf-8", "replace")
+
+
+def _valores_json(texto):
+    """Todos os valores JSON concatenados numa saída paginada do `gh api --paginate`."""
+    dec, i, saida = json.JSONDecoder(), 0, []
+    while i < len(texto):
+        while i < len(texto) and texto[i].isspace():
+            i += 1
+        if i >= len(texto):
+            break
+        valor, i = dec.raw_decode(texto, i)
+        saida.append(valor)
+    return saida
+
+
+def gh_objeto(rota):
+    texto = gh_bruto(["api", rota])
+    if texto is None:
+        return None
+    try:
+        vals = _valores_json(texto)
+    except ValueError:
+        return None
+    return vals[0] if len(vals) == 1 and isinstance(vals[0], dict) else None
+
+
+def gh_lista(rota, chave=None):
+    """Itens de uma rota paginada. `chave`: os itens vêm num objeto (workflow_runs). None se falhar."""
+    texto = gh_bruto(["api", "--paginate", rota])
+    if texto is None:
+        return None
+    try:
+        vals = _valores_json(texto)
+    except ValueError:
+        return None
+    itens = []
+    for v in vals:
+        if chave is not None:
+            if not isinstance(v, dict) or not isinstance(v.get(chave), list):
+                return None
+            itens.extend(v[chave])
+        elif isinstance(v, list):
+            itens.extend(v)
+        else:
+            return None
+    return itens
+
+
+def sha256_texto(texto):
+    return hashlib.sha256(texto.encode("utf-8")).hexdigest()
+
+
+def epoca(ts):
+    """Instante UTC em segundos, ou None se o texto não for o formato do GitHub."""
+    if not isinstance(ts, str) or not RE_TS.match(ts):
+        return None
+    return int(datetime.datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(
+        tzinfo=datetime.timezone.utc).timestamp())
+
+
+def _login(obj):
+    u = obj.get("user") if isinstance(obj, dict) else None
+    return u.get("login") if isinstance(u, dict) and isinstance(u.get("login"), str) else None
+
+
+# ---------------------------------------------------------------------------
+# Permissão de escrita (cache por login)
+# ---------------------------------------------------------------------------
+
+class Permissoes:
+    def __init__(self, repo):
+        self.repo, self.cache = repo, {}
+
+    def de(self, login):
+        """admin, maintain, write, triage, read, none, ou None quando a leitura falha."""
+        if not isinstance(login, str) or not re.match(r"^[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?$", login):
+            return None
+        if login not in self.cache:
+            obj = gh_objeto(f"repos/{self.repo}/collaborators/{login}/permission")
+            valor = None
+            if obj is not None:
+                for k in ("role_name", "permission"):
+                    if obj.get(k) in PERMISSOES:
+                        valor = obj[k]
+                        break
+            self.cache[login] = valor
+        return self.cache[login]
+
+
+# ---------------------------------------------------------------------------
+# Aprovação normativa (D16): evidências da timeline, nunca da branch
+# ---------------------------------------------------------------------------
+
+def _pedido_do_comentario(wt, c, caminho_spec):
+    corpo = c.get("body") or ""
+    commit = (RE_COMMIT_CITADO.search(corpo) or [None, None])[1]
+    blob = (RE_BLOB_CITADO.search(corpo) or [None, None])[1]
+    perm = RE_PERMALINK.search(corpo)
+    if commit is None and perm:
+        commit = perm.group(1)
+    if commit is not None:
+        # o blob também sai do commit citado, quando o pedido só cita o commit e o caminho da spec
+        derivado = git_opcional(wt, ["rev-parse", "--verify", "-q", f"{commit}:{perm.group(2) if perm else caminho_spec}"])
+        derivado = derivado.decode().strip() if derivado else None
+        if blob is None:
+            blob = derivado
+        elif derivado is not None and derivado != blob:
+            blob = None   # o pedido se contradiz: registro insuficiente
+    return {"comentario_id": c["id"], "criado_em": c["created_at"], "atualizado_em": c["updated_at"],
+            "commit": commit, "blob": blob}
+
+
+def montar_aprovacao(wt, repo, issue, caminho_spec, permissoes):
+    """`aprovacao` do review_input (D16/D20). null quando a timeline não pode ser lida."""
+    timeline = gh_lista(f"repos/{repo}/issues/{issue}/timeline")
+    if timeline is None:
+        return None
+    eventos = []
+    for i, e in enumerate(timeline):
+        if not isinstance(e, dict) or e.get("event") not in ("labeled", "unlabeled"):
+            continue
+        lb = e.get("label")
+        if not isinstance(lb, dict) or lb.get("name") != "spec-aprovada":
+            continue
+        t = epoca(e.get("created_at"))
+        if t is None:
+            return None
+        eventos.append((t, i, e))
+    eventos.sort(key=lambda x: (x[0], x[1]))
+    labeled = [x for x in eventos if x[2]["event"] == "labeled"]
+    if not labeled:
+        return {"evento": None, "aprovador_permissao": None, "pedido": None, "blob_existe": None,
+                "revogada": None, "substituida": None}
+    t_ev, pos_ev, ev = labeled[-1]
+    ator = (ev.get("actor") or {}).get("login") if isinstance(ev.get("actor"), dict) else None
+    evento = {"id": ev["id"] if isinstance(ev.get("id"), int) and ev["id"] > 0 else None,
+              "ator": ator if isinstance(ator, str) and ator else "", "criado_em": ev["created_at"]}
+    if not evento["ator"]:
+        evento = None   # evento sem ator legível não prova quem aprovou
+    revogada = any(x[2]["event"] == "unlabeled" and (x[0], x[1]) > (t_ev, pos_ev) for x in eventos)
+    permissao = permissoes.de(ator) if evento else None
+    comentarios = gh_lista(f"repos/{repo}/issues/{issue}/comments")
+    pedido, substituida = None, None
+    if comentarios is not None:
+        specs = []
+        for c in comentarios:
+            if not isinstance(c, dict) or not RE_MARCADOR_SPEC.match(c.get("body") or ""):
+                continue
+            tc, ta = epoca(c.get("created_at")), epoca(c.get("updated_at"))
+            if tc is None or ta is None or not isinstance(c.get("id"), int):
+                specs = None
+                break
+            specs.append((tc, c["id"], ta, c))
+        if specs is not None:
+            specs.sort(key=lambda x: (x[0], x[1]))
+            antes = [x for x in specs if x[0] < t_ev]
+            substituida = any(x[0] >= t_ev for x in specs)
+            if antes:
+                pedido = _pedido_do_comentario(wt, antes[-1][3], caminho_spec)
+    blob_existe = None
+    if pedido is not None and pedido["blob"] is not None:
+        proc = subprocess.run(["git", "-C", wt, "cat-file", "-e", f"{pedido['blob']}^{{blob}}"],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_env_git())
+        blob_existe = proc.returncode == 0
+    return {"evento": evento, "aprovador_permissao": permissao, "pedido": pedido,
+            "blob_existe": blob_existe, "revogada": revogada if evento else None,
+            "substituida": substituida}
+
+
+def montar_spec_aprovada(aprovacao):
+    """Identidade normativa histórica (D20), derivada do pedido ligado ao evento."""
+    if not aprovacao or not aprovacao.get("evento") or not aprovacao.get("pedido") \
+            or not aprovacao["pedido"].get("blob"):
+        return None   # sem evento, pedido ou blob citado não há identidade aprovada: registro insuficiente
+    ev, ped = aprovacao["evento"], aprovacao["pedido"]
+    return {"blob": ped["blob"], "comentario_id": None, "hash_conteudo": None,
+            "fonte": f"timeline: labeled spec-aprovada por {ev['ator']} em {ev['criado_em']} (pedido {ped['comentario_id']})"}
+
+
+def tabela_de_cas(texto):
+    """IDs de CA da tabela da seção "Critérios de aceite", na ordem e sem repetição."""
+    achou, ids = False, []
+    for linha in texto.splitlines():
+        if linha.startswith("## "):
+            if achou:
+                break
+            achou = linha.strip().lower().startswith("## critérios de aceite") or \
+                linha.strip().lower().startswith("## criterios de aceite")
+            continue
+        if achou:
+            m = re.match(r"^\|\s*(CA[1-9][0-9]{0,3})\s*\|", linha)
+            if m and m.group(1) not in ids:
+                ids.append(m.group(1))
+    return ids
+
+
+# ---------------------------------------------------------------------------
+# Pedidos humanos e ciclos (D14)
+# ---------------------------------------------------------------------------
+
+def coletar_pr(repo, pr):
+    """Itens do PR com o tipo, o id, o autor, o instante e o corpo. None se qualquer leitura falhar."""
+    conversa = gh_lista(f"repos/{repo}/issues/{pr}/comments")
+    reviews = gh_lista(f"repos/{repo}/pulls/{pr}/reviews")
+    linhas = gh_lista(f"repos/{repo}/pulls/{pr}/comments")
+    if conversa is None or reviews is None or linhas is None:
+        return None
+    itens = []
+    for tipo, lista, campo in (("comentario", conversa, "created_at"), ("review", reviews, "submitted_at"),
+                               ("linha", linhas, "created_at")):
+        for c in lista:
+            if not isinstance(c, dict) or not isinstance(c.get("id"), int):
+                return None
+            if tipo == "review" and not c.get(campo):
+                continue   # review pendente (rascunho): ainda não foi enviada
+            t = epoca(c.get(campo))
+            if t is None:
+                return None
+            itens.append({"tipo": tipo, "id": c["id"], "autor": _login(c) or "", "t": t, "criado_em": c[campo],
+                          "corpo": c.get("body") or ""})
+    itens.sort(key=lambda x: (x["t"], x["tipo"], x["id"]))
+    return itens
+
+
+def ancoras_do_pr(itens):
+    """Comentários `fabrica:revisar` da conversa, em ordem, com a referência de cada um."""
+    ancoras = []
+    for it in itens:
+        if it["tipo"] == "comentario" and RE_MARCADOR_REVISAR.match(it["corpo"]):
+            m = RE_LIDOS_ATE.search(it["corpo"])
+            ref = epoca(m.group(1)) if m else None
+            registros = [(g[0], int(g[1]), g[2], g[3], g[4]) for g in RE_PROCESSADO.findall(it["corpo"])]
+            ancoras.append({"t": it["t"], "id": it["id"], "ref": ref if ref is not None else it["t"],
+                            "registros": registros})
+    return ancoras
+
+
+def _usuario(it):
+    """Comentário do usuário no PR (estados.md): sem marcador `fabrica:`, e review só com corpo."""
+    if RE_MARCADOR.match(it["corpo"]):
+        return False
+    return bool(it["corpo"].strip())
+
+
+def contar_pedidos_pendentes(itens, ancoras):
+    ref = ancoras[-1]["ref"] if ancoras else None
+    return sum(1 for it in itens if _usuario(it) and (ref is None or it["t"] > ref))
+
+
+def calcular_ciclo(envs, itens, ancoras, permissoes, mod):
+    """`ciclo` (D14). Só uma solicitação válida abre o ciclo seguinte; sem ela o ciclo é o do
+    histórico, e abrir de novo o mesmo ciclo é idempotente. None se uma leitura necessária falhou."""
+    if not envs:
+        return {"id": 1, "abertura": None, "fonte": "inicial"}
+    envs = sorted(envs, key=mod._chave)
+    atual = dict(mod._ciclo_de(envs[-1]))
+    if itens is None:
+        return None
+    usados = [mod._ciclo_de(e)["abertura"] for e in envs if mod._ciclo_de(e)["abertura"]]
+    ids_usados = {u["comentario_id"] for u in usados}
+    shas_vistos = {u["sha256_corpo"] for u in usados}
+    por_chave = {(it["tipo"], it["id"]): it for it in itens}
+    # só as respostas depois da que registrou a abertura do ciclo atual são candidatas
+    corte = None
+    if atual["abertura"]:
+        for a in ancoras:
+            if any(r[1] == atual["abertura"]["comentario_id"] for r in a["registros"]):
+                corte = a["t"]
+                break
+        if corte is None:
+            corte = epoca(atual["abertura"]["criado_em"])
+    candidatos, vistos_antes = [], set(shas_vistos)
+    for k, a in enumerate(ancoras):
+        anterior = ancoras[k - 1] if k > 0 else None
+        for tipo, rid, sha, acao, commit in a["registros"]:
+            novo_lote = corte is None or a["t"] > corte
+            repetido = sha in vistos_antes
+            vistos_antes.add(sha)
+            if not novo_lote or repetido or acao != "ajuste" or commit == "-":
+                continue
+            it = por_chave.get((tipo, rid))
+            if it is None or not _usuario(it) or rid in ids_usados:
+                continue   # apagado antes da abertura, ou com marcador, ou já usado
+            if it["t"] >= a["t"] or (anterior is not None and it["t"] <= anterior["ref"]):
+                continue   # anterior à referência da âncora anterior (inclui o editado depois)
+            candidatos.append((it["t"], tipo, rid, sha, it))
+    candidatos.sort(key=lambda c: (c[0], c[1], c[2]))
+    for t, tipo, rid, sha, it in candidatos:
+        perm = permissoes.de(it["autor"])
+        if perm is None:
+            return None   # a leitura da permissão falhou: nada decide
+        if perm not in PERMISSOES_ESCRITA:
+            continue
+        return {"id": atual["id"] + 1, "fonte": "solicitacao-humana",
+                "abertura": {"comentario_id": rid, "autor": it["autor"], "criado_em": it["criado_em"],
+                             "sha256_corpo": sha}}
+    return atual
+
+
+# ---------------------------------------------------------------------------
+# Ponteiros publicados (D12/D21)
+# ---------------------------------------------------------------------------
+
+def ler_ponteiros(repo, issue, pr):
+    """Linhas `**Review Result:**` dos comentários `fabrica:revisar` da issue e do PR.
+    null se qualquer leitura falhar: uma leitura parcial nunca vira lista."""
+    fontes = [issue] + ([pr] if pr is not None and pr != issue else [])
+    achados = set()
+    for n in fontes:
+        comentarios = gh_lista(f"repos/{repo}/issues/{n}/comments")
+        if comentarios is None:
+            return None
+        for c in comentarios:
+            if not isinstance(c, dict):
+                return None
+            if RE_MARCADOR_REVISAR.match(c.get("body") or ""):
+                achados.update(RE_PONTEIRO.findall(c["body"]))
+    return [{"caminho": c, "sha256": s} for c, s in sorted(achados)]
+
+
+# ---------------------------------------------------------------------------
+# CI, política e histórico
+# ---------------------------------------------------------------------------
+
+STATUS_CI = {"queued": "queued", "in_progress": "in_progress", "completed": "completed",
+             "waiting": "queued", "pending": "queued", "requested": "queued"}
+
+
+def montar_ci(wt, repo, head):
+    lista = git_opcional(wt, ["ls-tree", "-r", "--name-only", head, "--", ".github/workflows"])
+    if lista is None:
+        return {"situacao": "indeterminado", "runs": []}
+    obrigatorio = False
+    for nome in lista.decode("utf-8", "replace").splitlines():
+        if not nome.endswith((".yml", ".yaml")):
+            continue
+        conteudo = git_opcional(wt, ["show", f"{head}:{nome}"])
+        if conteudo is None:
+            return {"situacao": "indeterminado", "runs": []}
+        if re.search(r"(?<![A-Za-z0-9_])pull_request(?![A-Za-z0-9_])", conteudo.decode("utf-8", "replace")):
+            obrigatorio = True
+    if not obrigatorio:
+        return {"situacao": "sem-ci", "runs": []}
+    runs = gh_lista(f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", chave="workflow_runs")
+    if runs is None:
+        return None
+    saida = []
+    for r in runs:
+        if not isinstance(r, dict) or STATUS_CI.get(r.get("status")) is None or not RE_SHA.match(r.get("head_sha") or "") \
+                or not isinstance(r.get("html_url"), str):
+            return None
+        concl = r.get("conclusion")
+        saida.append({"run_url": r["html_url"], "head_sha": r["head_sha"], "status": STATUS_CI[r["status"]],
+                      "conclusao": concl if isinstance(concl, str) else None})
+    saida.sort(key=lambda x: (x["run_url"], x["head_sha"]))
+    return {"situacao": "obrigatorio", "runs": saida}
+
+
+def montar_politica(wt, visibilidade):
+    """`.fabrica/revisoes.json` de `origin/main`; a política da branch do PR é ignorada."""
+    existe = subprocess.run(["git", "-C", wt, "cat-file", "-e", "origin/main:.fabrica/revisoes.json"],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_env_git()).returncode == 0
+    if not existe:
+        return None
+    bruto = git_opcional(wt, ["show", "origin/main:.fabrica/revisoes.json"])
+    try:
+        pol = json.loads(bruto.decode("utf-8")) if bruto is not None else None
+    except ValueError:
+        return None
+    if not isinstance(pol, dict) or not isinstance(pol.get("publicar"), bool):
+        return None
+    nao = pol.get("entradas_nao_sensiveis", [])
+    if not isinstance(nao, list) or not all(isinstance(x, str) and x for x in nao):
+        return None
+    return {"publicar": pol["publicar"], "visibilidade": visibilidade, "entradas_nao_sensiveis": nao}
+
+
+def ler_historico(mod, raiz, issue, serie, remoto):
+    try:
+        if remoto:
+            _, _, _, arquivos = mod.abrir_remoto(raiz, remoto)
+            envs = mod.envelopes_da_serie(arquivos, issue, serie)
+        else:
+            envs = mod.ler_locais(raiz, issue, serie)
+        mod._conferir_serie(envs)
+        return sorted(envs, key=mod._chave)
+    except mod.Falha as f:
+        raise Falha(EXIT_FONTE, f"histórico da série inacessível: {f.motivo}")
+
+
+def ler_json_arquivo(caminho):
+    try:
+        with open(caminho, "rb") as f:
+            return json.loads(f.read(4 * 1024 * 1024).decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+# ---------------------------------------------------------------------------
+# build
+# ---------------------------------------------------------------------------
+
+def cmd_build(a):
+    mod = carregar_rr()
+    wt = os.path.abspath(a.wt)
+    if not os.path.isdir(wt):
+        raise Falha(EXIT_USO, f"--wt não é um diretório: {a.wt}")
+    if a.issue < 1:
+        raise Falha(EXIT_USO, "--issue deve ser positiva")
+    if a.reserva and not RE_NONCE.match(a.reserva):
+        raise Falha(EXIT_USO, "--reserva deve ter 32 hexadecimais minúsculos")
+    nulos = []
+
+    # --- git: identidade do candidato -------------------------------------------
+    head = git_texto(wt, ["rev-parse", "HEAD"])
+    serie = git_texto(wt, ["rev-parse", "--abbrev-ref", "HEAD"])
+    if not RE_SHA.match(head) or serie == "HEAD":
+        raise Falha(EXIT_GIT, "a worktree não está numa branch com commit")
+    repo = a.repo
+    if not repo:
+        origem = git_opcional(wt, ["remote", "get-url", "origin"])
+        m = re.search(r"github\.com[:/]([A-Za-z0-9._-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?$",
+                      origem.decode().strip()) if origem else None
+        if not m:
+            raise Falha(EXIT_USO, "informe --repo <dono/nome>: o origin não é um remoto do GitHub")
+        repo = m.group(1)
+    if not RE_REPO.match(repo):
+        raise Falha(EXIT_USO, "--repo inválido")
+    git(wt, ["fetch", "-q", "origin"])
+    base_ref = a.base
+    base_sha = git_texto(wt, ["rev-parse", "--verify", f"{base_ref}^{{commit}}"])
+    merge_base = git_texto(wt, ["merge-base", "HEAD", base_ref])
+    drift = "indisponivel"
+    bin_drift = os.environ.get("FABRICA_BASE_DRIFT_BIN") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "base-drift.sh")
+    try:
+        proc = subprocess.run(["bash", bin_drift, "local", base_ref], cwd=wt, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=120)
+        linhas = proc.stdout.decode("utf-8", "replace").strip().splitlines()
+        if proc.returncode == 0 and len(linhas) == 1 and linhas[0].split() and \
+                linhas[0].split()[0] in ("em-dia", "atras-sem-sobreposicao", "sobreposicao", "conflito"):
+            drift = linhas[0].strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    status_depois = git_texto(wt, ["status", "--porcelain=v1", "--untracked-files=all"])
+    head_antes, status_antes = head, status_depois
+    if a.arvore_antes:
+        ant = ler_json_arquivo(a.arvore_antes)
+        arv = ant.get("arvore") if isinstance(ant, dict) else None
+        if isinstance(arv, dict) and RE_SHA.match(arv.get("head_antes") or "") and isinstance(arv.get("status_antes"), str):
+            head_antes, status_antes = arv["head_antes"], arv["status_antes"]
+        else:
+            raise Falha(EXIT_USO, "--arvore-antes não é um review_input com `arvore`")
+    arvore = {"head_antes": head_antes, "head_depois": head, "status_antes": status_antes,
+              "status_depois": status_depois, "temporarios_permitidos": sorted(set(a.temporario or []))}
+
+    # --- gh: projeto e visibilidade ---------------------------------------------
+    info = gh_objeto(f"repos/{repo}")
+    if info is None or not isinstance(info.get("id"), int) or not RE_REPO.match(info.get("full_name") or ""):
+        raise Falha(EXIT_FONTE, "gh api repos/{dono}/{repo} não devolveu full_name e id: `projeto` não aceita null")
+    projeto = {"repo": info["full_name"], "repo_id": info["id"]}
+    repo = projeto["repo"]
+    visib = info.get("visibility")
+    if visib not in ("private", "public", "internal"):
+        visib = ("private" if info.get("private") is True else "public" if info.get("private") is False
+                 else "desconhecida")
+
+    # --- PR ---------------------------------------------------------------------
+    pr = a.pr
+    if pr is None:
+        bruto = gh_bruto(["pr", "view", serie, "--json", "number,headRefOid", "-R", repo])
+        try:
+            dados = json.loads(bruto) if bruto else None
+        except ValueError:
+            dados = None
+        if isinstance(dados, dict) and isinstance(dados.get("number"), int) and dados["number"] > 0:
+            pr = dados["number"]
+    if pr is None:
+        nulos.append("pr")
+
+    # --- spec e CAs (git) -------------------------------------------------------
+    caminho_spec = a.spec_caminho or f"specs/SPEC-{a.issue}.md"
+    blob_atual = git_opcional(wt, ["rev-parse", "--verify", "-q", f"{head}:{caminho_spec}"])
+    blob_atual = blob_atual.decode().strip() if blob_atual else None
+    spec = {"tipo": "completa", "caminho": caminho_spec, "blob": blob_atual, "comentario_id": None,
+            "hash_conteudo": None}
+    permissoes = Permissoes(repo)
+    aprovacao = montar_aprovacao(wt, repo, a.issue, caminho_spec, permissoes)
+    spec_aprovada = montar_spec_aprovada(aprovacao)
+    alvo_cas = spec_aprovada["blob"] if spec_aprovada and spec_aprovada["blob"] and \
+        aprovacao.get("blob_existe") else blob_atual
+    cas, texto_spec = [], git_opcional(wt, ["cat-file", "blob", alvo_cas]) if alvo_cas else None
+    if texto_spec is not None:
+        cas = tabela_de_cas(texto_spec.decode("utf-8", "replace"))
+    dod_blob = None
+    if a.dod_caminho:
+        b = git_opcional(wt, ["rev-parse", "--verify", "-q", f"{head}:{a.dod_caminho}"])
+        dod_blob = b.decode().strip() if b else None
+
+    # --- custódia: rodada, tentativa, série e anterior --------------------------
+    custodia = a.custodia
+    if not custodia:
+        custodia = git_texto(wt, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
+    try:
+        raiz = mod.raiz_custodia(custodia)
+    except mod.Falha as f:
+        raise Falha(EXIT_FONTE, f.motivo)
+    envs = ler_historico(mod, raiz, a.issue, serie, a.remoto)
+    saida_rev, validos = mod.revalidar_serie(envs)
+    nonce, tentativa = None, None
+    if a.reserva:
+        try:
+            res = mod.reserva_por_nonce(raiz, a.issue, serie, a.reserva)
+        except mod.Falha as f:
+            raise Falha(EXIT_FONTE, f"reserva indisponível: {f.motivo}")
+        rodada, tentativa, nonce = res["rodada"], res["tentativa"], res["nonce"]
+    elif a.rodada:
+        rodada = a.rodada
+    elif not envs:
+        rodada = 1
+    else:
+        maior = max(e["rodada"] for e in envs)
+        rodada = maior + 1 if any(e["rodada"] == maior and est == "valido" for e, est, _ in saida_rev) else maior
+    if not 1 <= rodada <= 999:
+        raise Falha(EXIT_FONTE, "rodada fora de 1 a 999")
+    anterior = mod.selecionar_anterior(saida_rev, mod.validos_antes(validos, rodada))
+    head_anterior = anterior["head"] if anterior else None
+    if a.motivo_rodada:
+        motivo = a.motivo_rodada
+    elif not envs:
+        motivo = "primeira"
+    else:
+        raise Falha(EXIT_USO, "com histórico, o --motivo-rodada é da coordenação: informe-o")
+
+    # --- pedidos, ciclo e labels ------------------------------------------------
+    itens = coletar_pr(repo, pr) if pr is not None else None
+    ancoras = ancoras_do_pr(itens) if itens is not None else []
+    pedidos = contar_pedidos_pendentes(itens, ancoras) if itens is not None else None
+    ciclo = calcular_ciclo(envs, itens, ancoras, permissoes, mod)
+    obj_issue = gh_objeto(f"repos/{repo}/issues/{a.issue}")
+    labels = None
+    if obj_issue is not None and isinstance(obj_issue.get("labels"), list):
+        nomes = [lb.get("name") if isinstance(lb, dict) else lb for lb in obj_issue["labels"]]
+        if all(isinstance(n, str) for n in nomes):
+            labels = sorted(n for n in set(nomes) if n in LABELS_FECHADAS)
+    ponteiros = ler_ponteiros(repo, a.issue, pr)
+
+    # --- execução, ambiente, verificações, política -----------------------------
+    execucao = None
+    if a.execucao:
+        ex = ler_json_arquivo(a.execucao)
+        ee = ex.get("entrada_execucao") if isinstance(ex, dict) else None
+        if isinstance(ee, dict) and set(ee) == {"fonte", "id", "status"} and \
+                all(v is None or isinstance(v, str) for v in ee.values()) and \
+                (nonce is None or ex.get("nonce") in (None, nonce)):
+            execucao = {"fonte": ee["fonte"], "id": ee["id"], "status": ee["status"]}
+    ambiente = None
+    if a.ambiente:
+        ambiente = ler_json_arquivo(a.ambiente)
+    else:
+        iso = subprocess.run(["bash", os.path.join(os.path.dirname(os.path.abspath(__file__)), "setup-isolation.sh"),
+                              "--check", "--project", wt], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        modo = iso.stdout.decode().strip()
+        if iso.returncode == 0 and modo in ("sbx", "sem-sandbox"):
+            ambiente = {"executor": "etapa", "isolamento": modo, "ferramentas": {}, "entradas_ignoradas": [],
+                        "dependencias_externas": []}
+    if not isinstance(ambiente, dict):
+        raise Falha(EXIT_FONTE, "ambiente_atual indisponível (sem --ambiente nem setup-isolation.sh --check): o campo não aceita null")
+    verificacoes = []
+    if a.verificacoes:
+        verificacoes = ler_json_arquivo(a.verificacoes)
+        if not isinstance(verificacoes, list):
+            raise Falha(EXIT_USO, "--verificacoes deve ser uma lista JSON de evidências")
+    ci = montar_ci(wt, repo, head)
+    politica = montar_politica(wt, visib)
+
+    entrada = {
+        "kind": "review_input", "version": 1, "projeto": projeto, "issue": a.issue, "pr": pr, "serie": serie,
+        "rodada": rodada, "tentativa": tentativa, "head": head, "head_anterior": head_anterior,
+        "base": {"ref": base_ref, "sha": base_sha, "merge_base": merge_base, "drift": drift},
+        "spec": spec, "spec_aprovada": spec_aprovada, "cas_esperados": cas, "execucao": execucao,
+        "arvore": arvore, "ambiente_atual": ambiente, "dod_blob": dod_blob, "ci": ci,
+        "verificacoes_usuario": verificacoes, "pedidos_pendentes": pedidos, "labels": labels,
+        "motivo_rodada": motivo, "politica_publicacao": politica, "ciclo": ciclo,
+        "ponteiros_publicados": ponteiros, "aprovacao": aprovacao, "nonce": nonce,
+    }
+    erros = mod.Erros()
+    mod.checar_esquema_entrada(entrada, erros)
+    if erros:
+        for c, d in erros.itens:
+            say(f"fora do esquema: {c} {d}")
+        raise Falha(EXIT_FONTE, "o review_input montado não passa no esquema")
+
+    # --- orçamento: só os fatos do histórico (D23, D24) -------------------------
+    total, por_ciclo, _, nao_dem = mod.contar_correcoes_ciclos(wt, saida_rev, entrada)
+    cid = ciclo["id"] if ciclo is not None else (mod._ciclo_de(envs[-1])["id"] if envs else 1)
+    invalidas = 0
+    for env, est, _ in reversed(saida_rev):
+        if env["rodada"] != rodada or est == "valido":
+            break
+        invalidas += 1
+    orcamento = {"correcoes_total_issue": total, "correcoes_ciclo": por_ciclo.get(cid, 0),
+                 "transicoes_nao_demonstradas": nao_dem,
+                 "tentativas_invalidas_seguidas": invalidas,
+                 "escalonar_por_invalidez": invalidas >= MAX_INVALIDAS_SEGUIDAS}
+    nulos = sorted(nulos + [k for k in ("tentativa", "head_anterior", "spec_aprovada", "execucao", "dod_blob", "ci",
+                                        "pedidos_pendentes", "labels", "politica_publicacao", "ciclo",
+                                        "ponteiros_publicados", "aprovacao", "nonce", "pr") if entrada[k] is None])
+    nulos = sorted(set(nulos))
+    texto = json.dumps(entrada, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+    try:
+        with open(a.saida, "x", encoding="utf-8") as f:
+            f.write(texto)
+    except FileExistsError:
+        raise Falha(EXIT_USO, f"a saída já existe: {a.saida}")
+    except OSError as e:
+        raise Falha(EXIT_USO, f"não consegui gravar {a.saida}: {e.strerror}")
+    print(json.dumps({"saida": a.saida, "rodada": rodada, "tentativa": tentativa, "nulos": nulos,
+                      "orcamento": orcamento}, ensure_ascii=False, sort_keys=True, indent=2))
+    return EXIT_OK
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="review-input.py", description=__doc__.split("\n")[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+    b = sub.add_parser("build")
+    b.add_argument("--issue", type=int, required=True)
+    b.add_argument("--wt", required=True)
+    b.add_argument("--saida", required=True)
+    b.add_argument("--pr", type=int)
+    b.add_argument("--repo")
+    b.add_argument("--custodia")
+    b.add_argument("--remoto")
+    b.add_argument("--reserva")
+    b.add_argument("--rodada", type=int)
+    b.add_argument("--motivo-rodada", choices=MOTIVOS)
+    b.add_argument("--execucao")
+    b.add_argument("--ambiente")
+    b.add_argument("--verificacoes")
+    b.add_argument("--arvore-antes")
+    b.add_argument("--temporario", action="append")
+    b.add_argument("--spec-caminho")
+    b.add_argument("--dod-caminho")
+    b.add_argument("--base", default="origin/main")
+    try:
+        a = p.parse_args(argv)
+    except SystemExit as e:
+        return EXIT_USO if e.code else EXIT_OK
+    try:
+        return {"build": cmd_build}[a.cmd](a)
+    except Falha as f:
+        say(f.motivo)
+        return f.codigo
+
+
+if __name__ == "__main__":
+    sys.exit(main())
