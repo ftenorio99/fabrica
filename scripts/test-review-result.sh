@@ -2482,6 +2482,86 @@ prop_out="$(python3 "$raiz/scripts/test-review-gate-properties.py" 2>&1)"; prop_
 printf '%s\n' "$prop_out" | grep -E '^(FALHOU|semente=|[0-9]+/[0-9]+ verifica|[0-9]+ falhas)' | head -20
 check CA9 "enumeração exaustiva, 10.000 séries aleatórias com semente fixa, pares da matriz, P1 a P8 (determinístico)" 0 "$prop_rc"
 
+echo "== SPEC-262.4: matriz de conformidade com os ADRs 0024 e 0027 (CA25)"
+# scripts/fixtures/review-result/conformidade.json liga cada item normativo e cada CA a verificações
+# existentes (arquivo e trecho literal da descrição) ou a uma marca fechada com motivo. O validador
+# falha com item sem teste nem marca, com teste citado que não existe e com harness comprovado sem
+# evidência nativa.
+conf_py="$(cat <<'PY'
+import json, os, re, sys
+raiz, arq = sys.argv[1], sys.argv[2]
+d = json.load(open(arq, encoding="utf-8"))
+erros = []
+MARCA = re.compile(r"^(fora: #263|fora: B3|condicionado: \S.*)$")
+cache = {}
+def texto(p):
+    if p not in cache:
+        cache[p] = open(os.path.join(raiz, p), encoding="utf-8").read() if os.path.isfile(os.path.join(raiz, p)) else None
+    return cache[p]
+def conferir(rot, e):
+    ts, m, mo = e.get("testes") or [], e.get("marca"), e.get("motivo")
+    if not ts and not m:
+        erros.append(f"{rot}: sem teste nem marca")
+    if m is not None and not (isinstance(m, str) and MARCA.match(m)):
+        erros.append(f"{rot}: marca fora do formato: {m!r}")
+    if m is not None and not (isinstance(mo, str) and mo.strip()):
+        erros.append(f"{rot}: marca sem motivo")
+    for t in ts:
+        a, v = t.get("arquivo"), t.get("verificacao")
+        if not (isinstance(a, str) and re.fullmatch(r"(scripts|codex)/test-[a-z0-9-]+\.(sh|py)", a)):
+            erros.append(f"{rot}: arquivo de teste fora do formato: {a!r}"); continue
+        s = texto(a)
+        if s is None:
+            erros.append(f"{rot}: teste inexistente: {a}")
+        elif not (isinstance(v, str) and v.strip() and v in s):
+            erros.append(f"{rot}: verificação inexistente em {a}: {v!r}")
+ids = [i["id"] for i in d["itens"]]
+if len(ids) != len(set(ids)): erros.append("itens repetidos")
+obrig = ["ADR0024-S1-papeis", "ADR0024-S1-arvore", "ADR0024-S1-independencia", "ADR0024-S2-ancora", "ADR0024-S2-proveniencia",
+         "ADR0024-S2-spec", "ADR0024-S5-completa", "ADR0024-S7-achados", "ADR0024-S9-validade", "ADR0024-S9-catalogo",
+         "ADR0027-continuidade", "ADR0027-D14-SPEC134", "ADR0027-confidencialidade"] + [f"ADR0024-C{n}" for n in range(1, 30)]
+for o in obrig:
+    if o not in ids: erros.append(f"item normativo ausente: {o}")
+for i in d["itens"]: conferir(i["id"], i)
+cas = [c["ca"] for c in d["criterios"]]
+if cas != [f"CA{n}" for n in range(1, 28)]: erros.append("criterios não são CA1 a CA27, em ordem e sem repetição")
+for c in d["criterios"]: conferir(c["ca"], c)
+hs = {h["harness"]: h for h in d["harnesses"]}
+for h in ("claude-code", "opencode", "antigravity"):
+    x = hs.get(h)
+    if not x: erros.append(f"harness ausente: {h}"); continue
+    if x.get("suporte") not in ("comprovado", "nao-comprovado"): erros.append(f"{h}: suporte inválido")
+    if not (isinstance(x.get("natureza"), str) and x["natureza"]): erros.append(f"{h}: sem natureza da evidência")
+    if x.get("suporte") == "comprovado" and x.get("natureza") != "nativa-observada":
+        erros.append(f"{h}: comprovado exige evidência nativa-observada")
+print("\n".join(erros))
+PY
+)"
+conf() { python3 -I -c "$conf_py" "$raiz" "$1"; }
+cfx="$fx/conformidade.json"
+check CA25 "matriz de conformidade: todo item tem teste existente ou marca com motivo" "" "$(conf "$cfx")"
+jq '.itens[0].testes=[] | .itens[0].marca=null | .itens[0].motivo=null' "$cfx" >"$tmp/cf1.json"
+check CA25 "item sem teste nem marca: o validador falha" "ADR0024-S1-papeis: sem teste nem marca" "$(conf "$tmp/cf1.json")"
+# o texto inventado é montado pelo jq, para não existir literalmente neste arquivo, que é o citado
+jq '.itens[1].testes[0].verificacao=("verificação " + "fictícia-" + "zq9k")' "$cfx" >"$tmp/cf2.json"
+check CA25 "teste citado que não existe: o validador falha" sim "$(conf "$tmp/cf2.json" | grep -q '^ADR0024-S1-arvore: verificação inexistente' && echo sim)"
+jq '.itens[1].testes[0].arquivo="scripts/test-nao-existe.sh"' "$cfx" >"$tmp/cf3.json"
+check CA25 "arquivo de teste inexistente: o validador falha" sim "$(conf "$tmp/cf3.json" | grep -q 'teste inexistente: scripts/test-nao-existe.sh' && echo sim)"
+jq '(.itens[]|select(.id=="ADR0024-C5")|.marca)="adiado"' "$cfx" >"$tmp/cf4.json"
+check CA25 "marca fora das fechadas (fora: #263, fora: B3, condicionado: <autorização>): falha" sim "$(conf "$tmp/cf4.json" | grep -q 'ADR0024-C5: marca fora do formato' && echo sim)"
+jq '(.itens[]|select(.id=="ADR0024-C5")|.motivo)=""' "$cfx" >"$tmp/cf5.json"
+check CA25 "marca sem motivo: falha" sim "$(conf "$tmp/cf5.json" | grep -q 'ADR0024-C5: marca sem motivo' && echo sim)"
+jq 'del(.itens[]|select(.id=="ADR0024-C17"))' "$cfx" >"$tmp/cf6.json"
+check CA25 "cenário adversarial ausente da matriz: falha" "item normativo ausente: ADR0024-C17" "$(conf "$tmp/cf6.json")"
+jq '(.harnesses[]|select(.harness=="opencode")|.suporte)="comprovado"' "$cfx" >"$tmp/cf7.json"
+check CA25 "harness comprovado com evidência sintética: falha" "opencode: comprovado exige evidência nativa-observada" "$(conf "$tmp/cf7.json")"
+check CA25 "os três harnesses continuam nao-comprovado, com a natureza da evidência" "claude-code:nao-comprovado:sintetica opencode:nao-comprovado:sintetica antigravity:nao-comprovado:sintetica" \
+  "$(jq -r '[.harnesses[]|select(.harness!="codex")|"\(.harness):\(.suporte):\(.natureza)"]|join(" ")' "$cfx")"
+check CA25 "as pendências condicionadas estão marcadas (CA12, CA13, CA14, CA18, CA20, CA21, CA24, CA26, CA27)" "" \
+  "$(jq -r '.criterios[]|select(.ca|IN("CA12","CA13","CA14","CA18","CA20","CA21","CA24","CA26","CA27"))|select((.marca//"")|startswith("condicionado: ")|not)|.ca' "$cfx")"
+check CA25 "a matriz cita a SPEC normativa aprovada e o modo entregue (CA27)" "bbd3ea524019978900b0ae6842af14286e0101be 10df53b3a696fea3bb18d47507ad5389437f2fca sombra $(cat "$raiz/skills/revisar/modo-gate.txt")" \
+  "$(jq -r '"\(.spec_normativa.commit) \(.spec_normativa.blob) \(.modo_entregue)"' "$cfx") $(cat "$raiz/skills/revisar/modo-gate.txt")"
+
 echo
 echo "$((total - failures))/$total verificações passaram"
 [[ $failures -eq 0 ]]

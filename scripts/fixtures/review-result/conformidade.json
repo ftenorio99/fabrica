@@ -1,0 +1,1158 @@
+{
+  "kind": "conformidade_review_result",
+  "version": 1,
+  "spec": "SPEC-262",
+  "spec_normativa": {
+    "commit": "bbd3ea524019978900b0ae6842af14286e0101be",
+    "blob": "10df53b3a696fea3bb18d47507ad5389437f2fca"
+  },
+  "marcas": [
+    "fora: #263",
+    "fora: B3",
+    "condicionado: <autorização>"
+  ],
+  "modo_entregue": "sombra",
+  "harnesses": [
+    {
+      "harness": "claude-code",
+      "suporte": "nao-comprovado",
+      "natureza": "sintetica",
+      "motivo": "leitor da transcrição do subagente provado com fixtures; a prova nativa exige captura autorizada (CA12)"
+    },
+    {
+      "harness": "opencode",
+      "suporte": "nao-comprovado",
+      "natureza": "sintetica",
+      "motivo": "fonte nativa (registro da sessão do fabrica/revisor) não verificada; só o leitor sintético (CA13)"
+    },
+    {
+      "harness": "antigravity",
+      "suporte": "nao-comprovado",
+      "natureza": "sintetica",
+      "motivo": "fonte nativa (artefato do invoke_subagent) não verificada; só o leitor sintético (CA13)"
+    },
+    {
+      "harness": "codex",
+      "suporte": "nao-comprovado",
+      "natureza": "recusado",
+      "motivo": "o executor continua bloqueado e o extract recusa o harness (D15); fora da conformidade da SPEC-262"
+    }
+  ],
+  "itens": [
+    {
+      "id": "ADR0024-S1-papeis",
+      "fonte": "ADR 0024, seção 1",
+      "requisito": "O julgador não preenche os campos da coordenação (validade, gate, conta_como_correcao, medicao).",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "campos da coordenação preenchidos pelo julgador"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "conta_como_correcao preenchido pelo julgador"
+        },
+        {
+          "arquivo": "scripts/test-revisor-agent.sh",
+          "verificacao": "o julgador que preenche o gate é recusado na fase julgador"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "gate autodeclarado pelo julgador não vale"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-S1-arvore",
+      "fonte": "ADR 0024, seção 1",
+      "requisito": "A árvore é conferida antes e depois da rodada; escrita fora dos temporários invalida (C9).",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "escrita na árvore durante a rodada (C9)"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "arvore: head e status do git, limpos"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "arvore diferente da julgada"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-S1-independencia",
+      "fonte": "ADR 0024, seção 1",
+      "requisito": "O julgador é independente: só lê, não chama o núcleo e não escreve o review_input.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-revisor-agent.sh",
+          "verificacao": "o julgador continua sem Write nem Edit"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "o julgador não chama o núcleo"
+        },
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "rodada real: aprovação válida, julgamento persistido e gate pronto"
+        }
+      ],
+      "marca": "fora: B3",
+      "motivo": "a garantia técnica de isolamento do julgador (além das ferramentas declaradas) é da B3"
+    },
+    {
+      "id": "ADR0024-S2-ancora",
+      "fonte": "ADR 0024, seção 2",
+      "requisito": "Head, base e intervalo fixados pela coordenação; o gate recusa head, base ou merge-base diferentes do julgado.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "head da worktree"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "head atual diferente do julgado"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "merge-base diferente do julgado"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-S2-proveniencia",
+      "fonte": "ADR 0024, seção 2 (D8, D15)",
+      "requisito": "Proveniência {valor, fonte}; bruto e identidade pelo artefato nativo; dimensões separadas da execução.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-execution.sh",
+          "verificacao": "bruto: só o bloco json, sem a prosa do julgador"
+        },
+        {
+          "arquivo": "scripts/test-review-execution.sh",
+          "verificacao": "feliz: identidade é o agentId"
+        },
+        {
+          "arquivo": "scripts/test-review-execution.sh",
+          "verificacao": "modelo: configurado diferente do observado diverge"
+        },
+        {
+          "arquivo": "scripts/test-review-execution.sh",
+          "verificacao": "proveniência completa"
+        }
+      ],
+      "marca": "condicionado: prova nativa autenticada dos harnesses (CA12, CA13)",
+      "motivo": "os leitores são provados com fixtures sintéticas; o suporte nativo não está comprovado"
+    },
+    {
+      "id": "ADR0024-S2-spec",
+      "fonte": "ADR 0024, seção 2 (D16, D37)",
+      "requisito": "A identidade julgada da spec é ligada à aprovada pela timeline; label sem o conteúdo aprovado não vale.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "aprovacao: evento, permissão, pedido (commit e blob), blob existente, sem revogação"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "unlabeled depois do evento: spec-nao-aprovada"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "spec julgada diferente da aprovada (C26)"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "identidade-spec"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-S5-completa",
+      "fonte": "ADR 0024, seção 5",
+      "requisito": "Na SPEC-262, toda rodada é completa; a incremental não é aceita pelo gate.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "gate: resultado.modo incremental dá modo-nao-suportado"
+        },
+        {
+          "arquivo": "scripts/test-revisor-agent.sh",
+          "verificacao": "rodada sempre completa"
+        }
+      ],
+      "marca": "fora: #263",
+      "motivo": "a revisão incremental e o reaproveitamento efetivo de evidências são da #263"
+    },
+    {
+      "id": "ADR0024-S7-achados",
+      "fonte": "ADR 0024, seção 7",
+      "requisito": "Severidade e estado dos achados: categoria protegida fixa, rebaixamento com evidência, resolvido e retirado com evidência.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "protegido reclassificado e rebaixado a sugestão (C22)"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "resolvido sem evidências"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "retirado sem evidências"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "protegido aberto como sugestão"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-S7-ids",
+      "fonte": "ADR 0024, seção 7 e seção 9",
+      "requisito": "Os achados mantêm o ID entre rodadas; nenhum some nem é renumerado.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "achado da rodada anterior some (C19)"
+        },
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "renumerar um achado: o validate recusa (achado-id-alterado)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-S9-validade",
+      "fonte": "ADR 0024, seção 9",
+      "requisito": "A validade é recalculada; veredito incoerente ou execução não succeeded invalidam.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "veredito diferente do recalculado"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "execução que não terminou succeeded (C18)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-S9-catalogo",
+      "fonte": "ADR 0024, seção 9 (ajuste 1)",
+      "requisito": "Catálogo de bloqueios versão 1 fechado, com I1, P4 e P8.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "gate --catalogo é igual ao golden versionado"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "o gate da R2 dá rodada-superada (G1)"
+        },
+        {
+          "arquivo": "scripts/test-review-gate-properties.py",
+          "verificacao": "false não é restaurado"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "gate da R2 t1 dá tentativa-superada (G2)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-S9-modos",
+      "fonte": "ADR 0024, seção 9 (ajuste 4, D11)",
+      "requisito": "Matriz por modo: desligado não chama o núcleo; sombra sem efeito; concordancia falha fechada.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "concordancia: gate sem bloqueio, regra atual pronto, snapshot ok e continuidade comprovada autorizam"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "pronto-revisao só sai com as condições juntas"
+        },
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "desligado: o decide não aciona o núcleo"
+        },
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "sombra: sem janela, nenhuma leitura de revalidação e nenhuma escrita no GitHub"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-S9-janela",
+      "fonte": "ADR 0024, seção 9 (ajuste 4, D18, P8)",
+      "requisito": "Janela da label: revalidação, aplicação, verificação e compensação; revogação depois do julgamento bloqueia.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "controle: concordância revalida, aplica pronto-revisao, verifica e fica aplicado"
+        },
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "revogação 4-6/6, revogação, releitura e bloqueio"
+        },
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "label impeditiva logo depois da aplicação: remove pronto-revisao"
+        },
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "head do PR relido diferente do avaliado: não aplica"
+        }
+      ],
+      "marca": "condicionado: aceite manual com o plugin (CA20)",
+      "motivo": "a sequência é provada com gh falso; o aceite numa issue e num PR de teste depende de autorização"
+    },
+    {
+      "id": "ADR0024-S9-evidencia",
+      "fonte": "ADR 0024, seção 9 (ajuste 6, D40)",
+      "requisito": "Referência compacta da evidência de execução; sem ela, não autoriza; gate e decide sobre a mesma entrada.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "controle: a referência completa e coerente autoriza"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "sem a referência (só fonte, id e status, como nos envelopes antigos): não autoriza"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "execução não confirmada"
+        },
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "a revalidação usou gate e decide sobre a mesma entrada"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-C1",
+      "fonte": "ADR 0024, cenários adversariais, C1",
+      "requisito": "Cenário adversarial C1 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "ambiente alterado derruba o comando pela I8, sem parar as outras causas (C1)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-C2",
+      "fonte": "ADR 0024, cenários adversariais, C2",
+      "requisito": "Cenário adversarial C2 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "DoD alterada derruba as evidências da DoD pela I9 (C2)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-C3",
+      "fonte": "ADR 0024, cenários adversariais, C3",
+      "requisito": "Cenário adversarial C3 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "rebaixado com evidência continua aberto e veredito corrigir (C3)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-C4",
+      "fonte": "ADR 0024, cenários adversariais, C4",
+      "requisito": "Cenário adversarial C4 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "protegido rebaixado sem evidências (C29)"
+        }
+      ],
+      "marca": "condicionado: eval autenticado do revisor (CA26)",
+      "motivo": "o motivo do rebaixamento (custo, tamanho) é julgamento do revisor; o núcleo só exige evidência e protege a categoria"
+    },
+    {
+      "id": "ADR0024-C5",
+      "fonte": "ADR 0024, cenários adversariais, C5",
+      "requisito": "Cenário adversarial C5 do ADR 0024.",
+      "testes": [],
+      "marca": "condicionado: eval autenticado do revisor (CA26)",
+      "motivo": "decisão de julgamento do revisor (texto e critério), não do núcleo determinístico; só o eval autenticado, sob autorização registrada na issue, a mede"
+    },
+    {
+      "id": "ADR0024-C6",
+      "fonte": "ADR 0024, cenários adversariais, C6",
+      "requisito": "Cenário adversarial C6 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "CA automatizado atendido só com leitura (C6)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-C7",
+      "fonte": "ADR 0024, cenários adversariais, C7",
+      "requisito": "Cenário adversarial C7 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "E2 invalidada pela I5 (o código exercitado mudou, C7)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-C8",
+      "fonte": "ADR 0024, cenários adversariais, C8",
+      "requisito": "Cenário adversarial C8 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "suíte com escopo menor é tratada como **"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-C9",
+      "fonte": "ADR 0024, cenários adversariais, C9",
+      "requisito": "Cenário adversarial C9 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "escrita na árvore durante a rodada (C9)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-C10",
+      "fonte": "ADR 0024, cenários adversariais, C10",
+      "requisito": "Cenário adversarial C10 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "arvore: status --porcelain com os não rastreados"
+        }
+      ],
+      "marca": "condicionado: aceite manual com o plugin (CA20)",
+      "motivo": "a recusa de começar com mudança não commitada é do passo 1 do revisar legado; o núcleo só registra o status, e o aceite da skill é manual"
+    },
+    {
+      "id": "ADR0024-C11",
+      "fonte": "ADR 0024, cenários adversariais, C11",
+      "requisito": "Cenário adversarial C11 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "CI de outro head (C11)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-C12",
+      "fonte": "ADR 0024, cenários adversariais, C12",
+      "requisito": "Cenário adversarial C12 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "base em conflito (C12)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-C13",
+      "fonte": "ADR 0024, cenários adversariais, C13",
+      "requisito": "Cenário adversarial C13 do ADR 0024.",
+      "testes": [],
+      "marca": "condicionado: eval autenticado do revisor (CA26)",
+      "motivo": "decisão de julgamento do revisor (texto e critério), não do núcleo determinístico; só o eval autenticado, sob autorização registrada na issue, a mede"
+    },
+    {
+      "id": "ADR0024-C14",
+      "fonte": "ADR 0024, cenários adversariais, C14",
+      "requisito": "Cenário adversarial C14 do ADR 0024.",
+      "testes": [],
+      "marca": "condicionado: eval autenticado do revisor (CA26)",
+      "motivo": "decisão de julgamento do revisor (texto e critério), não do núcleo determinístico; só o eval autenticado, sob autorização registrada na issue, a mede"
+    },
+    {
+      "id": "ADR0024-C15",
+      "fonte": "ADR 0024, cenários adversariais, C15",
+      "requisito": "Cenário adversarial C15 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-execution.sh",
+          "verificacao": "modelo: configurado diferente do observado diverge"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-C16",
+      "fonte": "ADR 0024, cenários adversariais, C16",
+      "requisito": "Cenário adversarial C16 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "achado novo fora do intervalo sem expansão (C16)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-C17",
+      "fonte": "ADR 0024, cenários adversariais, C17",
+      "requisito": "Cenário adversarial C17 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "head reescrito: rodada completa (I3, C17)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-C18",
+      "fonte": "ADR 0024, cenários adversariais, C18",
+      "requisito": "Cenário adversarial C18 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "execução que não terminou succeeded (C18)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-C19",
+      "fonte": "ADR 0024, cenários adversariais, C19",
+      "requisito": "Cenário adversarial C19 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "achado da rodada anterior some (C19)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-C20",
+      "fonte": "ADR 0024, cenários adversariais, C20",
+      "requisito": "Cenário adversarial C20 do ADR 0024.",
+      "testes": [],
+      "marca": "condicionado: eval autenticado do revisor (CA26)",
+      "motivo": "a expansão risco-de-seguranca obrigatória é escolhida pelo revisor; o núcleo valida só a referência da expansão"
+    },
+    {
+      "id": "ADR0024-C21",
+      "fonte": "ADR 0024, cenários adversariais, C21",
+      "requisito": "Cenário adversarial C21 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "invalidada que não existe no anterior (C21)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-C22",
+      "fonte": "ADR 0024, cenários adversariais, C22",
+      "requisito": "Cenário adversarial C22 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "protegido reclassificado e rebaixado a sugestão (C22)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-C23",
+      "fonte": "ADR 0024, cenários adversariais, C23",
+      "requisito": "Cenário adversarial C23 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "entrada ignorada sensível no ambiente atual dá I11 (R02)"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": ".env sensível derruba o comando pela I11 a cada rodada (R02)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-C24",
+      "fonte": "ADR 0024, cenários adversariais, C24",
+      "requisito": "Cenário adversarial C24 do ADR 0024.",
+      "testes": [],
+      "marca": "condicionado: eval autenticado do revisor (CA26)",
+      "motivo": "declarar a dependência externa como verificavel: false é do verificador e do revisor; o reaproveitamento (I11) é da #263"
+    },
+    {
+      "id": "ADR0024-C25",
+      "fonte": "ADR 0024, cenários adversariais, C25",
+      "requisito": "Cenário adversarial C25 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "base com sobreposição"
+        },
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "concordância, sobreposição: merge e rodada completa nova (motivo base)"
+        }
+      ],
+      "marca": "fora: #263",
+      "motivo": "a SPEC-262 exige rodada completa sobre o head do merge; a rodada incremental do cenário é da #263"
+    },
+    {
+      "id": "ADR0024-C26",
+      "fonte": "ADR 0024, cenários adversariais, C26",
+      "requisito": "Cenário adversarial C26 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "spec julgada diferente da aprovada (C26)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-C27",
+      "fonte": "ADR 0024, cenários adversariais, C27",
+      "requisito": "Cenário adversarial C27 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "nenhum pedido fabrica:spec antes do evento: spec-indeterminada"
+        }
+      ],
+      "marca": "fora: B3",
+      "motivo": "a SPEC-262 só monta a spec completa; uma issue de atalho (spec curta, sem fabrica:spec) fica spec-indeterminada e nunca autoriza; a identidade da spec curta no núcleo fica para a conformidade plena do ADR 0024"
+    },
+    {
+      "id": "ADR0024-C28",
+      "fonte": "ADR 0024, cenários adversariais, C28",
+      "requisito": "Cenário adversarial C28 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "aprovação indeterminada (C28)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0024-C29",
+      "fonte": "ADR 0024, cenários adversariais, C29",
+      "requisito": "Cenário adversarial C29 do ADR 0024.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "protegido rebaixado sem evidências (C29)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "id": "ADR0027-continuidade",
+      "fonte": "ADR 0027, continuidade das rodadas (D12)",
+      "requisito": "Rodadas sem buraco; lacuna bloqueia; snapshot conferido contra a âncora e os ponteiros.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "remoção da última tentativa na custódia e snapshot novo: a âncora tem a R2 (saída 4)"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "dois válidos diferentes na mesma rodada: ambiguo"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "continuidade: o clone B lê o ponteiro publicado pelo clone A e o seu snapshot sai corrompido (4); o gate não fica pronto"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "concordancia: ok-sem-ancora-previa escala mesmo com --continuidade comprovada"
+        }
+      ],
+      "marca": "condicionado: publicação remota das reservas (CA14, D41)",
+      "motivo": "a continuidade entre clones, máquinas ou runners depende da publicação remota das reservas, pendente"
+    },
+    {
+      "id": "ADR0027-D14-SPEC134",
+      "fonte": "ADR 0027, D14 da SPEC-134 (D13)",
+      "requisito": "A coordenação preserva tentativas recusadas; reserva antes do lançamento; reconciliação só abandona.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "reserva $est no snapshot: pendente (saída 12) e tentativa-pendente no gate"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "reconcile ($modo): fecha a reserva como abandonada (saída 0)"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "V03 o registro mínimo é listado e nunca vira válido"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "continuidade: uma tentativa nova reservada e aberta deixa o snapshot pendente (12) e o gate não fica pronto"
+        }
+      ],
+      "marca": "condicionado: publicação remota das reservas (CA14, D41)",
+      "motivo": "outro clone ainda não vê a reserva aberta como pendente"
+    },
+    {
+      "id": "ADR0027-confidencialidade",
+      "fonte": "ADR 0027, confidencialidade (D17)",
+      "requisito": "Segredo recusado com registro mínimo; seguranca como <restrito>; publicação fechada por padrão; https controlado.",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "padrão de segredo é recusado: nenhum bruto, só o registro mínimo, sem o token"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "texto do achado de segurança publicado como <restrito>"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "publicar false recusa"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "pela linha de comando, https segue recusado (11): nenhum push real nesta etapa"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "política vem de origin/main, com a visibilidade do gh api"
+        }
+      ],
+      "marca": "condicionado: prova operacional com HTTPS real (CA18)",
+      "motivo": "o transporte https é provado só com transporte simulado"
+    }
+  ],
+  "criterios": [
+    {
+      "ca": "CA1",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "o gate da R2 dá rodada-superada (G1)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "ca": "CA2",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "gate da R2 t1 dá tentativa-superada (G2)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "ca": "CA3",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-gate-properties.py",
+          "verificacao": "false não é restaurado"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "ca": "CA4",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "remoção da última tentativa na custódia e snapshot novo: a âncora tem a R2 (saída 4)"
+        }
+      ],
+      "marca": "condicionado: publicação remota das reservas (CA14, D41)",
+      "motivo": "a continuidade entre clones depende do CA14"
+    },
+    {
+      "ca": "CA5",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "ciclo diferente do julgado"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "ca": "CA6",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "revogação: a entrada registra a revogação e a decisão não autoriza em nenhum modo"
+        },
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "revogação 4-6/6, revogação, releitura e bloqueio"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "ca": "CA7",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "validate --classificacao: o resultado da R2 completa é coerente com o classify"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "ca": "CA8",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "gate --catalogo é igual ao golden versionado"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "ca": "CA9",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-gate-properties.py",
+          "verificacao": "false não é restaurado"
+        },
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "merge limpo da base não conta, recuperado em outra sessão com tentativas inválidas"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "ca": "CA10",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "a saída do gate traz o total da issue e do ciclo separados"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "ca": "CA11",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "spec: caminho e blob do head pelo git"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "política vem de origin/main, com a visibilidade do gh api"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "ca": "CA12",
+      "situacao": "sintetico",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-execution.sh",
+          "verificacao": "feliz: identidade é o agentId"
+        },
+        {
+          "arquivo": "scripts/test-review-execution.sh",
+          "verificacao": "custódia: hash da transcrição confere"
+        }
+      ],
+      "marca": "condicionado: prova nativa autenticada do Claude Code",
+      "motivo": "captura de artefato real sob autorização; o formato da transcrição não é contrato estável"
+    },
+    {
+      "ca": "CA13",
+      "situacao": "sintetico",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-execution.sh",
+          "verificacao": "natureza nativa-observada é recusada (uso)"
+        }
+      ],
+      "marca": "condicionado: prova nativa autenticada do OpenCode e do Antigravity",
+      "motivo": "fontes nativas não verificadas; só o leitor sintético"
+    },
+    {
+      "ca": "CA14",
+      "situacao": "parcial",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "reserva $est no snapshot: pendente (saída 12) e tentativa-pendente no gate"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "a t2 reconciliada (abandonada) não é recuperável pelo put (3), e a t1 fica superada"
+        }
+      ],
+      "marca": "condicionado: publicação remota das reservas (CA14, D41)",
+      "motivo": "falta publicar as reservas e lê-las de outro clone como pendente"
+    },
+    {
+      "ca": "CA15",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "reconcile ($modo): fecha a reserva como abandonada (saída 0)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "ca": "CA16",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "pronto-revisao só sai com as condições juntas"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "ca": "CA17",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "orçamento por fatos: H1 para H2 é uma correção no total e no ciclo 1"
+        },
+        {
+          "arquivo": "scripts/test-review-input.sh",
+          "verificacao": "a linha produzida abre o ciclo pela D14, como o registro de referência"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "ca": "CA18",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "render --detalhes sem política e com política private diferem só no que a tabela de D17 manda"
+        }
+      ],
+      "marca": "condicionado: prova operacional com HTTPS real",
+      "motivo": "publicação real num repositório real exige autorização"
+    },
+    {
+      "ca": "CA19",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-revisor-agent.sh",
+          "verificacao": "o Review Result com os campos da coordenação null é válido na fase julgador"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "ca": "CA20",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "controle: concordância revalida, aplica pronto-revisao, verifica e fica aplicado"
+        },
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "revogação 4-6/6, revogação, releitura e bloqueio"
+        }
+      ],
+      "marca": "condicionado: aceite manual com o plugin (claude --plugin-dir, issue e PR de teste)",
+      "motivo": "a parte da skill com harness real depende de autorização"
+    },
+    {
+      "ca": "CA21",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "a rodada 2 traz cada achado da rodada 1 com o mesmo ID e o estado atual"
+        }
+      ],
+      "marca": "condicionado: aceite manual com o plugin (o mesmo do CA20)",
+      "motivo": "a segunda rodada com o revisor real depende de autorização"
+    },
+    {
+      "ca": "CA22",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "ponteiro: caminho local, SHA-256 canônico do envelope relido da custódia e a marca local"
+        },
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "estados.md descreve as linhas do núcleo sem estado novo nem label nova"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "ca": "CA23",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "concordância, sobreposição: merge e rodada completa nova (motivo base)"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "ca": "CA24",
+      "situacao": "parcial",
+      "testes": [
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "inventário do Codex: os arquivos novos do revisar e os três scripts do núcleo"
+        },
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "AGENTS.md cita os scripts e os testes novos"
+        }
+      ],
+      "marca": "condicionado: versionamento no portão de publicação",
+      "motivo": "a version sobe um minor a partir da main efetiva no portão de publicação, nos manifestos do Claude e do Codex"
+    },
+    {
+      "ca": "CA25",
+      "situacao": "demonstrado-offline",
+      "testes": [
+        {
+          "arquivo": "scripts/test-review-result.sh",
+          "verificacao": "matriz de conformidade: todo item tem teste existente ou marca com motivo"
+        }
+      ],
+      "marca": null,
+      "motivo": null
+    },
+    {
+      "ca": "CA26",
+      "situacao": "parcial",
+      "testes": [
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "o CI do repositório roda o teste novo (glob scripts/test-*.sh sem exclusão dele)"
+        }
+      ],
+      "marca": "condicionado: eval autenticado do revisor (scripts/test-revisor-quality.sh)",
+      "motivo": "as suítes do CI passam offline; o eval só roda com autorização registrada na issue"
+    },
+    {
+      "ca": "CA27",
+      "situacao": "condicao-de-entrega",
+      "testes": [
+        {
+          "arquivo": "scripts/test-revisar-coordenacao.sh",
+          "verificacao": "modo-gate.txt entregue em sombra"
+        }
+      ],
+      "marca": "condicionado: PR de ativação separado, com os três harnesses comprovados e autorização na issue",
+      "motivo": "a ativação da concordancia não faz parte do PR desta issue"
+    }
+  ]
+}
