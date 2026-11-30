@@ -18,6 +18,8 @@ As regras de git, idioma e segredos do projeto estão em `templates/AGENTS.md` e
 - `docs/`: manual de uso da fábrica (`docs/README.md` é o índice) e ADRs em `docs/adr/`.
 - `templates/`: arquivos copiados para os projetos (`AGENTS.md`, com as regras do projeto, `CLAUDE.md`, que importa o `AGENTS.md`, `design.md`, issue, spec). O `design.md` é o formato do design system de um projeto com interface, copiado pela primeira spec com interface. Em `templates/workflows/` ficam o workflow do dispatcher (`agente.yml`), que o `/fabrica:setup` copia para `.github/workflows/` do projeto, o modelo do CI do PR (`ci.yml`), que o `/fabrica:setup` instala num projeto sem CI e nunca sobrescreve ([guia](docs/guias/ci-do-pr.md)), o do teste de aceite do isolamento (`isolamento-aceite.yml`), copiado à mão só para o repositório de teste, e a lista de domínios liberados ao agente (`dominios-liberados.txt`), que o job lê do plugin instalado e não é copiada ([guia](docs/guias/dispatcher.md)).
 
+Os testes offline da publicação assistida rodam com `bash scripts/test-publication-check.sh`. A suíte usa Git temporário, uma API simulada e bloqueio de rede no Linux. O utilitário e a autorização separada do piloto estão no [guia de publicação assistida](docs/guias/publicacao-assistida.md).
+
 ## Escrevendo skills
 - O texto da skill é instrução para o Claude: imperativo, direto, em português.
 - O `description` do frontmatter diz o que a skill faz e quando usar; é ele que decide quando a skill é acionada.

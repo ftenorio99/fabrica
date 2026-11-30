@@ -166,7 +166,9 @@ class PreflightTest(unittest.TestCase):
 
     def snapshot(self):
         common = self.clone / ".git"
-        candidates = [common / "worktrees/42/index"]
+        candidates = [common / "worktrees/42/index", common / "worktrees/42/HEAD", common / "HEAD"]
+        if (common / "packed-refs").is_file():
+            candidates.append(common / "packed-refs")
         candidates.extend(path for folder in ("objects", "refs")
                           for path in (common / folder).rglob("*") if path.is_file())
         return {path.relative_to(common): hashlib.sha256(path.read_bytes()).digest()
@@ -174,6 +176,7 @@ class PreflightTest(unittest.TestCase):
 
     def test_ca1_complete_and_ca2_original_git_untouched(self):
         (self.worktree / "ignored.txt").write_text(SENTINEL)
+        git(self.clone, "pack-refs", "--all", "--prune")
         snapshot = self.snapshot()
         obs = self.run_preflight()
         self.assertEqual(obs.identity["spec"]["blob"], p.sha_of_blob(self.spec.read_bytes()))
@@ -270,7 +273,9 @@ class PreflightTest(unittest.TestCase):
 
     def test_ca3_quoted_or_agent_approval_is_not_a_declaration(self):
         line = self.full_approval()["body"]
-        self.set_comments(comment(11, "~~~text\n" + line + "\n~~~"), comment(12, "<!-- fabrica:spec -->\n" + line))
+        self.set_comments(comment(11, "~~~text\n" + line + "\n~~~"),
+                          comment(12, "<!-- fabrica:spec -->\n" + line),
+                          comment(13, "<!--\n" + line + "\n-->"))
         self.assert_outcome("inconclusive", "aprovacao_sem_identidade")
         item = self.full_approval()
         self.set_comments(comment(11, item["body"] + "\n" + item["body"], LATER))
@@ -489,6 +494,12 @@ class CiTest(unittest.TestCase):
         self.responses[self.log_url] = self.step_log() * 2
         self.check_ci("inconclusive", "prova_checkout_ambigua_ou_ausente")
 
+    def test_ca6_plausible_newer_run_with_unknown_origin_blocks_older_success(self):
+        self.answers = [workflows(self.run, {**self.run, "id": 51, "run_number": 11,
+                                            "created_at": LATER, "head_repository": None})]
+        self.check_ci("inconclusive", "origem_run_indeterminada")
+        self.assertNotIn(self.log_url, [path for path, _ in self.tools.calls])
+
     @staticmethod
     def missing_log():
         raise p.ObservationError("inconclusive", "fonte_indisponivel")
@@ -570,10 +581,204 @@ class CiTest(unittest.TestCase):
         self.check_ci("mismatch", "tentativa_ci_mudou")
 
     def test_ca9_prior_is_a_hint_even_with_matching_fields(self):
-        prior = {"identity": {"head_sha": self.args.head, "branch": BRANCH, "baseline_sha": self.base}}
+        prior = {"repository": {"name": p.REPO, "id": p.REPO_ID},
+                 "identity": {"head_sha": self.args.head, "branch": BRANCH, "baseline_sha": self.base}}
         self.assertEqual(self.observe(prior).identity["tested_sha"], self.tested)
         self.pr["head"]["sha"] = "e" * 40
         self.check_ci("mismatch", "head_ou_ref_do_pr_divergente", prior)
+
+class IntegrationTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name)
+        self.output = self.temp / "output"
+        self.output.mkdir(mode=0o700)
+        self.bin = self.temp / "bin"
+        self.bin.mkdir(mode=0o700)
+        fake = self.bin / "gh"
+        shutil.copy(ROOT / "scripts/fixtures/publication-check/gh.py", fake)
+        fake.chmod(0o700)
+        self.env = patch.dict(os.environ, {"GH_CONFIG_DIR": str(self.temp), "GH_TOKEN": SENTINEL})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.clock = FakeClock()
+
+    def configure(self, endpoints, extra=None):
+        import base64
+        responses = {}
+        for endpoint, value in endpoints.items():
+            value = value() if callable(value) else value
+            if isinstance(value, bytes):
+                responses[endpoint] = {"binary": base64.b64encode(value).decode("ascii")}
+            else:
+                flags = ["--paginate", "--slurp"] if isinstance(value, list) else []
+                responses[endpoint] = {"value": value, "flags": flags}
+        responses.update(extra or {})
+        (self.temp / "responses.json").write_text(json.dumps(responses, ensure_ascii=False))
+
+    def invoke(self, argv):
+        stdout = p.io.StringIO()
+        stderr = p.io.StringIO()
+        with p.contextlib.redirect_stdout(stdout), p.contextlib.redirect_stderr(stderr):
+            result = p.main(argv, tools_factory=lambda scratch: p.Tools(
+                scratch, binary_dir=(str(self.bin), "/usr/bin", "/bin")
+            ), clock=self.clock)
+        self.assertNotIn(SENTINEL, stdout.getvalue() + stderr.getvalue())
+        return result, stdout.getvalue(), stderr.getvalue()
+
+    def ca5_input(self):
+        ci = CiTest()
+        ci.setUp()
+        self.addCleanup(ci.doCleanups)
+        return ci
+
+    def ci_argv(self, ci, path, prior=None):
+        argv = ["ci", "--repo", p.REPO, "--pr", str(ci.args.pr), "--head", ci.args.head,
+                "--since", ci.args.since, "--receipt", str(path)]
+        return argv + (["--preflight-receipt", str(prior)] if prior else [])
+
+    def configure_ci(self, ci, endpoints=None):
+        query = f"{API}/actions/workflows/900/runs?head_sha={ci.args.head}&event=pull_request&per_page=100"
+        self.configure((endpoints or {}) | ci.responses, {query: {
+            "value": [workflows(ci.run)], "flags": ["--paginate", "--slurp"],
+        }})
+
+    def stored(self, path, expected):
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        data = path.read_bytes()
+        self.assertEqual(data.count(b"\n"), 1)
+        self.assertNotIn(SENTINEL.encode(), data)
+        result = json.loads(data)
+        self.assertEqual(result["exit_code"], expected)
+        self.assertEqual(result["schema_version"], 1)
+        ids = [check["id"] for check in result["checks"]]
+        self.assertEqual(ids, sorted(set(ids), key=p.PHASES.index))
+        return result
+
+    def test_ca1_ca5_ca8_ca9_end_to_end_two_modes_with_handoff_and_get_only(self):
+        pre = PreflightTest()
+        pre.setUp()
+        self.addCleanup(pre.doCleanups)
+        ci = self.ca5_input()
+        ci.args.head = pre.head
+        ci.pr["head"]["sha"] = pre.head
+        ci.pr["base"]["sha"] = pre.base
+        ci.pr.update(title=SENTINEL, body="echo " + SENTINEL)
+        ci.run["head_sha"] = ci.job["head_sha"] = pre.head
+        ci.run["html_url"] = "https://example.invalid/" + SENTINEL
+        ci.git_commit["parents"] = [{"sha": pre.base}, {"sha": pre.head}]
+        ci.responses[API + "/git/ref/heads/main"] = ref("main", pre.base)
+        pre.responses[ISSUE]["body"] = SENTINEL
+        pre.set_comments(pre.full_approval(), comment(12, SENTINEL, LATEST))
+        self.configure_ci(ci, pre.responses)
+        first = self.output / "preflight.json"
+        argv = ["preflight", "--repo", p.REPO, "--issue", "42", "--worktree", str(pre.worktree),
+                "--baseline", pre.base, "--candidate", pre.head, "--head", pre.head,
+                "--checkpoint", TAG, "--branch", BRANCH, "--remote-head", "absent",
+                "--expected-version", "0.70.0", "--version-policy", "same",
+                "--approval-comment", "11", "--receipt", str(first)]
+        snapshot = pre.snapshot()
+        self.assertEqual(self.invoke(argv)[0], 0)
+        self.assertEqual(snapshot, pre.snapshot())
+        self.stored(first, 0)
+        second = self.output / "ci.json"
+        code, report, error = self.invoke(self.ci_argv(ci, second, first))
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn(f"SHA testado {ci.tested}", report)
+        result = self.stored(second, 0)
+        self.assertEqual(result["identity"]["head_sha"], pre.head)
+        self.assertEqual(result["identity"]["tested_sha"], ci.tested)
+        self.assertEqual(result["metrics"]["poll_queries"], 2)
+        self.assertNotIn(str(self.temp), first.read_text() + second.read_text() + report)
+        calls = [json.loads(line) for line in (self.temp / "calls.jsonl").read_text().splitlines()]
+        api = [call for call in calls if call[0] == "api"]
+        self.assertEqual(len(api), result["metrics"]["api_requests"] +
+                         json.loads(first.read_bytes())["metrics"]["api_requests"])
+        self.assertTrue(all(call[:5] == ["api", "--hostname", "github.com", "--method", "GET"] for call in api))
+        self.assertEqual(sum(call[5] == API + "/pulls/69" for call in api), 2)
+        self.assertEqual(sum(call[5].endswith("/logs") for call in api), 1)
+        ci.pr["base"]["sha"] = "1" * 40
+        ci.responses[API + "/git/ref/heads/main"] = ref("main", "1" * 40)
+        self.configure_ci(ci)
+        last = self.output / "retomada.json"
+        self.assertEqual(self.invoke(self.ci_argv(ci, last, first))[0], 3)
+        self.assertEqual(self.stored(last, 3)["checks"][-1]["reason"], "recibo_preflight_divergente")
+
+    def test_ca8_invalid_input_is_rejected_before_gh_and_sanitized(self):
+        ci = self.ca5_input()
+        self.configure_ci(ci)
+        path = self.output / "ci.json"
+        argv = self.ci_argv(ci, path)
+        cases = [
+            argv + ["--" + SENTINEL],
+            [SENTINEL if value == ci.args.head else value for value in argv],
+            [LATEST if value == ci.args.since else value for value in argv],
+            self.ci_argv(ci, self.temp / "absent" / "receipt"),
+            self.ci_argv(ci, path, self.output / "absent.json"),
+        ]
+        bogus = self.output / "bogus.json"
+        bogus.write_text('{"schema_version":1,"summary":"' + SENTINEL + '"}')
+        bogus.chmod(0o600)
+        cases.append(self.ci_argv(ci, path, bogus))
+        for malformed in cases:
+            self.assertEqual(self.invoke(malformed)[0], 2)
+        self.assertFalse(path.exists())
+        self.assertFalse((self.temp / "calls.jsonl").exists())
+
+    def test_ca8_negative_result_and_child_diagnostics_are_sanitized(self):
+        ci = self.ca5_input()
+        ci.run["conclusion"] = SENTINEL
+        ci.pr.update(body=SENTINEL)
+        self.configure_ci(ci)
+        path = self.output / "ci.json"
+        code, _, error = self.invoke(self.ci_argv(ci, path))
+        self.assertEqual((code, error), (6, ""))
+        self.assertIsNone(self.stored(path, 6)["identity"]["run"]["conclusion"])
+
+    def test_ca9_exclusive_atomic_write_with_concurrent_writers(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        path = self.output / "concurrent.json"
+        barrier = Barrier(2)
+
+        def write(value):
+            with p.receipt_parent(path) as directory:
+                barrier.wait(timeout=5)
+                try:
+                    p.write_receipt(directory, path.name, {"winner": value})
+                except FileExistsError:
+                    return None
+            return value
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            winners = list(pool.map(write, (1, 2)))
+        self.assertEqual(winners.count(None), 1)
+        self.assertEqual(json.loads(path.read_bytes())["winner"], next(v for v in winners if v))
+        self.assertEqual(list(self.output.iterdir()), [path])
+
+    def test_ca9_output_existing_symlinks_and_clone_paths_are_preserved(self):
+        ci = self.ca5_input()
+        self.configure_ci(ci)
+        marker = self.output / "keep"
+        marker.write_text(SENTINEL)
+        symlink = self.output / "symlink"
+        symlink.symlink_to(marker)
+        parent_link = self.temp / "parent_link"
+        parent_link.symlink_to(self.output, target_is_directory=True)
+        (self.temp / "clone").mkdir(mode=0o700)
+        (self.temp / "clone/.git").mkdir()
+        for path in (marker, symlink, parent_link / "new", self.temp / "clone/new"):
+            with self.subTest(path=path.name):
+                self.assertEqual(self.invoke(self.ci_argv(ci, path))[0], 2)
+        self.assertEqual(marker.read_text(), SENTINEL)
+        self.assertTrue(symlink.is_symlink())
+        self.assertFalse((self.temp / "calls.jsonl").exists())
+
+    def test_offline_suite_cannot_open_network_socket(self):
+        import socket
+        with self.assertRaises(PermissionError):
+            socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 
 
 if __name__ == "__main__":
