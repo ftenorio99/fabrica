@@ -6,7 +6,7 @@ O utilitário `scripts/publication-check.py` coleta fatos em leitura. A pessoa q
 
 Use Linux, Python 3, Git, Bash e um `gh` autenticado que passe em `scripts/check-gh.sh`. A credencial precisa ter leitura de repositório, issues e Actions, incluindo jobs e logs. Chame a CLI a partir de uma **cópia confiável** da ferramenta, separada da árvore candidata. O perfil desta entrega é `github.com/ftenorio99/fabrica` com base `main` e branches de issue do próprio repositório.
 
-Crie um diretório privado de recibos com permissão `0700`, fora de qualquer clone. Informe caminhos absolutos e um nome de recibo novo a cada observação. O diretório e o arquivo de entrada de um handoff precisam pertencer ao operador. Links simbólicos e destinos existentes são recusados.
+Crie uma raiz privada de recibos com permissão `0700`, fora de qualquer clone e sob controle do operador. Informe a raiz absoluta em `--receipts-root` nos dois modos. Informe também caminhos absolutos sob essa raiz para a saída e, se usado, o recibo de preflight. Use um nome novo a cada observação. A CLI exige que a raiz, seus subdiretórios usados e o recibo de entrada pertençam ao operador e vedem acesso a grupo e outros. Links simbólicos e destinos existentes são recusados.
 
 ## Conferir o candidato
 
@@ -18,7 +18,8 @@ python3 -I /copia/confiavel/scripts/publication-check.py preflight \
   --baseline "$BASELINE" --candidate "$CANDIDATE" --head "$HEAD_PUBLICACAO" \
   --checkpoint "$CHECKPOINT" --branch "$BRANCH" --remote-head "$REMOTE_HEAD" \
   --expected-version "$VERSION" --version-policy "$VERSION_POLICY" \
-  --approval-comment "$APPROVAL_ID" --receipt "$RECIBO_PREFLIGHT"
+  --approval-comment "$APPROVAL_ID" --receipts-root "$RECEIPTS_ROOT" \
+  --receipt "$RECIBO_PREFLIGHT"
 ```
 
 O candidato e o head podem coincidir. Quando forem diferentes, o head deve ser o filho direto que muda apenas a versão nos dois manifestos. A worktree gerenciada precisa estar limpa. A CLI usa uma cópia privada dos metadados Git e valida a distribuição com o builder confiável. Um builder divergente ou formato Git fora do perfil requer conferência manual.
@@ -39,7 +40,8 @@ Capture `DESDE` em UTC com segundos antes da publicação manual. Use o mesmo in
 ```bash
 python3 -I /copia/confiavel/scripts/publication-check.py ci \
   --repo ftenorio99/fabrica --pr "$PR" --head "$HEAD_PUBLICACAO" \
-  --since "$DESDE" --receipt "$RECIBO_CI" --preflight-receipt "$RECIBO_PREFLIGHT"
+  --since "$DESDE" --receipts-root "$RECEIPTS_ROOT" \
+  --receipt "$RECIBO_CI" --preflight-receipt "$RECIBO_PREFLIGHT"
 ```
 
 A observação prova a tentativa vigente e o checkout do workflow conhecido `.github/workflows/ci.yml`, no evento `pull_request`. A API de steps entrega somente o log do checkout do job identificado na tentativa. O fallback lê uma entrada isolada do ZIP da tentativa quando ela existe no formato conhecido. O SHA testado pode ser o merge sintético do PR. Seus pais precisam ser a base e o head, nessa ordem. [Logs de steps no GitHub Actions](https://docs.github.com/en/rest/actions/workflow-jobs#download-step-logs-for-a-workflow-run-job)
@@ -59,13 +61,15 @@ A quinta falha consecutiva encerra a espera, inclusive em releituras e entre fat
 | 4 | `absent` | Conferir o disparo do CI. |
 | 5 | `pending` | Observar novamente a tentativa vigente com o mesmo início UTC. |
 | 6 | `inconclusive` | Conferir a evidência. Inclui perfil ou checkout sem prova suficiente e conclusões `skipped` ou `neutral`. |
-| 7 | `error` | Corrigir a leitura, dependência ou destino. |
+| 7 | `error` ou estado da observação se a gravação falhar | Corrigir a leitura, dependência ou destino. |
 
 O recibo tem `schema_version: 1`, modo, estado, código, identidade tipada, verificações, horários, contagens e ação sugerida. Uma observação classificada pode gerar recibo mesmo com resultado negativo. Corpo de issue ou PR, log bruto, URL assinada, ambiente e caminho local ficam fora do recibo e do relatório. Os contratos Execution Result v1, Usage Record v1 e Review Result v1 mantêm seus formatos.
 
-A CLI valida todo o recibo de preflight fornecido antes das consultas. Na escrita, sincroniza o arquivo temporário e publica o nome final por link exclusivo, com permissão `0600`. O nome passa a apontar para o JSON completo em uma única operação. A CLI reconfere a localização e a identidade do diretório imediatamente antes do link e após sincronizar os metadados. Diante de falha após o link, tenta remover a entrada que ainda aponta para o inode que ela criou e retorna `7`.
+A CLI valida os caminhos e todo o recibo de preflight fornecido antes das consultas. Na escrita, sincroniza um arquivo temporário anônimo com permissão `0600` e publica o JSON completo em uma operação de link exclusivo. Reconfere a identidade e a localização da raiz e do diretório antes do link e novamente após sincronizar o diretório. A operação requer Linux com `O_TMPFILE`, `/proc/self/fd` e um sistema de arquivos que suporte essas operações e `fsync`. Uma dependência ausente impede a confirmação.
 
-A atomicidade do link vale enquanto o sistema de arquivos estiver disponível. Uma interrupção abrupta entre o link e a sincronização do diretório, ou uma falha do sistema de arquivos durante a limpeza, pode deixar o estado do destino indeterminado. Evite mover o diretório durante a consulta. Considere a persistência confirmada pela CLI somente quando ela concluir a gravação. As identidades seguem sujeitas à releitura na retomada.
+O relatório em stdout informa `persistencia=confirmada` separadamente do resultado da observação, inclusive se ela for negativa. Uma falha durante a gravação, sincronização, validação final ou fechamento do temporário produz `persistencia=indeterminada` e saída `7`. Um JSON pode estar visível após uma falha ou interrupção entre o link e a confirmação. O temporário anônimo é liberado ao fechar seu descritor. A CLI preserva qualquer entrada no nome final, inclusive uma substituição feita por outro escritor. Em caso de incerteza, inspecione o destino e use um nome novo para observar novamente.
+
+Mantenha a raiz e o caminho até ela estáveis durante a operação. A exclusividade e a publicação atômica pressupõem essa estabilidade, e a confirmação de durabilidade depende do `fsync` do sistema de arquivos. Um processo com autoridade equivalente pode mover a raiz entre a checagem e o link e tornar um recibo visível em outro local. As verificações podem detectar a mudança, mas não impedem essa visibilidade. A suíte offline caracteriza esse limite do modelo de confiança.
 
 Para retomar, use um destino novo e leia novamente as fontes vigentes. Compare a identidade observada antes de reaproveitar uma referência de outro turno. A aprovação, a identidade do PR e a tentativa atual vêm das fontes da nova observação.
 
@@ -84,7 +88,7 @@ Cada `checks[].id` identifica uma fase e `reason` carrega um código estável. O
 | `pull_request` | `pr_conferido` registra head, base e branch. `recibo_preflight_divergente` indica conflito entre handoff e fontes atuais. |
 | `workflow` e `wait` | `workflow_conferido` registra ID e caminho. `run_ci_ausente`, `run_ci_pendente`, `consulta_ci_falhou` e `listagem_ci_incompleta` descrevem a descoberta e a espera. |
 | `checkout` | `checkout_conferido` registra SHA, job, step e blob do workflow. `perfil_workflow_desconhecido`, `prova_checkout_ambigua_ou_ausente`, `ref_checkout_divergente`, `pais_checkout_divergentes` e `conclusao_ci_insuficiente` apontam a prova que faltou ou divergiu. |
-| `recheck`, `result` e `receipt` | `fontes_revalidadas` marca a releitura. `fontes_mudaram` e `tentativa_ci_mudou` invalidam a observação. `ci_obrigatorio_falhou` registra falha comprovada e `falha_ao_gravar_recibo` identifica erro local de persistência. |
+| `recheck` e `result` | `fontes_revalidadas` marca a releitura. `fontes_mudaram` e `tentativa_ci_mudou` invalidam a observação. `ci_obrigatorio_falhou` registra falha comprovada. |
 
 ## Validação offline e medição do piloto
 

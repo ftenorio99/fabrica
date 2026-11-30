@@ -8,7 +8,6 @@ import io
 import json
 import os
 import re
-import secrets
 import selectors
 import shutil
 import signal
@@ -22,6 +21,7 @@ import zlib
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import NamedTuple
 
 REPO = "ftenorio99/fabrica"
 REPO_ID = 1437073280
@@ -1399,6 +1399,7 @@ def cli_args(argv, clock):
     for mode in (pre, ci_parser):
         mode.add_argument("--repo", required=True)
         mode.add_argument("--head", required=True)
+        mode.add_argument("--receipts-root", required=True, type=path_argument)
         mode.add_argument("--receipt", required=True, type=path_argument)
     pre.add_argument("--issue", required=True, type=integer_argument)
     pre.add_argument("--worktree", required=True, type=path_argument)
@@ -1432,89 +1433,119 @@ def cli_args(argv, clock):
     return args
 
 
-@contextlib.contextmanager
-def receipt_parent(path):
-    """Abre cada diretório sem links e ancora as operações ao pai privado."""
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    with contextlib.ExitStack() as stack:
-        directory = os.open("/", flags)
-        stack.callback(os.close, directory)
-        if not path.name:
-            raise ValueError("empty receipt name")
-        for component in path.parent.parts[1:]:
-            directory = os.open(component, flags, dir_fd=directory)
-            stack.callback(os.close, directory)
-            try:
-                os.stat(".git", dir_fd=directory, follow_symlinks=False)
-            except FileNotFoundError:
-                pass
-            else:
-                raise ValueError("receipt inside repository")
-        attrs = os.fstat(directory)
-        if attrs.st_uid != os.geteuid() or attrs.st_mode & 0o077:
-            raise ValueError("receipt directory is not private")
-        yield directory
+RECEIPT_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
-def assert_new_receipt(directory, name):
+def entry_exists(directory, name):
     try:
         os.stat(name, dir_fd=directory, follow_symlinks=False)
     except FileNotFoundError:
-        return
-    raise FileExistsError()
+        return False
+    return True
+
+
+def require_outside_git(directory):
+    if entry_exists(directory, ".git") or all(
+        entry_exists(directory, marker) for marker in ("HEAD", "objects", "config")
+    ):
+        raise ValueError("receipt inside repository")
+
+
+def require_private_directory(directory):
+    attrs = os.fstat(directory)
+    if attrs.st_uid != os.geteuid() or attrs.st_mode & 0o077:
+        raise ValueError("receipt directory is not private")
+
+
+def walk_receipt_dirs(stack, directory, parts, *, private=False):
+    for component in parts:
+        directory = os.open(component, RECEIPT_DIR_FLAGS, dir_fd=directory)
+        stack.callback(os.close, directory)
+        require_outside_git(directory)
+        if private:
+            require_private_directory(directory)
+    return directory
+
+
+@contextlib.contextmanager
+def receipt_parent(root, root_fd, path):
+    relative = path.relative_to(root)
+    if not relative.parts or ".." in relative.parts:
+        raise ValueError("invalid receipt name")
+    with contextlib.ExitStack() as stack:
+        yield walk_receipt_dirs(stack, root_fd, relative.parent.parts, private=True)
+
+
+class ReceiptDestination(NamedTuple):
+    root: Path
+    root_fd: int
+    path: Path
+    parent_fd: int
+
+
+@contextlib.contextmanager
+def receipt_destination(root, path):
+    with contextlib.ExitStack() as stack:
+        base = os.open("/", RECEIPT_DIR_FLAGS)
+        stack.callback(os.close, base)
+        require_outside_git(base)
+        root_fd = walk_receipt_dirs(stack, base, root.parts[1:])
+        require_private_directory(root_fd)
+        parent_fd = stack.enter_context(receipt_parent(root, root_fd, path))
+        yield ReceiptDestination(root, root_fd, path, parent_fd)
+
+
+def assert_new_receipt(directory, name):
+    if entry_exists(directory, name):
+        raise FileExistsError()
 
 
 def file_identity(attrs):
     return attrs.st_dev, attrs.st_ino
 
 
-def verify_receipt_location(directory, path):
-    with receipt_parent(path) as current:
-        if file_identity(os.fstat(current)) != file_identity(os.fstat(directory)):
-            raise ValueError("receipt directory changed")
+def verify_receipt_location(dest):
+    with receipt_destination(dest.root, dest.path) as current:
+        for expected, observed in ((dest.root_fd, current.root_fd),
+                                   (dest.parent_fd, current.parent_fd)):
+            if file_identity(os.fstat(expected)) != file_identity(os.fstat(observed)):
+                raise ValueError("receipt directory changed")
 
 
-def remove_published_receipt(directory, name, identity):
+@contextlib.contextmanager
+def temporary_receipt(directory):
+    # Sem nome provisório para outro escritor substituir durante a limpeza.
+    unnamed = getattr(os, "O_TMPFILE", None)
+    if unnamed is None:
+        raise OSError("anonymous receipt unsupported")
+    fd = os.open(".", unnamed | os.O_WRONLY, 0o600, dir_fd=directory)
     try:
-        attrs = os.stat(name, dir_fd=directory, follow_symlinks=False)
-    except FileNotFoundError:
-        return
-    if file_identity(attrs) == identity:
-        os.unlink(name, dir_fd=directory)
-        with contextlib.suppress(OSError):
-            os.fsync(directory)
+        yield fd
+    finally:
+        os.close(fd)
 
 
-def write_receipt(directory, path, payload):
+def write_receipt(dest, payload):
     data = (json.dumps(payload, ensure_ascii=True, separators=(",", ":"), allow_nan=False) + "\n").encode("ascii")
     if len(data) > MAX_RECEIPT:
         raise ValueError("receipt limit")
-    verify_receipt_location(directory, path)
-    os.fsync(directory)
-    temp = ".fabrica-" + secrets.token_hex(16)
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
-                 dir_fd=directory)
-    linked = False
-    try:
-        with os.fdopen(fd, "wb") as output:
-            identity = file_identity(os.fstat(output.fileno()))
-            os.fchmod(output.fileno(), 0o600)
+    verify_receipt_location(dest)
+    with temporary_receipt(dest.parent_fd) as fd:
+        with os.fdopen(fd, "wb", closefd=False) as output:
+            os.fchmod(fd, 0o600)
             output.write(data)
             output.flush()
-            os.fsync(output.fileno())
-        verify_receipt_location(directory, path)
-        os.link(temp, path.name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
-        linked = True
-        os.unlink(temp, dir_fd=directory)
-        os.fsync(directory)
-        verify_receipt_location(directory, path)
-    except BaseException:
-        if linked:
-            remove_published_receipt(directory, path.name, identity)
-        raise
-    finally:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(temp, dir_fd=directory)
+            os.fsync(fd)
+        verify_receipt_location(dest)
+        # Seguir apenas o link do kernel para o descritor que esta invocação abriu.
+        os.link(f"/proc/self/fd/{fd}", dest.path.name, dst_dir_fd=dest.parent_fd, follow_symlinks=True)
+        os.fsync(dest.parent_fd)
+        verify_receipt_location(dest)
+        entry = os.stat(dest.path.name, dir_fd=dest.parent_fd, follow_symlinks=False)
+        if (file_identity(entry) != file_identity(os.fstat(fd)) or entry.st_uid != os.geteuid()
+                or stat.S_IMODE(entry.st_mode) != 0o600):
+            raise ValueError("published receipt changed")
+        # Em caso de falha pós-link, preserve o nome público cuja posse pode ter mudado.
 
 
 def fields(value, *keys):
@@ -1583,8 +1614,8 @@ def validate_preflight_checks(checks, repo, identity):
         raise ValueError("receipt evidence")
 
 
-def load_preflight_receipt(path):
-    with receipt_parent(path) as directory:
+def load_preflight_receipt(dest, path):
+    with receipt_parent(dest.root, dest.root_fd, path) as directory:
         fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
         with os.fdopen(fd, "rb") as stream:
             attrs = os.fstat(stream.fileno())
@@ -1654,9 +1685,11 @@ def make_receipt(obs, status, started_at, started):
     }
 
 
-def report(receipt):
+def report(receipt, persistence):
     identity = receipt["identity"]
-    print(f"Publicação assistida · {receipt['mode']} · {STATUS_LABELS[receipt['status']]} ({receipt['exit_code']})")
+    print(f"Publicação assistida · {receipt['mode']} · observação · "
+          f"{STATUS_LABELS[receipt['status']]} ({receipt['exit_code']})")
+    print(f"persistencia={persistence}")
     print(f"Repositório {receipt['repository']['name']}")
     if receipt["mode"] == "preflight":
         print(f"Issue #{identity['issue']} · branch {identity['branch']}")
@@ -1682,7 +1715,8 @@ def report(receipt):
             print(f"SHA testado {identity['tested_sha']} · job {identity['job']['id']}")
     for check in receipt["checks"]:
         print(f"- {check['id']} · {check['reason'].replace('_', ' ')}")
-    print(f"Próxima ação · {receipt['next_action'].replace('_', ' ')}")
+    action = receipt["next_action"] if persistence == "confirmada" else NEXT_ACTION["error"]
+    print(f"Próxima ação · {action.replace('_', ' ')}")
 
 
 def main(argv=None, *, tools_factory=Tools, clock=Clock):
@@ -1691,19 +1725,21 @@ def main(argv=None, *, tools_factory=Tools, clock=Clock):
     with contextlib.ExitStack() as stack:
         try:
             args = cli_args(argv, clock)
-            directory = stack.enter_context(receipt_parent(args.receipt))
-            assert_new_receipt(directory, args.receipt.name)
-            prior = load_preflight_receipt(args.preflight_receipt) if (
+            dest = stack.enter_context(receipt_destination(args.receipts_root, args.receipt))
+            assert_new_receipt(dest.parent_fd, args.receipt.name)
+            prior = load_preflight_receipt(dest, args.preflight_receipt) if (
                 args.mode == "ci" and args.preflight_receipt is not None
             ) else None
         except (OSError, ValueError, RecursionError, ObservationError) as exc:
             reason = exc.reason if isinstance(exc, ObservationError) else "caminho_ou_recibo_invalido"
             print(f"Publicação assistida · entrada inválida (2) · {reason.replace('_', ' ')}")
+            print("persistencia=nao-iniciada")
             return 2
         try:
             scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="fabrica-publicacao-", dir="/tmp")))
         except OSError:
             print("Publicação assistida · erro (7) · diretório temporário indisponível")
+            print("persistencia=nao-iniciada")
             return 7
         obs = Observation(args.mode, tools_factory(scratch), initial_identity(args))
         try:
@@ -1724,16 +1760,16 @@ def main(argv=None, *, tools_factory=Tools, clock=Clock):
             obs.record("dados_indisponiveis", status=status)
         except KeyboardInterrupt:
             print("Publicação assistida · erro (7) · observação interrompida")
+            print("persistencia=nao-iniciada")
             return 7
         receipt = make_receipt(obs, status, started_at, started)
         try:
-            write_receipt(directory, args.receipt, receipt)
+            write_receipt(dest, receipt)
         except (OSError, ValueError, KeyboardInterrupt):
-            status = "error"
-            obs.stage("receipt")
-            obs.record("falha_ao_gravar_recibo", status=status)
-            receipt = make_receipt(obs, status, started_at, started)
-        report(receipt)
+            report(receipt, "indeterminada")
+            print("Saída (7) · falha ao gravar recibo")
+            return STATUS_CODES["error"]
+        report(receipt, "confirmada")
         return STATUS_CODES[status]
 
 

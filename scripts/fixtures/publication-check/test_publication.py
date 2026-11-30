@@ -846,9 +846,10 @@ class IntegrationTest(unittest.TestCase):
         self.addCleanup(ci.doCleanups)
         return ci
 
-    def ci_argv(self, ci, path, prior=None):
+    def ci_argv(self, ci, path, prior=None, *, root=None):
         argv = ["ci", "--repo", p.REPO, "--pr", str(ci.args.pr), "--head", ci.args.head,
-                "--since", ci.args.since, "--receipt", str(path)]
+                "--since", ci.args.since, "--receipts-root", str(self.output if root is None else root),
+                "--receipt", str(path)]
         return argv + (["--preflight-receipt", str(prior)] if prior else [])
 
     def configure_ci(self, ci, endpoints=None):
@@ -862,7 +863,7 @@ class IntegrationTest(unittest.TestCase):
                 "--baseline", pre.base, "--candidate", pre.head, "--head", pre.head,
                 "--checkpoint", TAG, "--branch", BRANCH, "--remote-head", "absent",
                 "--expected-version", "0.70.0", "--version-policy", "same",
-                "--approval-comment", "11", "--receipt", str(path)]
+                "--approval-comment", "11", "--receipts-root", str(self.output), "--receipt", str(path)]
 
     def stored(self, path, expected):
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
@@ -892,31 +893,49 @@ class IntegrationTest(unittest.TestCase):
         pre.responses[ISSUE]["body"] = SENTINEL
         pre.set_comments(pre.full_approval(), comment(12, SENTINEL, LATEST))
         self.configure_ci(ci, pre.responses)
-        first = self.output / "preflight.json"
+        handoffs = self.output / "handoffs"
+        handoffs.mkdir(mode=0o700)
+        first = handoffs / "preflight.json"
         snapshot = pre.snapshot()
-        self.assertEqual(self.invoke(self.preflight_argv(pre, first))[0], 0)
+        code, report, _ = self.invoke(self.preflight_argv(pre, first))
+        self.assertEqual(code, 0)
+        self.assertIn("persistencia=confirmada", report)
         self.assertEqual(snapshot, pre.snapshot())
         self.stored(first, 0)
         second = self.output / "ci.json"
         code, report, error = self.invoke(self.ci_argv(ci, second, first))
         self.assertEqual((code, error), (0, ""))
+        self.assertIn("persistencia=confirmada", report)
         self.assertIn(f"SHA testado {ci.tested}", report)
         result = self.stored(second, 0)
         self.assertEqual(result["identity"]["head_sha"], pre.head)
         self.assertEqual(result["identity"]["tested_sha"], ci.tested)
         self.assertEqual(result["metrics"]["poll_queries"], 2)
         self.assertNotIn(str(self.temp), first.read_text() + second.read_text() + report)
-        calls = [json.loads(line) for line in (self.temp / "calls.jsonl").read_text().splitlines()]
+        trace = self.temp / "calls.jsonl"
+        initial_calls = trace.read_bytes()
+        calls = [json.loads(line) for line in initial_calls.splitlines()]
         api = [call for call in calls if call[0] == "api"]
         self.assertEqual(len(api), result["metrics"]["api_requests"] +
                          json.loads(first.read_bytes())["metrics"]["api_requests"])
         self.assertTrue(all(call[:5] == ["api", "--hostname", "github.com", "--method", "GET"] for call in api))
         self.assertEqual(sum(call[5] == API + "/pulls/69" for call in api), 2)
         self.assertEqual(sum(call[5].endswith("/logs") for call in api), 1)
+
+        outside = self.temp / "preflight-outside.json"
+        shutil.copy(first, outside)
+        linked = handoffs / "preflight-link.json"
+        linked.symlink_to(first)
+        last = self.output / "retomada.json"
+        for prior in (outside, linked):
+            with self.subTest(prior=prior.name):
+                self.assertEqual(self.invoke(self.ci_argv(ci, last, prior))[0], 2)
+        self.assertEqual(trace.read_bytes(), initial_calls)
+        self.assertFalse(last.exists())
+
         ci.pr["base"]["sha"] = "1" * 40
         ci.responses[API + "/git/ref/heads/main"] = ref("main", "1" * 40)
         self.configure_ci(ci)
-        last = self.output / "retomada.json"
         self.assertEqual(self.invoke(self.ci_argv(ci, last, first))[0], 3)
         self.assertEqual(self.stored(last, 3)["checks"][-1]["reason"], "recibo_preflight_divergente")
 
@@ -941,35 +960,98 @@ class IntegrationTest(unittest.TestCase):
         self.assertFalse(path.exists())
         self.assertFalse((self.temp / "calls.jsonl").exists())
 
+    def test_ca8_receipts_root_has_no_fallback_in_either_mode(self):
+        ci = self.ca5_input()
+        pre = PreflightTest()
+        pre.setUp()
+        self.addCleanup(pre.doCleanups)
+        path = self.output / "receipt.json"
+        with patch.dict(os.environ, {"FABRICA_RECEIPTS_ROOT": str(self.output)}):
+            for args in (self.ci_argv(ci, path), self.preflight_argv(pre, path)):
+                with self.subTest(mode=args[0]):
+                    offset = args.index("--receipts-root")
+                    del args[offset:offset + 2]
+                    code, report, _ = self.invoke(args)
+                    self.assertEqual(code, 2)
+                    self.assertIn("persistencia=nao-iniciada", report)
+        self.assertFalse((self.temp / "calls.jsonl").exists())
+        self.assertFalse(path.exists())
+
+    def test_ca8_invalid_root_and_paths_fail_before_any_query(self):
+        ci = self.ca5_input()
+        self.configure_ci(ci)
+        outside = self.temp / "output-sibling"
+        shared = self.temp / "shared"
+        shared_child = self.output / "shared"
+        clone = self.temp / "clone"
+        clone_child = clone / "receipts"
+        bare = self.temp / "bare"
+        worktree = self.temp / "worktree"
+        linked_root = self.temp / "linked_root"
+        linked_child = self.output / "linked_child"
+        for path in (outside, shared, shared_child, clone, clone_child, bare, worktree):
+            path.mkdir(mode=0o700)
+        for path in (shared, shared_child):
+            path.chmod(0o770)
+        (clone / ".git").mkdir()
+        git(bare, "init", "--bare", "--template=")
+        (worktree / ".git").write_text("gitdir: ../clone/.git/worktrees/fixture\n")
+        linked_root.symlink_to(self.output, target_is_directory=True)
+        linked_child.symlink_to(outside, target_is_directory=True)
+        for root, path in (
+            (self.temp / "absent", self.temp / "absent/new.json"),
+            (shared, shared / "new.json"),
+            (self.output, shared_child / "new.json"),
+            (clone, clone / "new.json"),
+            (clone_child, clone_child / "new.json"),
+            (bare, bare / "new.json"),
+            (worktree, worktree / "new.json"),
+            (linked_root, linked_root / "new.json"),
+            (self.output, linked_child / "new.json"),
+            (self.output, outside / "new.json"),
+            (self.output, self.output / "../other.json"),
+        ):
+            with self.subTest(root=root, path=path):
+                self.assertEqual(self.invoke(self.ci_argv(ci, path, root=root))[0], 2)
+        self.assertFalse((self.temp / "calls.jsonl").exists())
+
     def test_ca8_negative_result_and_child_diagnostics_are_sanitized(self):
         ci = self.ca5_input()
         ci.run["conclusion"] = SENTINEL
         ci.pr.update(body=SENTINEL)
         self.configure_ci(ci)
         path = self.output / "ci.json"
-        code, _, error = self.invoke(self.ci_argv(ci, path))
+        code, report, error = self.invoke(self.ci_argv(ci, path))
         self.assertEqual((code, error), (6, ""))
+        self.assertIn("persistencia=confirmada", report)
         self.assertIsNone(self.stored(path, 6)["identity"]["run"]["conclusion"])
 
     def test_ca9_exclusive_atomic_write_with_concurrent_writers(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
+        ci = self.ca5_input()
+        self.configure_ci(ci)
         path = self.output / "concurrent.json"
         barrier = Barrier(2)
+        reports = []
+        write_receipt = p.write_receipt
 
-        def write(value):
-            with p.receipt_parent(path) as directory:
-                barrier.wait(timeout=5)
-                try:
-                    p.write_receipt(directory, path, {"winner": value})
-                except FileExistsError:
-                    return None
-            return value
+        def concurrent_write(dest, payload):
+            barrier.wait(timeout=8)
+            write_receipt(dest, payload)
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            winners = list(pool.map(write, (1, 2)))
-        self.assertEqual(winners.count(None), 1)
-        self.assertEqual(json.loads(path.read_bytes())["winner"], next(v for v in winners if v))
+        def invoke():
+            return p.main(self.ci_argv(ci, path), tools_factory=lambda scratch: p.Tools(
+                scratch, binary_dir=(str(self.bin), "/usr/bin", "/bin")
+            ), clock=self.clock)
+
+        with (patch.object(p, "write_receipt", concurrent_write),
+              patch.object(p, "report", lambda receipt, persistence: reports.append(persistence)),
+              p.contextlib.redirect_stdout(p.io.StringIO()), ThreadPoolExecutor(max_workers=2) as pool):
+            outcomes = [pool.submit(invoke) for _ in range(2)]
+            self.assertEqual(sorted(outcome.result() for outcome in outcomes), [0, 7])
+        self.assertCountEqual(reports, ["confirmada", "indeterminada"])
+        self.assertEqual(self.stored(path, 0)["status"], "ok")
         self.assertEqual(list(self.output.iterdir()), [path])
 
     def test_ca9_output_existing_symlinks_and_clone_paths_are_preserved(self):
@@ -1037,8 +1119,8 @@ class IntegrationTest(unittest.TestCase):
                 payload = json.loads(original)
                 alter(payload)
                 path = self.output / "incomplete.json"
-                with p.receipt_parent(path) as parent:
-                    p.write_receipt(parent, path, payload)
+                with p.receipt_destination(self.output, path) as dest:
+                    p.write_receipt(dest, payload)
                 self.assertEqual(self.invoke(self.ci_argv(ci, output, path))[0], 2)
                 self.assertFalse(trace.exists())
                 self.assertFalse(output.exists())
@@ -1050,40 +1132,86 @@ class IntegrationTest(unittest.TestCase):
         (clone / ".git").mkdir()
         moved = clone / "receipts"
         path = self.output / "receipt.json"
-        with p.receipt_parent(path) as parent:
-            p.assert_new_receipt(parent, path.name)
+        with p.receipt_destination(self.output, path) as dest:
+            p.assert_new_receipt(dest.parent_fd, path.name)
             self.output.rename(moved)
             with self.assertRaises((OSError, ValueError)):
-                p.write_receipt(parent, path, {"status": "ok"})
+                p.write_receipt(dest, {"status": "ok"})
         self.assertFalse(path.exists())
         self.assertEqual(list(moved.iterdir()), [])
 
-    def test_r1_i7_sync_failure_never_leaves_positive_receipt(self):
+    def test_i7_sync_failure_reports_indeterminate_persistence(self):
         ci = self.ca5_input()
         self.configure_ci(ci)
         fsync = os.fsync
-        for fail_at in (1, 2):
-            with self.subTest(directory_sync=fail_at):
-                path = self.output / "failed.json"
-                calls = 0
+        for directory_sync in (False, True):
+            with self.subTest(directory_sync=directory_sync):
+                path = self.output / f"failed-{directory_sync}.json"
 
-                def fail_directory_sync(fd):
-                    nonlocal calls
-                    if p.stat.S_ISDIR(os.fstat(fd).st_mode):
-                        calls += 1
-                        if calls == fail_at:
-                            raise OSError("falha de sincronização simulada")
+                def fail_sync(fd):
+                    if p.stat.S_ISDIR(os.fstat(fd).st_mode) == directory_sync:
+                        raise OSError("falha de sincronização simulada")
                     fsync(fd)
 
-                with patch.object(p.os, "fsync", fail_directory_sync):
+                with patch.object(p.os, "fsync", fail_sync):
                     code, report, _ = self.invoke(self.ci_argv(ci, path))
                 self.assertEqual(code, 7)
-                self.assertIn("falha ao gravar recibo", report)
-                self.assertFalse(path.exists())
-                self.assertEqual(list(self.output.iterdir()), [])
+                self.assertIn("persistencia=indeterminada", report)
+                self.assertNotIn("persistencia=confirmada", report)
+                if directory_sync:
+                    self.assertEqual(self.stored(path, 0)["status"], "ok")
+                else:
+                    self.assertFalse(path.exists())
+        self.assertEqual([path.name for path in self.output.iterdir()], ["failed-True.json"])
 
-    @unittest.expectedFailure  # I7 depende de uma decisão sobre quem pode mover o destino.
-    def test_r2_i7_no_visibility_between_directory_move_and_cleanup(self):
+    def test_i7_close_failure_cannot_confirm_persistence(self):
+        ci = self.ca5_input()
+        self.configure_ci(ci)
+        path = self.output / "close-error.json"
+        linked = []
+        link, close = os.link, os.close
+
+        def track_fd(source, name, **kwargs):
+            link(source, name, **kwargs)
+            linked.append(int(source.rsplit("/", 1)[-1]))
+
+        def fail_temp_close(fd):
+            close(fd)
+            if linked and fd == linked[-1]:
+                linked.pop()
+                raise OSError("falha simulada ao fechar temporário")
+
+        with patch.object(p.os, "link", track_fd), patch.object(p.os, "close", fail_temp_close):
+            code, report, _ = self.invoke(self.ci_argv(ci, path))
+        self.assertEqual(code, 7)
+        self.assertIn("persistencia=indeterminada", report)
+        self.assertEqual(self.stored(path, 0)["status"], "ok")
+
+    def test_i7_replaced_entry_is_preserved_even_on_sync_failure(self):
+        ci = self.ca5_input()
+        self.configure_ci(ci)
+        fsync = os.fsync
+        for fail_directory_sync in (False, True):
+            with self.subTest(sync_error=fail_directory_sync):
+                path = self.output / f"replacement-{fail_directory_sync}.json"
+                replacement = self.output / "other-writer.json"
+                replacement.write_text("conteúdo do outro escritor\n")
+                replacement.chmod(0o600)
+
+                def replace_at_directory_sync(fd):
+                    if p.stat.S_ISDIR(os.fstat(fd).st_mode):
+                        replacement.replace(path)
+                        if fail_directory_sync:
+                            raise OSError("falha simulada após substituição")
+                    fsync(fd)
+
+                with patch.object(p.os, "fsync", replace_at_directory_sync):
+                    code, report, _ = self.invoke(self.ci_argv(ci, path))
+                self.assertEqual(code, 7)
+                self.assertIn("persistencia=indeterminada", report)
+                self.assertEqual(path.read_text(), "conteúdo do outro escritor\n")
+
+    def test_i7_characterizes_visibility_when_equivalent_authority_moves_root(self):
         ci = self.ca5_input()
         self.configure_ci(ci)
         clone = self.temp / "clone"
@@ -1100,10 +1228,12 @@ class IntegrationTest(unittest.TestCase):
             visible.append(json.loads((moved / name).read_bytes())["status"])
 
         with patch.object(p.os, "link", move_before_link):
-            code, _, _ = self.invoke(self.ci_argv(ci, path))
+            code, report, _ = self.invoke(self.ci_argv(ci, path))
         self.assertEqual(code, 7)
-        self.assertEqual(list(moved.iterdir()), [])
-        self.assertEqual(visible, [], "o recibo ficou visível no clone antes da limpeza")
+        self.assertIn("persistencia=indeterminada", report)
+        self.assertEqual(visible, ["ok"])
+        self.assertFalse(path.exists())
+        self.assertEqual(list(moved.iterdir()), [moved / path.name])
 
     def test_offline_suite_cannot_open_network_socket(self):
         import socket
