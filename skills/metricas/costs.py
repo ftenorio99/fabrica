@@ -1083,6 +1083,8 @@ REPORT_KEYS = METRICS | frozenset((*data.SOURCES, *data.COVERAGE, *data.TIMELINE
     state technical_status time time_evidence timeline_minutes to total total_attempts total_corrections unit value wait
     wait_end wait_start whole_issue_token_basis whole_issue_tokens workflow calls
 """.split())
+CODEX_SESSION_PROFILE = "codex-cli-total_token_usage"
+CODEX_SESSION_SEMANTICS = f"cumulative:{CODEX_SESSION_PROFILE}"
 REPORT_LITERALS = {
     "basis": {"identified", "unidentified", "combined_observations"},
     "coverage_basis": {"explicit_inventory", "workflow_history"},
@@ -1098,7 +1100,7 @@ REPORT_LITERALS = {
         *data.SOURCES, *data.ADAPTERS, "artifact", "custo", "medicao-v1", "derived_legacy",
         "inventory", "occurrence", "corroborated", "configuration", "operator", "native", "receipt", "coordination",
     },
-    "source_profile": {"codex-cli-total_token_usage", "codex-exec-0.172.0"},
+    "source_profile": {CODEX_SESSION_PROFILE, "codex-exec-0.172.0"},
     "profile": {"codex-exec-0.172.0"},
     "stage": data.STAGES, "technical_status": data.STATUSES, "review_status": data.REVIEWS,
     "unit": {"occurrence", "stage", "tokens", "ms", "s", "tools", "calls", "currency_unknown"},
@@ -1135,6 +1137,19 @@ class ReportProjection:
         if key not in aliases:
             aliases[key] = f"{kind}~{len(aliases) + 1}"
         return aliases[key]
+
+    @staticmethod
+    def contextual_literal(record, path, field):
+        value = record[field]
+        if field in data.SOURCES and path == ("issues", "collection"):
+            return data.selection(value, data.COVERAGE)
+        if (field == "semantics" and path == ("issues", "occurrences", "measurements")
+                and value == CODEX_SESSION_SEMANTICS and record.get("scope") == "session"
+                and record.get("source") == "session_snapshot"):
+            native = data.selection(record.get("native_name"), data.SNAPSHOT_COUNTERS)
+            if native and data.SNAPSHOT_COUNTERS[native] == record.get("name"):
+                return value
+        return None
 
     def text(self, value, path):
         field = path[-1] if path else ""
@@ -1179,7 +1194,8 @@ class ReportProjection:
             return self.label(value.kind, value.key)
         if isinstance(value, dict):
             # A projeção não copia chaves arbitrárias, inclusive dentro dos vetores.
-            return {key: self.apply(value[key], (*path, key)) for key in sorted(value) if key in REPORT_KEYS}
+            return {key: self.contextual_literal(value, path, key) or self.apply(value[key], (*path, key))
+                    for key in sorted(value) if key in REPORT_KEYS}
         if isinstance(value, list):
             return [self.apply(item, path) for item in value]
         if isinstance(value, str):
@@ -1217,6 +1233,12 @@ def text_series(measures):
         yield "- " + body
 
 
+def has_canonical_snapshot_semantics(occurrence):
+    return occurrence["snapshot"] is not None and any(
+        measure["semantics"] == CODEX_SESSION_SEMANTICS for measure in occurrence["measurements"]
+    )
+
+
 def render_text(report):
     lines = ["# Diagnóstico de métricas", ""]
     for selection in report["periods"]:
@@ -1247,8 +1269,9 @@ def render_text(report):
                 native = {item["native_name"]: item["value"] for item in occurrence["measurements"]
                           if item["native_name"] and item["value"] is not None}
                 labels = ", ".join(f"{key}={value}" for key, value in sorted(native.items()))
+                semantics = f" [{CODEX_SESSION_SEMANTICS}]" if has_canonical_snapshot_semantics(occurrence) else ""
                 lines.append(f"- Observação cumulativa · {observation['observed_at'] or 'instante não informado'}"
-                             f" · {labels or 'não medido'}")
+                             f" · {labels or 'não medido'}{semantics}")
         for snapshot in issue["session_snapshots"]:
             counters = snapshot.get("native_counters") or {}
             lines.append(f"- Snapshot de sessão · {snapshot.get('observed_at') or 'instante não informado'}"
@@ -1300,6 +1323,12 @@ SUMMARY_SERIES = 5
 SUMMARY_GROUPS = 3
 
 
+def summary_project(label, repo_id):
+    if data.integer(repo_id, 1) is not None:
+        return f"{label} (repo_id={repo_id})"
+    return label
+
+
 def summary_candidates(report, *, duration):
     cohorts = defaultdict(list)
     dimensions = {"project", "stage"} if duration else {"project", "stage", "runtime", "model"}
@@ -1331,7 +1360,7 @@ def summary_series(report, *, duration):
         ))
         for group, row in ordered[:SUMMARY_GROUPS]:
             dimensions = group["dimensions"]
-            identity = [dimensions["project"], dimensions["stage"]]
+            identity = [summary_project(dimensions["project"], dimensions.get("project_id")), dimensions["stage"]]
             if not duration:
                 identity.extend(dimensions[field] or "não informado" for field in ("runtime", "model"))
             if group["period"]:
@@ -1371,7 +1400,8 @@ def render_summary(report):
             lines.append(f"- Período {selection['period']} · {selection['issues']} issues · seleção {state}")
     for issue in issues[:SUMMARY_ISSUES]:
         c = issue["coverage"]["stages"]
-        lines.append(f"- {issue['project']['repo']}#{issue['issue']} · total integral "
+        project = summary_project(issue["project"]["repo"], issue["project"]["repo_id"])
+        lines.append(f"- {project}#{issue['issue']} · total integral "
                      f"{text_value(issue['whole_issue_tokens'])} · cobertura por etapa {text_coverage(c)}"
                      f" · ocorrências {issue['coverage']['occurrences']['expected']}")
     lines.append(f"- Issues sem linha individual no resumo {max(0, len(issues) - SUMMARY_ISSUES)}")
@@ -1392,9 +1422,11 @@ def render_summary(report):
     snapshots = sum(len(issue["session_snapshots"]) for issue in issues)
     lines.extend(("", "## Detalhes disponíveis", "",
                   f"- Medidas de grupo omitidas {group_metrics - shown_tokens - shown_durations}"
-                  f" · comparações detalhadas {len(report['comparisons'])} · séries de sessão {snapshots}",
-                  "- Consulte a mesma coleta com `--format text` sem `--summary` para o texto detalhado"
-                  " ou `--format json` para a auditoria estruturada."))
+                  f" · comparações detalhadas {len(report['comparisons'])} · séries de sessão {snapshots}"))
+    if any(has_canonical_snapshot_semantics(row) for issue in issues for row in issue["occurrences"]):
+        lines.append(f"- Semântica dos snapshots Codex de sessão · {CODEX_SESSION_SEMANTICS}")
+    lines.append("- Consulte a mesma coleta com `--format text` sem `--summary` para o texto detalhado"
+                 " ou `--format json` para a auditoria estruturada.")
     return "\n".join(lines) + "\n"
 
 

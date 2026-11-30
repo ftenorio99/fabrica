@@ -807,5 +807,107 @@ class Confidentiality(unittest.TestCase):
         self.assertIn("conhecido 117000",summary)
 
 
+class SemanticProjectionRegressions(unittest.TestCase):
+    def test_ca9_collection_preserves_only_contextual_states(self):
+        sentinel = "fixture-ca12-invalid-collection-state"
+        issues = []
+        states = (*source.COVERAGE, sentinel, None, True, ["complete"])
+        for number, state in enumerate(states, 1):
+            collection = dict.fromkeys(source.SOURCES, state)
+            issues.append(row(issue=number, collection=collection, closed_at="2026-11-29T18:00:00Z"))
+        result = cli(bundle(*issues, periods=["2026-11-29..2026-11-29","2026-11-30..2026-11-30"]))
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        report = json.loads(result.stdout)
+        self.assertEqual(len(report["issues"]),len(states))
+        for issue, state in zip(report["issues"], (*source.COVERAGE, *("unavailable",)*4)):
+            self.assertEqual(issue["collection"], dict.fromkeys(source.SOURCES, state))
+        self.assertEqual([period["complete"] for period in report["periods"]],[False,None])
+        self.assertNotIn(sentinel, result.stdout.decode())
+
+        # Fora do contrato, o mesmo texto continua sendo um identificador.
+        projector = costs.ReportProjection()
+        data = {"issues":[{"collection":{"timeline":sentinel}, "milestone":"complete",
+                           "occurrences":[{"execution_id":"partial","session_id":"unavailable"}]}]}
+        projected, = projector.apply(data)["issues"]
+        self.assertNotIn(sentinel, json.dumps(projected))
+        self.assertRegex(projected["collection"]["timeline"],r"^rotulo~[0-9]+$")
+        self.assertRegex(projected["milestone"],r"^marco~[0-9]+$")
+        occurrence, = projected["occurrences"]
+        self.assertRegex(occurrence["execution_id"],r"^execucao~[0-9]+$")
+        self.assertRegex(occurrence["session_id"],r"^sessao~[0-9]+$")
+
+    def test_ca9_summary_distinguishes_stable_project_ids(self):
+        slug = "fixture-private/same-slug"
+        inputs = [row(project={"repo":slug, "repo_id":repo_id}, artifacts=[
+            artifact("claude_measurement", {"usage":{"input_tokens":value},
+                     "duration_ms":value * 1000,"coverage":"complete"},
+                     ref="same-source", stage="spec", scope="stage_window", execution_id="same-run"),
+        ]) for repo_id, value in ((1, 5),(2, 9))]
+        document = bundle(*inputs)
+        full = cli(document)
+        text = cli(document,"text")
+        summary = cli(document,"summary")
+        for result in (full,text,summary):
+            self.assertEqual((result.returncode,result.stderr),(0,b""))
+            self.assertNotIn(slug,result.stdout.decode())
+        report = json.loads(full.stdout)
+        identifiers = {i["project"]["repo_id"]:i["project"]["repo"] for i in report["issues"]}
+        self.assertEqual(set(identifiers),{1,2})
+        self.assertEqual([series(i,"input")["known_sum"] for i in report["issues"]],[5,9])
+        output = summary.stdout.decode()
+        for repo_id,value in ((1,5),(2,9)):
+            label = f"{identifiers[repo_id]} (repo_id={repo_id})"
+            self.assertIn(f"{label}#253",output)
+            self.assertTrue(any(label in line and f"conhecido {value} ·" in line
+                                for line in output.splitlines()))
+            self.assertTrue(any(label in line and f"conhecido {value * 1000} ·" in line
+                                for line in output.splitlines()))
+        for fmt, result in (("json",full),("text",text),("summary",summary)):
+            self.assertEqual(cli(bundle(*reversed(inputs)),fmt).stdout,result.stdout)
+
+    def test_ca14_snapshot_keeps_canonical_semantics_without_publishing_arbitrary_profile(self):
+        native = "codex-cli-total_token_usage"
+        semantics = f"cumulative:{native}"
+        private_profile = f"{native}-fixture-ca12-arbitrary-profile"
+        private_counter = "fixture-ca12-arbitrary-native-name"
+        historical = json.loads(Path(__file__).with_name("historico-253.json").read_bytes())
+        issue = historical["issues"][0]
+        issue["artifacts"].append(artifact("session_snapshot", {
+            "source_profile":private_profile, "session_id":"private-fixture-session",
+            "generation":"g", "sequence":1, "observed_at":"2026-11-29T20:30:00Z",
+            "tokens":{"total_tokens":7,private_counter:99},
+        },ref="private-session"))
+        full = cli(historical)
+        text = cli(historical,"text")
+        summary = cli(historical,"summary")
+        for result in (full,text,summary):
+            self.assertEqual((result.returncode,result.stderr),(0,b""))
+            for private in (private_profile,private_counter,"private-fixture-session"):
+                self.assertNotIn(private,result.stdout.decode())
+        reported = json.loads(full.stdout)["issues"][0]
+        snapshots = [item for item in reported["occurrences"] if item["snapshot"]]
+        known = [item for item in snapshots if item["snapshot"]["source_profile"] == native]
+        self.assertEqual(len(known),2)
+        self.assertTrue(all(m["semantics"]==semantics for item in known for m in item["measurements"]))
+        totals = [m["value"] for item in known for m in item["measurements"] if m["name"] == "reported_total"]
+        self.assertEqual(sorted(totals),[1536929,3919126])
+        self.assertIn(semantics,text.stdout.decode())
+        self.assertIn(semantics,summary.stdout.decode())
+        arbitrary = next(item for item in snapshots if item not in known)
+        self.assertRegex(arbitrary["snapshot"]["source_profile"],r"^perfil~[0-9]+$")
+        self.assertTrue(all(m["semantics"].startswith("semantica~") for m in arbitrary["measurements"]))
+        projected = costs.ReportProjection().apply({
+            "issues":[{"occurrences":[{"measurements":[
+                {"semantics":semantics,"scope":"process","source":"claude_measurement",
+                 "name":"input","native_name":"input_tokens"},
+            ]}]}]
+        })
+        measured = projected["issues"][0]["occurrences"][0]["measurements"][0]
+        self.assertRegex(measured["semantics"],r"^semantica~[0-9]+$")
+        for fmt, result in (("json",full),("text",text),("summary",summary)):
+            issue["artifacts"].reverse()
+            self.assertEqual(cli(historical,fmt).stdout,result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
