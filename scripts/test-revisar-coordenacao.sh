@@ -470,7 +470,63 @@ check CA24 "paridade: os harnesses da coordenação são os do extract, e o Code
   "$(python3 -I -c 'import re,sys;s=open(sys.argv[1]).read();print("sim" if re.search(r"HARNESSES = \(\"claude-code\", \"opencode\", \"antigravity\"\)",s) else "não")' "$raiz/scripts/review-execution.py" | grep -q sim && tem "$tc" '--harness claude-code' '`--harness opencode` ou `--harness antigravity`' 'No Codex, o `extract` recusa o harness')"
 check CA24 "paridade: o OpenCode lê o revisor e as skills do próprio repositório (sem cópia a manter)" sim \
   "$(grep -q 'join(root, "agents", "revisor.md")' "$raiz/opencode/server.ts" && grep -q 'join(root, "skills", folder, "SKILL.md")' "$raiz/opencode/server.ts" && echo sim)"
-check CA24 "versão do plugin inalterada nesta etapa (reservada ao portão de publicação)" 0.70.0 "$(jq -r .version "$raiz/.claude-plugin/plugin.json")"
+
+# CA24: a `version` só sobe no portão de publicação, um minor acima da `main` efetiva. Antes dele, os dois
+# manifestos (Claude e Codex) têm a mesma `version`, igual à da `main` já integrada à branch: a do merge-base
+# com a `main` mais recente conhecida (origin/main ou main). A base vem do Git, nunca de um literal da versão
+# corrente, para a verificação sobreviver à `main` avançando. Sem a `main` no histórico local (o clone raso do
+# CI), não há base: só a paridade é conferida, e o incremento fica com o publication-check do portão.
+versao_vs_base() { # versao_vs_base <repo>: igual <v> | incremento <base> <head> | divergente <claude> <codex> | sem-base
+  local r="$1" c x ref mb base="" v
+  c="$(jq -r .version "$r/.claude-plugin/plugin.json")"; x="$(jq -r .version "$r/codex/plugin.json")"
+  [[ "$c" == "$x" ]] || { echo "divergente $c $x"; return; }
+  for ref in refs/remotes/origin/main refs/heads/main; do
+    mb="$(git -C "$r" merge-base HEAD "$ref" 2>/dev/null)" || continue
+    if [[ -z $base ]] || git -C "$r" merge-base --is-ancestor "$base" "$mb"; then base="$mb"; fi
+  done
+  [[ -n $base ]] || { echo sem-base; return; }
+  v="$(git -C "$r" show "$base:.claude-plugin/plugin.json" | jq -r .version)"
+  [[ "$c" == "$v" ]] && echo "igual $c" || echo "incremento $v $c"
+}
+vb="$(versao_vs_base "$raiz")"
+if [[ $vb == sem-base ]]; then
+  check CA24 "versão: manifestos em paridade; sem a main no histórico local, o incremento fica com o portão de publicação" sem-base "$vb"
+else
+  check CA24 "versão do plugin inalterada antes do portão de publicação: a da main integrada, nos dois manifestos" \
+    "igual $(jq -r .version "$raiz/.claude-plugin/plugin.json")" "$vb"
+fi
+
+# A mesma verificação sobre um repositório sintético, com versões fictícias (desacopladas da versão da fabrica).
+vr="$tmp/versao"; git init -q -b main "$vr"; mkdir -p "$vr/.claude-plugin" "$vr/codex"
+manifestos() { # manifestos <claude> [codex]
+  printf '{"name":"fabrica","version":"%s"}\n' "$1" >"$vr/.claude-plugin/plugin.json"
+  printf '{"name":"fabrica","version":"%s"}\n' "${2:-$1}" >"$vr/codex/plugin.json"
+}
+commit_vr() { git -C "$vr" add -A && git -C "$vr" commit -qm "$1"; }
+manifestos 2.9.9; commit_vr base
+git -C "$vr" switch -qc feat/1-x; echo x >"$vr/x"; commit_vr feat
+check CA24 "fixture: branch que não mexe na versão fica igual à base" "igual 2.9.9" "$(versao_vs_base "$vr")"
+manifestos 2.10.0
+check CA24 "fixture: incremento antes do portão é recusado, mesmo com os dois manifestos iguais" "incremento 2.9.9 2.10.0" "$(versao_vs_base "$vr")"
+manifestos 2.9.9 2.10.0
+check CA24 "fixture: manifestos do Claude e do Codex divergentes são recusados" "divergente 2.9.9 2.10.0" "$(versao_vs_base "$vr")"
+git -C "$vr" checkout -q -- .
+git -C "$vr" switch -q main; manifestos 2.10.0; commit_vr "main 2.10.0"; git -C "$vr" switch -q feat/1-x
+check CA24 "fixture: a main avançou sem integração; a base é o merge-base, não a ponta da main" "igual 2.9.9" "$(versao_vs_base "$vr")"
+git -C "$vr" merge -q --no-edit main
+check CA24 "fixture: depois de integrar a main, a versão herdada dela passa" "igual 2.10.0" "$(versao_vs_base "$vr")"
+nova="$(git -C "$vr" rev-parse main)" velha="$(git -C "$vr" rev-parse main~1)"
+git -C "$vr" update-ref refs/remotes/origin/main "$nova"; git -C "$vr" update-ref refs/heads/main "$velha"
+check CA24 "fixture: main local desatualizada; vale o merge-base mais recente (origin/main)" "igual 2.10.0" "$(versao_vs_base "$vr")"
+git -C "$vr" update-ref refs/remotes/origin/main "$velha"; git -C "$vr" update-ref refs/heads/main "$nova"
+check CA24 "fixture: origin/main desatualizada; vale o merge-base mais recente (main)" "igual 2.10.0" "$(versao_vs_base "$vr")"
+manifestos 2.11.0
+check CA24 "fixture: incremento depois da integração também é recusado" "incremento 2.10.0 2.11.0" "$(versao_vs_base "$vr")"
+git -C "$vr" checkout -q -- .
+git -C "$vr" update-ref -d refs/heads/main; git -C "$vr" update-ref -d refs/remotes/origin/main
+check CA24 "fixture: sem a main no histórico local (clone raso), não há base" sem-base "$(versao_vs_base "$vr")"
+manifestos 2.10.0 2.10.1
+check CA24 "fixture: sem base, a divergência dos manifestos continua recusada" "divergente 2.10.0 2.10.1" "$(versao_vs_base "$vr")"
 
 echo
 echo "$((total - failures))/$total verificações passaram"
