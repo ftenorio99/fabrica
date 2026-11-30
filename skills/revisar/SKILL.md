@@ -126,12 +126,16 @@ A cada head novo (correções do passo 2 ou do passo 4), publique de novo e subs
 
 Se já existir PR da branch (`gh pr view`), inclusive o rascunho do passo 3, atualize a descrição em vez de abrir outro. Senão, `gh pr create --body-file <arquivo>`:
 
-- **Título:** `<tipo da triagem>: <descrição curta em português>`, no padrão de commits das regras do projeto (`AGENTS.md`; num projeto ainda não migrado, `CLAUDE.md`), porque vira a mensagem do squash.
+- **Título:** `<tipo da triagem>: <descrição curta em português>`, no padrão de commits das regras do projeto (`AGENTS.md`; num projeto ainda não migrado, `CLAUDE.md`), porque vira a mensagem do squash. Quando houver efeito para quem usa, descreva-o, como em `fix: mantém o horário da tarefa ao trocar de fuso`. Se a mudança for exclusivamente técnica, de infraestrutura ou de testes, descreva o efeito técnico verificável. Em todos os casos, mencione apenas efeitos demonstrados.
+- Ao escrever o **Resumo**, comece pelo problema original, a partir da issue, em uma ou duas frases. Depois, explique em uma ou duas frases como a mudança resolve o problema. Evite listas de arquivos, inventários de funções, repetição do diff, jargão desnecessário e benefícios sem evidência. Cite a spec na linha `**Spec:**` do modelo.
+  - **Exemplo ruim** — Altera `TaskForm`, atualiza `saveTask()` e ajusta os testes.
+  - **Exemplo bom** — Ao trocar de fuso, uma tarefa agendada para as 9h passa a aparecer em outro horário. A correção mantém as 9h no fuso escolhido.
 - **Corpo:**
 
   ```markdown
   ## Resumo
-  <O que muda, em duas a quatro frases, citando a spec.>
+  <Problema original da issue, em uma ou duas frases.>
+  <Como a mudança resolve o problema, em uma ou duas frases.>
 
   **Spec:** `specs/SPEC-<nº>.md` (no atalho, o link do comentário de triagem com a spec curta) · **ADR:** <se houver>
 
