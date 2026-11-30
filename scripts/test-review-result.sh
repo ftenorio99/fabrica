@@ -821,7 +821,7 @@ PY
 check CA15 "AGENTS.md cita o script e o teste" "sim" \
   "$(grep -q 'review-result.py' "$raiz/AGENTS.md" && grep -q 'test-review-result.sh' "$raiz/AGENTS.md" && echo sim)"
 check CA15 "nenhuma skill, agente ou workflow usa o núcleo novo" "" \
-  "$(grep -rl 'review-result' "$raiz/skills" "$raiz/agents" "$raiz/agy-agents" "$raiz/hooks" "$raiz/githooks" "$raiz/templates" "$raiz/opencode" "$raiz/.github" 2>/dev/null)"
+  "$(grep -rl 'review-result' "$raiz/skills" "$raiz/agents" "$raiz/agy-agents" "$raiz/hooks" "$raiz/githooks" "$raiz/templates" "$raiz/opencode" "$raiz/.github" 2>/dev/null | grep -v "/hooks/protect-main.sh$")"  # a recusa do store reconcile (SPEC-262, CA15) é a única menção permitida
 
 echo "== V03 (D12): tentativa recusada por confidencialidade e continuidade das rodadas"
 # cadeia H1 -> X (correção 1) -> Y (correção 2) -> Z (correção 3), só na linha de primeiros pais
@@ -891,7 +891,7 @@ check CA11 "V03 saída e log não reproduzem o dado" "nao" "$(grep -qF "$token_f
 jm "$tmp/ge1.json" '.execucao=null' "$tmp/v3-semexe.json"
 ci_="$(nova_custodia)"
 check CA11 "V03 sem identidade de execução: recusa sem fabricar registro" "5 false identidades-insuficientes 0" \
-  "$(rc rr store put --custodia "$ci_" --entrada "$tmp/v3-semexe.json" --bruto "$tmp/seg.json") $(jq -r '"\(.registrado) \(.motivo_nao_registrado)"' "$tmp/out") $(find "$ci_" -type f -path '*revisoes*' | wc -l | tr -d ' ')"
+  "$(rc rr store put --custodia "$ci_" --entrada "$tmp/v3-semexe.json" --bruto "$tmp/seg.json") $(jq -r '"\(.registrado) \(.motivo_nao_registrado)"' "$tmp/out") $(find "$ci_" -type f -path '*revisoes*' ! -name 'trava-*.lock' | wc -l | tr -d ' ')"
 jm "$tmp/ge1.json" ".serie=\"feat/$token_falso\"" "$tmp/v3-serieseg.json"
 check CA11 "V03 segredo numa identidade: recusa sem registro e sem eco" "5 false nao" \
   "$(rc rr store put --custodia "$(nova_custodia)" --entrada "$tmp/v3-serieseg.json" --bruto "$tmp/g1.json") $(jq -r .registrado "$tmp/out") $(grep -qF "$token_falso" "$tmp/out" "$tmp/err" && echo sim || echo nao)"
@@ -1389,6 +1389,349 @@ for alt in '.estado="julgamento-invalido"' \
   check P5 "alterar o valor gravado ($alt) só muda a saída pelo resultado-invalido do recálculo" "true" \
     "$(jq -n --argjson o "$orig5" --argjson n "$(p5 "$alt")" '($o - $n == []) and (($n - $o) | all(. == "resultado-invalido"))')"
 done
+
+echo "== SPEC-262.2-A: reserva, máquina de estados D13 e reconciliação (CA14, CA15)"
+nn() { printf '%032x' "$1"; }
+rent() { # rent <rodada> <tentativa|null> <n do nonce> [filtro jq extra] -> arquivo da entrada da reserva
+  local f; f="$(mktemp "$tmp/rent-XXXXXX")"; jm "$tmp/ge2.json" ".rodada=$1|.tentativa=$2|.nonce=\"$(nn "$3")\"|${4:-.}" "$f"; echo "$f"; }
+sref() { echo "$1/fabrica/revisoes/issue-900/serie-feat_2f900-issue-state-json/reservas"; }
+estado_res() { jq -r .estado "$(sref "$1")/$(nn "$2").json"; }
+rs() { rr store reserve --custodia "$1" "${@:2}"; } # rs <custódia> args
+rsm() { rs "$1" --issue 900 --serie "$serie" --nonce "$(nn "$2")" "${@:3}"; } # rsm <custódia> <n> args
+putr() { rr store put --custodia "$1" --reserva "$(nn "$2")" --entrada "$3" "${@:4}"; }
+gate_antes() { gsj "$1" "$2" "$gg2" "$(env_de "$2" 2 1)" | jq -c '[.pronto_revisao,.correcoes_total_issue,.correcoes_ciclo,.ciclo.id]'; }
+
+cR="$(cadeia)"; sR="$(snap "$cR")"
+base_gate="$(gate_antes "$cR" "$sR")"
+check CA14 "controle: a R2 que aprova está pronta antes da reserva" "true" "$(jq -r '.[0]' <<<"$base_gate")"
+e22="$(rent 2 null 1)"
+check CA14 "store reserve: reservada, tentativa 2 alocada, ação lançar (saída 0)" "0 reservada 2 lancar" \
+  "$(rc rs "$cR" --entrada "$e22") $(jq -r '"\(.estado) \(.tentativa) \(.acao)"' "$tmp/out")"
+check CA14 "a reserva tem exatamente o formato fixado na 262.1, com o envelope nulo" \
+  "envelope_sha256,estado,issue,kind,nonce,rodada,serie,tentativa,version null" \
+  "$(jq -r 'keys_unsorted|sort|join(",")' "$(sref "$cR")/$(nn 1).json") $(jq -r '.envelope_sha256|tostring' "$(sref "$cR")/$(nn 1).json")"
+sR2="$(snap "$cR")"
+check CA14 "reserva aberta: o snapshot dá pendente (saída 12) e o gate da R2 anterior perde a autorização" "12 pendente false tentativa-pendente" \
+  "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out") $(gsj "$cR" "$sR2" "$gg2" "$(env_de "$sR2" 2 1)" | jq -r '"\(.pronto_revisao) \(.bloqueios|map(select(.=="tentativa-pendente"))|join(","))"')"
+check CA14 "segunda reserva para a mesma (rodada, tentativa) sai com 3" "3" "$(rc rs "$cR" --entrada "$(rent 2 2 2)")"
+check CA14 "outra reserva com a reserva aberta sai com 12 (pendente), sem alocar nada" "12 1" \
+  "$(rc rs "$cR" --entrada "$(rent 2 null 3)") $(ls "$(sref "$cR")" | wc -l | tr -d ' ')"
+check CA14 "o mesmo nonce de novo, sem --retomar: 3" "3" "$(rc rs "$cR" --entrada "$e22")"
+check CA14 "reserva fora de sequência (tentativa 5, a próxima é 2): 3" "3" "$(rc rs "$(cadeia)" --entrada "$(rent 2 5 4)")"
+check CA14 "reserva com lacuna de rodada (rodada 4 sem a 3): 3" "3" "$(rc rs "$(cadeia)" --entrada "$(rent 4 null 5)")"
+check CA14 "reserva de rodada abaixo da maior guardada: 3" "3" "$(rc rs "$(cadeia)" --entrada "$(rent 1 null 6)")"
+check CA14 "store reserve sem --entrada nem --retomar/--marcar: erro de uso" "2" "$(rc rs "$cR")"
+check CA14 "--retomar junto com --marcar: erro de uso" "2" "$(rc rsm "$cR" 1 --retomar --marcar lancada)"
+
+# transições
+check CA14 "reservada -> lancada, com lancada_em em UTC (contrato com o review-execution)" "0 lancada sim" \
+  "$(rc rsm "$cR" 1 --marcar lancada) $(jq -r .estado "$tmp/out") $(jq -r '.lancada_em|test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")|if . then "sim" else "nao" end' "$(sref "$cR")/$(nn 1).json")"
+le1="$(jq -r .lancada_em "$(sref "$cR")/$(nn 1).json")"
+sleep 1.1
+check CA14 "repetir lancada é idempotente e não muda o instante" "0 sim" \
+  "$(rc rsm "$cR" 1 --marcar lancada) $([[ "$(jq -r .lancada_em "$(sref "$cR")/$(nn 1).json")" == "$le1" ]] && echo sim)"
+check CA14 "o snapshot aceita o campo aditivo lancada_em (continua pendente, não corrompido)" "12 pendente" \
+  "$(snap "$cR" >/dev/null; cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
+check CA14 "concluida sem --bruto: erro de uso" "2" "$(rc rsm "$cR" 1 --marcar concluida)"
+check CA14 "lancada -> concluida copia o bruto e grava a reserva" "0 concluida" \
+  "$(rc rsm "$cR" 1 --marcar concluida --bruto "$tmp/malf.json") $(jq -r .estado "$tmp/out")"
+check CA14 "put --reserva sem estar concluida: 3 (reservada não pula)" "3" \
+  "$(c_=$(cadeia); rs "$c_" --entrada "$(rent 2 null 9)" >/dev/null; rc putr "$c_" 9 "$(rent 2 null 9)" --bruto "$tmp/malf.json")"
+check CA14 "pular estado (reservada -> concluida): 3" "3" \
+  "$(c_=$(cadeia); rs "$c_" --entrada "$(rent 2 null 7)" >/dev/null; rc rsm "$c_" 7 --marcar concluida --bruto "$tmp/malf.json")"
+check CA14 "voltar de estado (concluida -> lancada): 3" "3" "$(rc rsm "$cR" 1 --marcar lancada)"
+check CA14 "nonce inexistente: erro de uso" "2" "$(rc rsm "$cR" 99 --marcar lancada)"
+check CA14 "put legado (sem --reserva) com reserva aberta na série: 12" "12" \
+  "$(rc rr store put --custodia "$cR" --entrada "$tmp/ge2t.json" --bruto "$tmp/malf.json")"
+check CA14 "put --reserva com a entrada de outra rodada: 3" "3" "$(rc putr "$cR" 1 "$(rent 3 null 1)")"
+envR_antes="$(ls "$(sref "$cR")")"
+check CA14 "put --reserva a partir do bruto custodiado (sem --bruto): persiste, fecha e aponta o envelope" "0 fechada 2 sim" \
+  "$(rc putr "$cR" 1 "$e22") $(jq -r '"\(.reserva.estado) \(.tentativa)"' "$tmp/out") $([[ "$(jq -r .envelope_sha256 "$(sref "$cR")/$(nn 1).json")" == "$(sha256sum "$cR"/fabrica/revisoes/issue-900/serie-*/local/r002-t002-*.json | cut -d' ' -f1)" ]] && echo sim)"
+sRf="$(snap "$cR")"
+check CA14 "depois do fechamento o snapshot volta a ser ok, com marca d'água R2 t2" "0 ok 2 2" \
+  "$(cat "$tmp/snap.rc") $(jq -r '"\(.estado) \(.marca_dagua.rodada) \(.marca_dagua.tentativa)"' "$tmp/snap.out")"
+check CA14 "repetir o put --reserva numa reserva fechada é idempotente (sem novo envelope)" "0 1" \
+  "$(rc putr "$cR" 1 "$e22") $(ls "$cR"/fabrica/revisoes/issue-900/serie-*/local/r002-t002-*.json | wc -l | tr -d ' ')"
+check CA14 "put --reserva com outro bruto que o custodiado: 3" "3" "$(rc putr "$cR" 1 "$e22" --bruto "$tmp/g1.json")"
+check CA14 "a próxima reserva da rodada aloca a tentativa 3" "0 3" "$(rc rs "$cR" --entrada "$(rent 2 null 10)") $(jq -r .tentativa "$tmp/out")"
+
+echo "== SPEC-262.2-A: interrupção em cada estado de D13 e recuperação (CA14)"
+# executa os passos até o fim; $1 custódia, $2 n do nonce, $3 entrada
+p_reserve() { rs "$1" --entrada "$3"; }
+p_lancada() { rsm "$1" "$2" --marcar lancada; }
+p_concluida() { rsm "$1" "$2" --marcar concluida --bruto "$tmp/malf.json"; }
+p_put() { putr "$1" "$2" "$3"; }
+passos="p_reserve p_lancada p_concluida p_put"
+for est in reservada lancada concluida persistindo persistida; do
+  cI="$(cadeia)"; nI=20; eI="$(rent 2 null $nI)"
+  case "$est" in reservada) alvo=p_reserve;; lancada) alvo=p_lancada;; concluida) alvo=p_concluida;; *) alvo=p_put;; esac
+  for pf in $passos; do
+    if [[ $pf == "$alvo" ]]; then
+      rcI="$(REVIEW_RESULT_TESTE_INTERROMPER="reserva-apos-$est" rc $pf "$cI" $nI "$eI")"
+      break
+    fi
+    $pf "$cI" $nI "$eI" >/dev/null 2>&1
+  done
+  sI="$(snap "$cI")"
+  check CA14 "interrompida em $est: sai com 6 e a reserva fica em $est" "6 $est" "$rcI $(estado_res "$cI" $nI)"
+  check CA14 "interrompida em $est: nunca restaura a autorização anterior (pendente, tentativa-pendente, pronto false)" "12 false sim" \
+    "$(cat "$tmp/snap.rc") $(gsj "$cI" "$sI" "$gg2" "$(env_de "$sI" 2 1)" | jq -r '.pronto_revisao') $(gs "$cI" "$sI" "$gg2" "$(env_de "$sI" 2 1)" | grep -q tentativa-pendente && echo sim)"
+  case "$est" in
+    reservada)
+      check CA14 "reservada: --retomar reabre a mesma reserva, sem nova tentativa (idempotente)" "0 reservada 2 lancar 1" \
+        "$(rc rsm "$cI" $nI --retomar) $(jq -r '"\(.estado) \(.tentativa) \(.acao)"' "$tmp/out") $(ls "$(sref "$cI")" | wc -l | tr -d ' ')"
+      check CA14 "reservada: --retomar duas vezes dá o mesmo resultado" "0 reservada 2" "$(rc rsm "$cI" $nI --retomar) $(jq -r '"\(.estado) \(.tentativa)"' "$tmp/out")" ;;
+    lancada)
+      check CA14 "lancada sem artefato informado: fica pendente (saída 12) e só sai pela reconciliação" "12 lancada reconciliar" \
+        "$(rc rsm "$cI" $nI --retomar) $(jq -r '"\(.estado) \(.acao)"' "$tmp/out")"
+      check CA14 "lancada com artefato ausente: pendente (12)" "12 lancada" "$(rc rsm "$cI" $nI --retomar --artefato ausente) $(estado_res "$cI" $nI)"
+      check CA14 "lancada com artefato ambíguo: pendente (12)" "12 lancada" "$(rc rsm "$cI" $nI --retomar --artefato ambiguo) $(estado_res "$cI" $nI)"
+      check CA14 "lancada com artefato achado e sem --bruto: erro de uso" "2" "$(rc rsm "$cI" $nI --retomar --artefato achado)"
+      check CA14 "lancada com artefato achado: segue para concluida, sem nova tentativa" "0 concluida 2 put" \
+        "$(rc rsm "$cI" $nI --retomar --artefato achado --bruto "$tmp/malf.json") $(jq -r '"\(.estado) \(.tentativa) \(.acao)"' "$tmp/out")" ;;
+    concluida)
+      check CA14 "concluida: --retomar manda refazer o put pelo bruto custodiado" "0 concluida put" \
+        "$(rc rsm "$cI" $nI --retomar) $(jq -r '"\(.estado) \(.acao)"' "$tmp/out")" ;;
+    persistindo|persistida)
+      check CA14 "$est: --retomar manda repetir o put (idempotente)" "0 $est put" \
+        "$(rc rsm "$cI" $nI --retomar) $(jq -r '"\(.estado) \(.acao)"' "$tmp/out")" ;;
+  esac
+  # completa a recuperação
+  [[ $est == reservada ]] && rsm "$cI" $nI --marcar lancada >/dev/null 2>&1
+  [[ $est == reservada || $est == lancada ]] && rsm "$cI" $nI --marcar concluida --bruto "$tmp/malf.json" >/dev/null 2>&1
+  [[ $est == lancada ]] && { :; }
+  check CA14 "$est: o put --reserva termina, fecha e deixa uma só tentativa 2 (sem chamar o julgador)" "0 fechada 1" \
+    "$(rc putr "$cI" $nI "$eI") $(jq -r .reserva.estado "$tmp/out") $(ls "$cI"/fabrica/revisoes/issue-900/serie-*/local/r002-t002-*.json | wc -l | tr -d ' ')"
+  snap "$cI" >/dev/null
+  check CA14 "$est: depois da recuperação, o snapshot é ok" "0 ok" "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
+done
+# pontos intermediários do put e da cópia do bruto
+cI="$(cadeia)"; eI="$(rent 2 null 30)"; rs "$cI" --entrada "$eI" >/dev/null; rsm "$cI" 30 --marcar lancada >/dev/null
+REVIEW_RESULT_TESTE_INTERROMPER=reserva-apos-bruto rc rsm "$cI" 30 --marcar concluida --bruto "$tmp/malf.json" >/dev/null
+check CA14 "interrupção depois de copiar o bruto e antes de concluida: continua lancada (pendente)" "lancada" "$(estado_res "$cI" 30)"
+check CA14 "repetir concluida depois dessa interrupção é idempotente" "0 concluida" "$(rc rsm "$cI" 30 --marcar concluida --bruto "$tmp/malf.json") $(estado_res "$cI" 30)"
+rcE="$(REVIEW_RESULT_TESTE_INTERROMPER=reserva-apos-envelope rc putr "$cI" 30 "$eI")"
+sE="$(snap "$cI")"
+check CA14 "interrupção com o envelope gravado e a âncora ainda não atualizada: persistindo, pendente" "6 persistindo 12" \
+  "$rcE $(estado_res "$cI" 30) $(cat "$tmp/snap.rc")"
+check CA14 "repetir o put conclui: fechada, âncora com os 3 envelopes" "0 fechada 3" \
+  "$(rc putr "$cI" 30 "$eI") $(estado_res "$cI" 30) $(jq -r .envelopes "$cI"/fabrica/revisoes/ancora-900-*.json)"
+
+echo "== SPEC-262.2-A: reconciliação de autoridade limitada (CA15)"
+for modo in tentativa rodada; do
+  cK="$(cadeia)"; sK="$(snap "$cK")"; antes="$(gate_antes "$cK" "$sK")"
+  if [[ $modo == tentativa ]]; then rs "$cK" --entrada "$(rent 2 null 40)" >/dev/null; else rs "$cK" --entrada "$(rent 3 null 40)" >/dev/null; fi
+  rsm "$cK" 40 --marcar lancada >/dev/null
+  anc_antes="$(sha256sum "$cK"/fabrica/revisoes/ancora-900-*.json | cut -d' ' -f1)"
+  arqs_antes="$(find "$cK/fabrica/revisoes" -name 'r0*.json' | sort | xargs sha256sum | cut -d' ' -f1 | paste -sd, -)"
+  check CA15 "reconcile ($modo): fecha a reserva como abandonada (saída 0)" "0 abandonada" \
+    "$(rc rr store reconcile --custodia "$cK" --issue 900 --serie "$serie" --nonce "$(nn 40)" --motivo "julgador caiu sem artefato") $(jq -r .estado "$tmp/out")"
+  sK2="$(snap "$cK")"
+  esperado="tentativa-superada"; [[ $modo == rodada ]] && esperado="rodada-superada"
+  check CA15 "reconcile ($modo): o snapshot deixa de ser pendente e o gate da R2 anterior dá $esperado" "0 false $esperado" \
+    "$(cat "$tmp/snap.rc") $(gsj "$cK" "$sK2" "$gg2" "$(env_de "$sK2" 2 1)" | jq -r '"\(.pronto_revisao) \(.bloqueios|map(select(test("superada")))|join(","))"')"
+  check CA15 "reconcile ($modo): o gate da R1 também fica superado (nenhuma tentativa anterior autoriza)" "rodada-superada" \
+    "$(gs "$cK" "$sK2" "$(gent "$tmp/ge1.json" '.' 1)" "$(env_de "$sK2" 1 1)" | tr ',' '\n' | grep -x rodada-superada)"
+  check CA15 "reconcile ($modo): não muda correcoes_total_issue, correcoes_ciclo nem o ciclo" "$(jq -c '.[1:]' <<<"$antes")" \
+    "$(gsj "$cK" "$sK2" "$gg2" "$(env_de "$sK2" 2 1)" | jq -c '[.correcoes_total_issue,.correcoes_ciclo,.ciclo.id]')"
+  check CA15 "reconcile ($modo): nenhum envelope nem a âncora mudam (não cria resultado)" "igual igual" \
+    "$([[ "$(sha256sum "$cK"/fabrica/revisoes/ancora-900-*.json | cut -d' ' -f1)" == "$anc_antes" ]] && echo igual || echo dif) $([[ "$(find "$cK/fabrica/revisoes" -name 'r0*.json' | sort | xargs sha256sum | cut -d' ' -f1 | paste -sd, -)" == "$arqs_antes" ]] && echo igual || echo dif)"
+  check CA15 "reconcile ($modo): o manifesto traz a reconciliada com o nonce e o motivo (projeção 'reconciliada')" "$(nn 40) julgador caiu sem artefato" \
+    "$(jq -r '.reconciliadas[0]|"\(.nonce) \(.motivo)"' "$sK2/manifesto.json")"
+  check CA15 "reconcile ($modo): repetir é idempotente" "0 abandonada" \
+    "$(rc rr store reconcile --custodia "$cK" --issue 900 --serie "$serie" --nonce "$(nn 40)" --motivo "julgador caiu sem artefato") $(jq -r .estado "$tmp/out")"
+  check CA15 "reconcile ($modo): retomar uma reserva abandonada é recusado (3)" "3" "$(rc rsm "$cK" 40 --retomar)"
+done
+cK="$(cadeia)"
+check CA15 "reconcile sem --motivo: erro de uso" "2" "$(rc rr store reconcile --custodia "$cK" --issue 900 --serie "$serie" --nonce "$(nn 41)")"
+check CA15 "reconcile de nonce inexistente: erro de uso" "2" "$(rc rr store reconcile --custodia "$cK" --issue 900 --serie "$serie" --nonce "$(nn 41)" --motivo x)"
+check CA15 "reconcile de reserva fechada: 3 (só fecha como abandonada o que está aberto)" "3" \
+  "$(cK2="$(cadeia)"; rs "$cK2" --entrada "$(rent 2 null 42)" >/dev/null; rsm "$cK2" 42 --marcar lancada >/dev/null; rsm "$cK2" 42 --marcar concluida --bruto "$tmp/malf.json" >/dev/null; putr "$cK2" 42 "$(rent 2 null 42)" >/dev/null; rc rr store reconcile --custodia "$cK2" --issue 900 --serie "$serie" --nonce "$(nn 42)" --motivo x)"
+check CA15 "reconcile com padrão de segredo no motivo: 5, nada gravado" "5 nao" \
+  "$(rs "$cK" --entrada "$(rent 2 null 43)" >/dev/null; rc rr store reconcile --custodia "$cK" --issue 900 --serie "$serie" --nonce "$(nn 43)" --motivo "ghp_abcdefghijklmnop") $([[ -e "$(sref "$cK")/$(nn 43).motivo" ]] && echo sim || echo nao)"
+check CA15 "depois de reconciliar a tentativa 2, a próxima reserva da rodada aloca a 3 (a 2 fica queimada)" "0 3" \
+  "$(rsm "$cK" 43 --marcar lancada >/dev/null; rr store reconcile --custodia "$cK" --issue 900 --serie "$serie" --nonce "$(nn 43)" --motivo "falha" >/dev/null 2>&1; rc rs "$cK" --entrada "$(rent 2 null 44)") $(jq -r .tentativa "$tmp/out")"
+
+echo "== SPEC-262.2-A: segredo no bruto da reserva (D17)"
+cS="$(cadeia)"; eS="$(rent 2 null 50)"
+rs "$cS" --entrada "$eS" >/dev/null; rsm "$cS" 50 --marcar lancada >/dev/null
+rsm "$cS" 50 --marcar concluida --bruto "$tmp/seg.json" >/dev/null 2>&1
+check D17 "bruto com segredo: o bruto não é custodiado, só o SHA-256 marcado" "sim 0" \
+  "$([[ "$(cat "$(sref "$cS")/$(nn 50).bruto")" == *" segredo" ]] && echo sim) $(find "$cS/fabrica/revisoes-brutos" -name '*.bruto' 2>/dev/null | xargs -r grep -l ghp_ 2>/dev/null | wc -l | tr -d ' ')"
+check D17 "put --reserva sem o bruto que tem segredo: erro de uso" "2" "$(rc putr "$cS" 50 "$eS")"
+check D17 "put --reserva com o bruto que tem segredo: 5, registro mínimo guardado e reserva fechada" "5 true fechada" \
+  "$(rc putr "$cS" 50 "$eS" --bruto "$tmp/seg.json") $(jq -r .registrado "$tmp/out") $(estado_res "$cS" 50)"
+
+echo "== SPEC-262.2-A: trava local por série (D26)"
+mantem() { # mantem <custódia> <segundos> <sinal>: processo que segura a trava
+  python3 - "$script" "$1" "$serie" "$3" "$2" <<'PY' &
+import importlib.util, sys, time
+spec = importlib.util.spec_from_file_location("m", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+with m.trava_serie(sys.argv[2], 900, sys.argv[3]):
+    open(sys.argv[4], "w").close()
+    time.sleep(float(sys.argv[5]))
+PY
+  holder=$!
+  for _ in $(seq 1 200); do [[ -e "$3" ]] && break; sleep 0.05; done
+}
+cT="$(cadeia)"; sig="$tmp/sinal-trava-1"; mantem "$cT" 60 "$sig"
+check D26 "trava ocupada: store reserve esgota o tempo e sai com 6, sem alterar nada" "6 sim 0" \
+  "$(REVIEW_RESULT_TRAVA_TEMPO=0.3 rc rs "$cT" --entrada "$(rent 2 null 60)") $(grep -q 'trava da série ocupada' "$tmp/err" && echo sim) $(ls "$(sref "$cT")" 2>/dev/null | wc -l | tr -d ' ')"
+check D26 "trava ocupada: store put também sai com 6" "6" "$(REVIEW_RESULT_TRAVA_TEMPO=0.3 rc rr store put --custodia "$cT" --entrada "$tmp/ge2t.json" --bruto "$tmp/malf.json")"
+check D26 "trava ocupada: store snapshot sai com 6" "6" "$(REVIEW_RESULT_TRAVA_TEMPO=0.3 rc rr store snapshot --custodia "$cT" --issue 900 --serie "$serie" --saida "$tmp/snap-trava")"
+check D26 "trava de outra série não bloqueia (a trava é por série)" "0" \
+  "$(REVIEW_RESULT_TRAVA_TEMPO=0.3 rc rr store snapshot --custodia "$cT" --issue 901 --serie "feat/outra" --saida "$tmp/snap-outra")"
+check D26 "tempo de trava inválido: erro de uso" "2" "$(REVIEW_RESULT_TRAVA_TEMPO=abc rc rs "$cT" --entrada "$(rent 2 null 60)")"
+kill -9 "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+check D26 "depois de kill -9 do processo que a segurava, a trava está livre (o SO a libera)" "0" \
+  "$(REVIEW_RESULT_TRAVA_TEMPO=2 rc rs "$cT" --entrada "$(rent 2 null 60)")"
+sig="$tmp/sinal-trava-2"; mantem "$cT" 1 "$sig"
+check D26 "quem espera a trava a obtém quando ela é liberada dentro do tempo" "0" \
+  "$(REVIEW_RESULT_TRAVA_TEMPO=10 rc rsm "$cT" 60 --retomar)" || true
+wait "$holder" 2>/dev/null
+check D26 "erro dentro da trava (nonce inexistente) não a deixa presa" "2 0" \
+  "$(REVIEW_RESULT_TRAVA_TEMPO=1 rc rsm "$cT" 98 --marcar lancada) $(REVIEW_RESULT_TRAVA_TEMPO=1 rc rsm "$cT" 60 --retomar)"
+check D26 "a trava não deixa dono nem prazo: o arquivo fica vazio" "0" "$(find "$cT/fabrica/revisoes" -name 'trava-*.lock' -size +0 | wc -l | tr -d ' ')"
+
+echo "== SPEC-262.2-A: concorrência real entre processos (D26)"
+corrida() { # corrida <prefixo> <n> <função que roda o i-ésimo>: barreira por arquivo, saídas em $tmp/<prefixo>-i.{rc,out}
+  local pre=$1 n=$2 fn=$3 go="$tmp/go-$1-$RANDOM" i pids=()
+  for i in $(seq 1 "$n"); do
+    ( while [[ ! -e $go ]]; do sleep 0.01; done; $fn "$i" >"$tmp/$pre-$i.out" 2>"$tmp/$pre-$i.err"; echo $? >"$tmp/$pre-$i.rc" ) &
+    pids+=($!)
+  done
+  sleep 0.4; touch "$go"; wait "${pids[@]}"
+}
+rcs() { local pre=$1 n=$2 i; for i in $(seq 1 "$n"); do cat "$tmp/$pre-$i.rc"; done | sort | uniq -c | awk '{printf "%s×%s ", $1, $2}' | sed 's/ $//'; }
+jm "$tmp/ge1.json" '.tentativa=null' "$tmp/ent-conc-r1.json"
+for rodada in 1 2 3; do
+  cC="$(nova_custodia)"
+  put_conc() { jm "$tmp/g1.json" ".nao_encontrado=[\"variante $1\"]" "$tmp/conc-b-$1.json"
+    rr store put --custodia "$cC" --entrada "$tmp/ent-conc-r1.json" --bruto "$tmp/conc-b-$1.json"; }
+  corrida "put$rodada" 8 put_conc
+  check D26 "execução $rodada: 8 puts concorrentes na mesma série, todos com saída 0" "8×0" "$(rcs "put$rodada" 8)"
+  check D26 "execução $rodada: nenhuma observação se perde nem se repete (tentativas 1 a 8, uma vez cada)" "1,2,3,4,5,6,7,8" \
+    "$(for i in $(seq 1 8); do jq -r .tentativa "$tmp/put$rodada-$i.out"; done | sort -n | paste -sd, -)"
+  check D26 "execução $rodada: a âncora final tem a união (8 envelopes, a marca d'água R1 t8, SHA do conjunto íntegro)" "8 1,8 igual" \
+    "$(jq -r .envelopes "$cC"/fabrica/revisoes/ancora-900-*.json) $(jq -r '"\(.maior.rodada),\(.maior.tentativa)"' "$cC"/fabrica/revisoes/ancora-900-*.json) $(python3 - "$script" "$cC" "$serie" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("m", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+a, _ = m.ler_ancora(sys.argv[2], 900, sys.argv[3])
+envs = m.ler_locais(sys.argv[2], 900, sys.argv[3])
+print("igual" if sorted((e["rodada"], e["tentativa"], m.sha256_hex(m.canonico(e))) for e in envs) == sorted(tuple(t) for t in a["tentativas"]) else "diferente")
+PY
+)"
+  # atualização antiga injetada: não regride a âncora
+  check D26 "execução $rodada: uma atualização antiga injetada (só a t1) não regride a âncora" "8 1,8" \
+    "$(python3 - "$script" "$cC" "$serie" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("m", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+envs = m.ler_locais(sys.argv[2], 900, sys.argv[3])
+m.atualizar_ancora(sys.argv[2], 900, sys.argv[3], "local", [e for e in envs if e["tentativa"] == 1])
+a, _ = m.ler_ancora(sys.argv[2], 900, sys.argv[3])
+print(a["envelopes"], f'{a["maior"]["rodada"]},{a["maior"]["tentativa"]}')
+PY
+)"
+done
+# reservas concorrentes
+res_conc() { rs "$cRC" --entrada "$(rent 2 null $((100 + $1)))"; }
+cRC="$(cadeia)"; corrida res 8 res_conc
+check D26 "8 reservas concorrentes (tentativa alocada): exatamente uma vence (0) e as outras ficam pendentes (12)" "1×0 7×12" "$(rcs res 8)"
+check D26 "8 reservas concorrentes: uma só reserva gravada e nenhuma tentativa alocada duas vezes" "1 2" \
+  "$(ls "$(sref "$cRC")"/*.json | wc -l | tr -d ' ') $(jq -rs 'map(.tentativa)|unique|join(",")' "$(sref "$cRC")"/*.json)"
+res_mesma() { rs "$cRM" --entrada "$(rent 2 2 $((200 + $1)))"; }
+cRM="$(cadeia)"; corrida resm 8 res_mesma
+check D26 "8 reservas concorrentes para a mesma (rodada, tentativa): uma vence e as outras saem com 3" "1×0 7×3" "$(rcs resm 8)"
+# fechamento concorrente da mesma tentativa
+cF="$(cadeia)"; eF="$(rent 2 null 300)"; rs "$cF" --entrada "$eF" >/dev/null; rsm "$cF" 300 --marcar lancada >/dev/null; rsm "$cF" 300 --marcar concluida --bruto "$tmp/malf.json" >/dev/null
+fecha_conc() { putr "$cF" 300 "$eF"; }
+corrida fecha 8 fecha_conc
+check D26 "8 put --reserva concorrentes da mesma reserva: todos terminam (0), um só envelope t2 e a reserva fechada uma vez" "8×0 1 fechada" \
+  "$(rcs fecha 8) $(ls "$cF"/fabrica/revisoes/issue-900/serie-*/local/r002-t002-*.json | wc -l | tr -d ' ') $(estado_res "$cF" 300)"
+check D26 "depois da corrida de fechamento, o snapshot é ok com 3 envelopes" "0 ok 3" "$(snap "$cF" >/dev/null; cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out") $(jq -r .envelopes "$tmp/snap.out")"
+# tip monotônico da âncora
+ot="$tmp/origem-trava.git"; git init -q --bare "$ot"; cTm="$(nova_custodia)"
+rr store put --custodia "$cTm" --remoto "$ot" --politica "$pol" --entrada "$tmp/ge1.json" --bruto "$tmp/g1.json" >/dev/null 2>&1
+tipA="$(git --git-dir "$ot" rev-parse fabrica-revisoes)"
+rr store put --custodia "$cTm" --remoto "$ot" --politica "$pol" --entrada "$tmp/ge2.json" --bruto "$tmp/malf.json" >/dev/null 2>&1
+tipB="$(git --git-dir "$ot" rev-parse fabrica-revisoes)"
+check D26 "o tip da âncora avança com o put remoto" "$tipB" "$(jq -r .tip "$cTm"/fabrica/revisoes/ancora-900-*-origem-*.json)"
+python3 - "$script" "$cTm" "$serie" "$tipA" "$ot" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("m", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+destino = m.destino_local(m.validar_remoto(sys.argv[5]))
+m.atualizar_ancora(sys.argv[2], 900, sys.argv[3], destino, [], sys.argv[4])   # atualização antiga: tip anterior
+PY
+check D26 "uma atualização antiga com o tip anterior não faz o tip da âncora recuar" "$tipB" "$(jq -r .tip "$cTm"/fabrica/revisoes/ancora-900-*-origem-*.json)"
+
+echo "== SPEC-262.2-A: ponteiros monotônicos (D21) e CA4 pela linha de comando"
+cP="$(cadeia)"
+sha_e1="$(sha256sum "$(env_de "$(snap "$cP")" 1 1)" | cut -d' ' -f1)"; sha_e2="$(sha256sum "$(env_de "$(snap "$cP")" 2 1)" | cut -d' ' -f1)"
+PTR="[{\"caminho\":\"local/r001-t001-$H1.json\",\"sha256\":\"$sha_e1\"},{\"caminho\":\"local/r002-t001-$H2.json\",\"sha256\":\"$sha_e2\"}]"
+jm "$tmp/ge2t.json" ".ponteiros_publicados=$PTR" "$tmp/ent-ptr.json"
+rr store put --custodia "$cP" --entrada "$tmp/ent-ptr.json" --bruto "$tmp/malf.json" >/dev/null 2>&1
+check D21 "o put grava na âncora os ponteiros vistos na entrada" "2" "$(jq -r '.ponteiros|length' "$cP"/fabrica/revisoes/ancora-900-*.json)"
+sP="$(snap "$cP")"; envP="$(env_de "$sP" 2 2)"
+gp_() { gs "$cP" "$sP" "$(gent "$tmp/ge2t.json" ".ponteiros_publicados=$1" 2)" "$envP"; }
+tem_() { grep -q "$1" <<<"$2" && echo sim || echo nao; }
+check D21 "snapshot com a âncora de ponteiros íntegra: ok" "0 ok" "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
+check D21 "observação igual à ancorada: sem corrompido nem não-verificado" "nao nao" "$(o="$(gp_ "$PTR")"; echo "$(tem_ historico-corrompido "$o") $(tem_ historico-nao-verificado "$o")")"
+check D21 "ponteiro desaparecido (estava na âncora): historico-corrompido" "sim" "$(tem_ historico-corrompido "$(gp_ "$(jq -c '.[1:]' <<<"$PTR")")")"
+check D21 "todos os ponteiros desapareceram ([]): historico-corrompido" "sim" "$(tem_ historico-corrompido "$(gp_ '[]')")"
+check D21 "ponteiro conflitante (mesmo caminho, outro SHA-256): historico-corrompido" "sim" \
+  "$(tem_ historico-corrompido "$(gp_ "$(jq -c '.[1].sha256="'"$(printf 'd%.0s' {1..64})"'"' <<<"$PTR")")")"
+check D21 "observação com o mesmo caminho duas vezes e SHA-256 diferentes: historico-corrompido" "sim" \
+  "$(tem_ historico-corrompido "$(gp_ "$(jq -c '. + [{"caminho":.[0].caminho,"sha256":"'"$(printf 'c%.0s' {1..64})"'"}]' <<<"$PTR")")")"
+check D21 "ponteiro novo sem envelope no snapshot (histórico omitido): historico-corrompido" "sim" \
+  "$(tem_ historico-corrompido "$(gp_ "$(jq -c '. + [{"caminho":"local/r007-t001-'"$H2"'.json","sha256":"'"$(printf 'b%.0s' {1..64})"'"}]' <<<"$PTR")")")"
+check D21 "ponteiro novo para um envelope que existe: aceito" "nao" \
+  "$(tem_ historico-corrompido "$(gp_ "$(jq -c '. + [{"caminho":"local/r002-t002-'"$H2"'.json","sha256":"'"$(sha256sum "$envP" | cut -d' ' -f1)"'"}]' <<<"$PTR")")")"
+check D21 "leitura nula: historico-nao-verificado" "sim" "$(tem_ historico-nao-verificado "$(gp_ null)")"
+check D21 "leitura parcial (item com caminho ilegível): historico-nao-verificado" "sim" \
+  "$(tem_ historico-nao-verificado "$(gp_ '[{"caminho":"lixo","sha256":"'"$(printf 'a%.0s' {1..64})"'"}]')")"
+# regressão da referência: snapshot antigo (menos tentativas) e rollback do tip
+cP2="$(cadeia)"; sOld="$(snap "$cP2")"
+rr store put --custodia "$cP2" --entrada "$tmp/ent-ptr.json" --bruto "$tmp/malf.json" >/dev/null 2>&1
+check D21 "regressão da referência (snapshot com menos tentativas que a âncora): historico-desatualizado" "sim" \
+  "$(tem_ historico-desatualizado "$(gs "$cP2" "$sOld" "$gg2" "$(env_de "$sOld" 2 1)")")"
+# âncora com ponteiro sem envelope e com ponteiro conflitante (snapshot)
+reescreve_ancora() { # reescreve_ancora <custódia> <filtro python sobre a âncora (dict a)>
+  python3 - "$script" "$1" "$serie" "$2" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("m", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+raiz = sys.argv[2]; a, _ = m.ler_ancora(raiz, 900, sys.argv[3]); exec(sys.argv[4])
+a["tentativas"] = sorted(a["tentativas"]); a["envelopes"] = len(a["tentativas"])
+a["sha256_conjunto"] = m._sha_conjunto([tuple(t) for t in a["tentativas"]])
+import os
+fd = m._abrir_dir_seguro(raiz, ["fabrica", "revisoes"]); m._gravar_atomico(fd, m._nome_ancora(900, sys.argv[3], "local"), m.canonico(a))
+PY
+}
+cPc="$(cadeia)"; rr store put --custodia "$cPc" --entrada "$tmp/ent-ptr.json" --bruto "$tmp/malf.json" >/dev/null 2>&1
+reescreve_ancora "$cPc" 'a["ponteiros"][1][1] = "e"*64'
+snap "$cPc" >/dev/null
+check D21 "snapshot com ponteiro ancorado de SHA-256 diferente do envelope: corrompido (saída 4)" "4 corrompido sim" \
+  "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out") $(tem_ ponteiro-ancorado-conflitante "$(jq -r '.motivos|join(",")' "$tmp/snap.out")")"
+cPs="$(cadeia)"; rr store put --custodia "$cPs" --entrada "$tmp/ent-ptr.json" --bruto "$tmp/malf.json" >/dev/null 2>&1
+reescreve_ancora "$cPs" 'a["ponteiros"].append(["local/r002-t003-'"$H2"'.json", "f"*64])'
+snap "$cPs" >/dev/null
+check D21 "snapshot com ponteiro ancorado sem envelope: corrompido (saída 4)" "4 corrompido sim" \
+  "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out") $(tem_ ponteiro-ancorado-sem-envelope "$(jq -r '.motivos|join(",")' "$tmp/snap.out")")"
+check D21 "um snapshot sem ponteiros ancorados (âncora antiga, sem o campo) continua válido" "0 ok" \
+  "$(c_="$(cadeia)"; reescreve_ancora "$c_" 'a.pop("ponteiros", None)'; snap "$c_" >/dev/null; cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
+
+# CA4 pela linha de comando: historico-lacuna e resultado-nao-registrado
+cL="$(cadeia)"; jm "$tmp/ge2.json" '.rodada=3|.tentativa=null|.motivo_rodada="correcao"' "$tmp/ge3l.json"
+rr store put --custodia "$cL" --entrada "$tmp/ge3l.json" --bruto "$tmp/g3x.json" >/dev/null 2>&1
+rm "$(find "$cL" -path '*local/r002-t001-*' -type f)"
+reescreve_ancora "$cL" 'a["tentativas"] = [t for t in a["tentativas"] if t[0] != 2]'
+sL="$(snap "$cL")"
+check CA4 "CLI: série com a rodada 2 ausente (custódia e âncora coerentes): store snapshot sai com 3, estado lacuna" "3 lacuna" "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
+check CA4 "CLI: gate --snapshot --custodia dá historico-lacuna" "sim" "$(tem_ historico-lacuna "$(gs "$cL" "$sL" "$(gent "$tmp/ge3l.json" '.' 1)" "$(env_de "$sL" 3 1)")")"
+cN="$(cadeia)"; sN="$(snap "$cN")"; jq '.tentativa=2' "$(env_de "$sN" 2 1)" >"$tmp/env-fora.json"
+check CA4 "CLI: envelope fora do snapshot: gate --snapshot --custodia dá resultado-nao-registrado" "sim" \
+  "$(tem_ resultado-nao-registrado "$(gs "$cN" "$sN" "$(gent "$tmp/ge2.json" '.' 2)" "$tmp/env-fora.json")")"
+check CA4 "CLI: o envelope que está no snapshot não dá resultado-nao-registrado" "nao" \
+  "$(tem_ resultado-nao-registrado "$(gs "$cN" "$sN" "$gg2" "$(env_de "$sN" 2 1)")")"
 
 echo "== SPEC-262: propriedades do gate em processo (P1 a P8, CA3 e CA9)"
 prop_out="$(python3 "$raiz/scripts/test-review-gate-properties.py" 2>&1)"; prop_rc=$?

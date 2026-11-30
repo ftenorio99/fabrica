@@ -314,6 +314,34 @@ jq -n --arg c 'git commit -m x' '{tool_input: {command: $c}}' | HOME=$tmp/sem-ho
   grep -q 'não estão instalados. Rode /fabrica:setup'
 result $? CA6 "sem hooks: mensagem de instalação"
 
+# CA15 (SPEC-262): `store reconcile` do review-result.py vindo do agente.
+# Camada defensiva, não prova de autoridade humana (ver o comentário no hook).
+for c in 'python3 scripts/review-result.py store reconcile --nonce a --motivo x' \
+  'python3 /home/u/projetos/fabrica/scripts/review-result.py store reconcile --issue 1' \
+  'python3   scripts/review-result.py   store    reconcile   --nonce a' \
+  $'python3\tscripts/review-result.py\tstore\treconcile' \
+  'scripts/review-result.py store --custodia /tmp/c reconcile --nonce a' \
+  'cd scripts && python3 review-result.py store reconcile --nonce a' \
+  "bash -c 'python3 review-result.py store reconcile --nonce a'" \
+  'python3 "$CLAUDE_PLUGIN_ROOT/scripts/review-result.py" store reconcile --nonce a' \
+  'python3 review-result.py store "reconcile" --nonce a' \
+  'FOO=1 python3 review-result.py store reconcile' \
+  $'python3 scripts/review-result.py \\\n  store reconcile --nonce a' \
+  'python3 review-result.py store reconcile'; do
+  check deny "$c" "" CA15
+done
+for c in 'python3 scripts/review-result.py store reserve --retomar --nonce a' \
+  'python3 scripts/review-result.py store put --reserva a --entrada e' \
+  'python3 scripts/review-result.py store snapshot --saida s' \
+  'python3 scripts/review-result.py gate --catalogo' \
+  'python3 other.py store reconcile --nonce a' \
+  'echo store reconcile' 'git log --grep reconcile' \
+  'python3 scripts/review-result.py gate --resultado r; echo store reconcile'; do
+  check allow "$c" "" CA15
+done
+[[ $(jq -n --arg c 'python3 scripts/review-result.py store reconcile --nonce a' '{hookEventName: "PreToolUse", toolCall: {name: "run_command", args: {CommandLine: $c}}}' | bash "$hook" 2>&1 | jq -r .decision) == deny ]]
+result $? CA15 "agy: store reconcile também é recusado, no formato do Antigravity"
+
 # CA25 (SPEC-107): FABRICA_GITHOOKS_DEST é o destino dos hooks quando existe.
 # dec <comando> [VAR=valor...]: deny ou allow, com o ambiente dado ao hook.
 dec() {

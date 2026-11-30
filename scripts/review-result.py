@@ -18,6 +18,11 @@ Subcomandos:
   store get     --issue <n> --serie <branch> --destino <pasta> [--remoto <url>] [--custodia <dir>]
   store list    --issue <n> --serie <branch> [--remoto <url>] [--custodia <dir>]
   store snapshot --issue <n> --serie <branch> --saida <pasta> [--remoto <url>] [--custodia <dir>]
+  store reserve --entrada <review_input> [--remoto <url>] [--custodia <dir>]
+  store reserve --marcar lancada|concluida --issue <n> --serie <branch> --nonce <n> [--bruto <arquivo>]
+  store reserve --retomar --issue <n> --serie <branch> --nonce <n> [--artefato achado|ausente|ambiguo --bruto <arquivo>]
+  store put --reserva <nonce> --entrada <review_input> [--bruto <arquivo>]   (a reserva precisa estar concluida)
+  store reconcile --issue <n> --serie <branch> --nonce <n> --motivo <texto>   (só o usuário: o hook protect-main.sh a recusa ao agente)
 
 Sem --remoto, o store usa só o registro local da custódia (<git common dir>/fabrica).
 Com --remoto, nesta subentrega, só aceita um repositório bare local (file:// ou caminho).
@@ -32,6 +37,9 @@ custódia; 7 inacessivel; 8 histórico remoto reescrito; 9 limite-correcoes;
 """
 
 import argparse
+import contextlib
+import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -40,6 +48,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 
 EXIT_OK, EXIT_INVALIDO, EXIT_USO, EXIT_CONFLITO, EXIT_CORROMPIDO = 0, 1, 2, 3, 4
@@ -2699,6 +2708,91 @@ def guardar_local(raiz, env, destino="local"):
 
 
 # ---------------------------------------------------------------------------
+# Trava local por série (D26 da SPEC-262)
+#
+# A substituição atômica da âncora não impede que duas atualizações
+# concorrentes percam uma observação (lê, une, grava: a segunda grava por cima
+# da primeira). Toda leitura-união-gravação da âncora e das reservas de uma
+# série acontece dentro de `trava_serie`: um `flock` exclusivo num arquivo da
+# custódia (`revisoes/trava-<issue>-<série>.lock`).
+#
+# - Aquisição: tenta sem bloquear e repete até o tempo limite
+#   (`REVIEW_RESULT_TRAVA_TEMPO`, em segundos; padrão 60). Esgotado, sai com
+#   EXIT_GIT (6, falha da custódia) e a mensagem "trava da série ocupada".
+# - Liberação: o `finally` fecha o descritor, e o sistema operacional também
+#   libera o `flock` quando o processo morre (`kill -9`, queda, SIGTERM). Não
+#   existe trava órfã: o arquivo fica na custódia, vazio e sem efeito, e não
+#   guarda dono nem prazo.
+# - Reentrância: o mesmo processo pode pedir a trava de novo (`put` chama
+#   `atualizar_ancora`); só a primeira aquisição toca o arquivo.
+# - Escopo: processos do mesmo clone e da mesma custódia, em sistema de
+#   arquivos local. Entre clones, máquinas e runners não há exclusão (D12 e
+#   D26): a convergência depende dos ponteiros publicados e do `put` remoto.
+# ---------------------------------------------------------------------------
+
+TRAVA_TEMPO_PADRAO = 60.0
+_TRAVAS_NA_MAO = {}
+
+
+def _tempo_da_trava():
+    bruto = os.environ.get("REVIEW_RESULT_TRAVA_TEMPO")
+    if bruto is None:
+        return TRAVA_TEMPO_PADRAO
+    try:
+        tempo = float(bruto)
+    except ValueError:
+        tempo = -1.0
+    if not (0.0 <= tempo <= 3600.0):
+        raise Falha(EXIT_USO, "REVIEW_RESULT_TRAVA_TEMPO deve ser um número de segundos entre 0 e 3600")
+    return tempo
+
+
+@contextlib.contextmanager
+def trava_serie(raiz, issue, serie):
+    chave = (os.path.realpath(raiz), issue, serie)
+    if chave in _TRAVAS_NA_MAO:
+        _TRAVAS_NA_MAO[chave] += 1
+        try:
+            yield
+        finally:
+            _TRAVAS_NA_MAO[chave] -= 1
+        return
+    tempo = _tempo_da_trava()
+    fdd = _abrir_dir_seguro(raiz, ["fabrica", "revisoes"])
+    try:
+        nome = f"trava-{issue}-{codificar_serie(serie)}.lock"
+        try:
+            fd = os.open(nome, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
+                         0o600, dir_fd=fdd)
+        except OSError as e:
+            raise Falha(EXIT_GIT, f"custódia insegura em {nome}: {e.strerror}")
+    finally:
+        os.close(fdd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            raise Falha(EXIT_GIT, f"custódia insegura: {nome} não é um arquivo do usuário")
+        limite = time.monotonic() + tempo
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as e:
+                if e.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                    raise Falha(EXIT_GIT, f"não consegui a trava da série: {e.strerror}")
+                if time.monotonic() >= limite:
+                    raise Falha(EXIT_GIT, f"trava da série ocupada (esperei {tempo:g} s); nada foi alterado")
+                time.sleep(0.005 + 0.01 * (os.getpid() % 5))
+        _TRAVAS_NA_MAO[chave] = 1
+        try:
+            yield
+        finally:
+            _TRAVAS_NA_MAO.pop(chave, None)
+    finally:
+        os.close(fd)
+
+
+# ---------------------------------------------------------------------------
 # Snapshot verificado, âncora local e reservas (D12 e D13 da SPEC-262)
 #
 # O manifesto e os hashes internos provam só a coerência interna de um
@@ -2733,7 +2827,9 @@ RESERVA = S.obj({"kind": S.enum("review_reserva"), "version": S.qualquer(),
                  "issue": S.inteiro(1, 10**9), "serie": S.texto(),
                  "rodada": S.inteiro(1, 999), "tentativa": S.inteiro(1, 999),
                  "estado": S.enum(*ESTADOS_RESERVA),
-                 "envelope_sha256": S.ident(r"^[0-9a-f]{64}$", nulo=True)})
+                 "envelope_sha256": S.ident(r"^[0-9a-f]{64}$", nulo=True)},
+                # aditivo (parte C): instante UTC em que a reserva passou a `lancada`
+                {"lancada_em": S.ident(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", nulo=True)})
 NOME_ARQUIVO = re.compile(r"^r([0-9]{3})-t([0-9]{3})-([0-9a-f]{40}|[0-9a-f]{64})\.json$")
 RE_PONTEIRO = re.compile(r"(?:^|/)(?:r([0-9]{3})-t([0-9]{3})-|r([0-9]{3})/t([0-9]{3})-)([0-9a-f]{40}|[0-9a-f]{64})\.json$")
 MANIFESTO = "manifesto.json"
@@ -2787,7 +2883,10 @@ def ler_ancora(raiz, issue, serie, destino="local"):
               and isinstance(anc.get("maior"), dict) and isinstance(anc.get("tentativas"), list)
               and all(isinstance(t, list) and len(t) == 3 and isinstance(t[0], int) and isinstance(t[1], int)
                       and isinstance(t[2], str) for t in anc["tentativas"])
-              and anc.get("sha256_conjunto") == _sha_conjunto([tuple(t) for t in anc["tentativas"]]))
+              and anc.get("sha256_conjunto") == _sha_conjunto([tuple(t) for t in anc["tentativas"]])
+              and isinstance(anc.get("ponteiros", []), list)
+              and all(isinstance(p, list) and len(p) == 2 and all(isinstance(x, str) for x in p)
+                      for p in anc.get("ponteiros", [])))
     except ErroJson:
         ok = False
     if not ok:
@@ -2795,33 +2894,58 @@ def ler_ancora(raiz, issue, serie, destino="local"):
     return anc, dados
 
 
-def _montar_ancora(issue, serie, destino, atuais, anterior, tip):
-    """Âncora = união das tentativas já vistas e das presentes: uma tentativa
-    ancorada nunca sai dela, e a marca d'água nunca diminui."""
+def _tip_avanca(raiz, antigo, novo):
+    """O tip da âncora só anda para a frente: vale o novo se não havia antigo,
+    se é o mesmo ou se descende do antigo. Atualização antiga (ancestral) ou
+    sem prova de descendência mantém o antigo (a dúvida não regride a âncora)."""
+    if novo is None or antigo is None or novo == antigo:
+        return novo if novo is not None else antigo
+    try:
+        trabalho = _repo_trabalho(raiz)
+        if git_existe(trabalho, antigo) and git_existe(trabalho, novo) \
+                and git_ancestral(trabalho, antigo, novo) is True:
+            return novo
+    except Falha:
+        pass
+    return antigo
+
+
+def _montar_ancora(issue, serie, destino, atuais, anterior, tip, ponteiros=None, raiz=None):
+    """Âncora = união das tentativas e dos ponteiros já vistos e dos presentes:
+    uma tentativa ancorada nunca sai dela, a marca d'água nunca diminui e o
+    tip nunca recua. Um ponteiro com o mesmo caminho e outro SHA-256 não
+    substitui o visto primeiro (o conflito aparece na comparação do gate)."""
     tent = {(r, t): sha for r, t, sha in (anterior["tentativas"] if anterior else [])}
     for chave, sha in atuais.items():
         if tent.setdefault(chave, sha) != sha:
             raise Falha(EXIT_CORROMPIDO, f"a tentativa r{chave[0]}t{chave[1]} ancorada tem outro conteúdo")
     pares = sorted((r, t, sha) for (r, t), sha in tent.items())
     maior = max(tent) if tent else None
+    pont = {c: sh for c, sh in ((anterior or {}).get("ponteiros") or [])}
+    for p in ponteiros or []:
+        pont.setdefault(p["caminho"], p["sha256"])
+    antigo = (anterior or {}).get("tip")
     return {"kind": "review_ancora", "version": 1, "issue": issue, "serie": serie, "fonte": destino,
             "maior": {"rodada": maior[0], "tentativa": maior[1]} if maior else None,
             "envelopes": len(pares), "tentativas": [list(p) for p in pares],
             "sha256_conjunto": _sha_conjunto(pares),
-            "tip": tip if tip is not None else (anterior or {}).get("tip")}
+            "ponteiros": [[c, sh] for c, sh in sorted(pont.items())],
+            "tip": _tip_avanca(raiz, antigo, tip) if raiz else (tip if tip is not None else antigo)}
 
 
-def atualizar_ancora(raiz, issue, serie, destino, envs, tip=None):
-    """Grava a âncora da série (só o store escreve; substituição atômica)."""
-    anterior, _ = ler_ancora(raiz, issue, serie, destino)
-    atuais = {_chave(e): sha256_hex(canonico(e)) for e in envs}
-    nova = _montar_ancora(issue, serie, destino, atuais, anterior, tip)
-    fd = _abrir_dir_seguro(raiz, ["fabrica", "revisoes"])
-    try:
-        _gravar_atomico(fd, _nome_ancora(issue, serie, destino), canonico(nova))
-    finally:
-        os.close(fd)
-    return nova
+def atualizar_ancora(raiz, issue, serie, destino, envs, tip=None, ponteiros=None):
+    """Grava a âncora da série (só o store escreve). Leitura, união e gravação
+    dentro da trava da série (D26); a gravação é uma substituição atômica."""
+    with trava_serie(raiz, issue, serie):
+        anterior, _ = ler_ancora(raiz, issue, serie, destino)
+        atuais = {_chave(e): sha256_hex(canonico(e)) for e in envs}
+        nova = _montar_ancora(issue, serie, destino, atuais, anterior, tip, ponteiros, raiz)
+        fd = _abrir_dir_seguro(raiz, ["fabrica", "revisoes"])
+        try:
+            _gravar_atomico(fd, _nome_ancora(issue, serie, destino), canonico(nova))
+        finally:
+            os.close(fd)
+        return nova
 
 
 def ler_reservas(raiz, issue, serie):
@@ -2847,6 +2971,241 @@ def ler_reservas(raiz, issue, serie):
         return saida
     finally:
         os.close(fd)
+
+
+# ---------------------------------------------------------------------------
+# Reservas e máquina de estados (D13 da SPEC-262, D14 da SPEC-134)
+#
+#   reservada -> lancada -> concluida -> persistindo -> persistida -> fechada
+#   qualquer estado aberto -> abandonada (só `store reconcile`)
+#
+# Toda mudança acontece dentro da trava da série, com substituição atômica do
+# arquivo da reserva. Repetir o estado atual é um no-op; pular, voltar ou sair
+# de `fechada` e `abandonada` é erro (EXIT_CONFLITO). Uma interrupção deixa a
+# reserva no último estado gravado, sempre aberto (pendente), então nunca
+# restaura uma autorização anterior. Arquivos laterais, fora do formato fixado
+# da reserva: `<nonce>.bruto` (SHA-256 do bruto custodiado) e `<nonce>.motivo`.
+# ---------------------------------------------------------------------------
+
+ORDEM_RESERVA = ("reservada", "lancada", "concluida", "persistindo", "persistida", "fechada")
+RE_NONCE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _dir_reservas(raiz, issue, serie):
+    return _abrir_dir_seguro(raiz, ["fabrica", "revisoes", f"issue-{issue}",
+                                    f"serie-{codificar_serie(serie)}", "reservas"])
+
+
+def _agora_utc():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _ler_lateral(raiz, issue, serie, nome):
+    fd = _dir_reservas(raiz, issue, serie)
+    try:
+        dados = ler_relativo(fd, nome, 4096)
+    finally:
+        os.close(fd)
+    return dados.decode("utf-8", "replace").strip() if dados is not None else None
+
+
+def _gravar_lateral(raiz, issue, serie, nome, texto):
+    """Escrita exclusiva e idempotente; conteúdo diferente é conflito."""
+    fd = _dir_reservas(raiz, issue, serie)
+    try:
+        escrever_exclusivo(fd, nome, (texto + "\n").encode())
+    finally:
+        os.close(fd)
+
+
+def reserva_por_nonce(raiz, issue, serie, nonce):
+    if not RE_NONCE.match(nonce or ""):
+        raise Falha(EXIT_USO, "nonce deve ter 32 hexadecimais minúsculos")
+    for r in ler_reservas(raiz, issue, serie):
+        if r["nonce"] == nonce:
+            return r
+    raise Falha(EXIT_USO, f"não há reserva {nonce} na série")
+
+
+def _transitar(raiz, res, novo, envelope_sha256=None):
+    """Uma transição da tabela de D13, dentro da trava. Devolve a reserva."""
+    atual = res["estado"]
+    if atual == novo:
+        if envelope_sha256 and res.get("envelope_sha256") not in (None, envelope_sha256):
+            raise Falha(EXIT_CONFLITO, "a reserva já aponta para outro envelope")
+        return res
+    if novo == "abandonada":
+        ok = atual in RESERVA_ABERTA
+    else:
+        ok = atual in ORDEM_RESERVA and novo in ORDEM_RESERVA \
+            and ORDEM_RESERVA.index(novo) == ORDEM_RESERVA.index(atual) + 1
+    if not ok:
+        raise Falha(EXIT_CONFLITO, f"transição inválida da reserva: {atual} -> {novo}")
+    nova = dict(res, estado=novo)
+    if novo == "lancada":
+        nova["lancada_em"] = _agora_utc()
+    if envelope_sha256:
+        if res.get("envelope_sha256") not in (None, envelope_sha256):
+            raise Falha(EXIT_CONFLITO, "a reserva já aponta para outro envelope")
+        nova["envelope_sha256"] = envelope_sha256
+    fd = _dir_reservas(raiz, res["issue"], res["serie"])
+    try:
+        _gravar_atomico(fd, f"{res['nonce']}.json", canonico(nova))
+    finally:
+        os.close(fd)
+    _falha_injetada(f"reserva-apos-{novo}")
+    return nova
+
+
+def _avancar(raiz, res, alvo, envelope_sha256=None):
+    """Passo do `put`: avança até `alvo`; se a reserva já está nele ou além (repetição
+    idempotente), só confere que o envelope declarado é o mesmo."""
+    if ORDEM_RESERVA.index(res["estado"]) >= ORDEM_RESERVA.index(alvo):
+        if envelope_sha256 and res.get("envelope_sha256") not in (None, envelope_sha256):
+            raise Falha(EXIT_CONFLITO, "a reserva já aponta para outro envelope")
+        return res
+    return _transitar(raiz, res, alvo, envelope_sha256)
+
+
+def _proxima_tentativa(envs, reservas, rodada):
+    return max([e["tentativa"] for e in envs if e["rodada"] == rodada]
+               + [r["tentativa"] for r in reservas if r["rodada"] == rodada], default=0) + 1
+
+
+def _envelopes_para_reserva(raiz, remoto, issue, serie):
+    if remoto:
+        _, _, _, arquivos = abrir_remoto(raiz, remoto)
+        return envelopes_da_serie(arquivos, issue, serie)
+    return ler_locais(raiz, issue, serie)
+
+
+def reservar(raiz, entrada, remoto=None):
+    """`store reserve`: aloca a tentativa com escrita exclusiva e grava `reservada`."""
+    issue, serie, rodada = entrada["issue"], entrada["serie"], entrada["rodada"]
+    with trava_serie(raiz, issue, serie):
+        ler_ancora(raiz, issue, serie, destino_local(validar_remoto(remoto) if remoto else None))
+        envs = _envelopes_para_reserva(raiz, remoto, issue, serie)
+        reservas = ler_reservas(raiz, issue, serie)
+        _conferir_serie(envs)
+        nonce = entrada.get("nonce") or os.urandom(16).hex()
+        if any(r["nonce"] == nonce for r in reservas):
+            raise Falha(EXIT_CONFLITO, "já existe uma reserva com este nonce (use --retomar)")
+        if any(e["projeto"] != entrada["projeto"] for e in envs):
+            raise Falha(EXIT_CONFLITO, "a série pertence a outro projeto")
+        if lacuna_de_rodadas(envs, rodada):
+            raise Falha(EXIT_CONFLITO, f"lacuna nas rodadas: {lacuna_de_rodadas(envs, rodada)}")
+        if envs and rodada < max(e["rodada"] for e in envs):
+            raise Falha(EXIT_CONFLITO, f"rodada {rodada} abaixo da maior já guardada")
+        proxima = _proxima_tentativa(envs, reservas, rodada)
+        pedida = entrada.get("tentativa")
+        if pedida is not None and (any(_chave(e) == (rodada, pedida) for e in envs)
+                                   or any((r["rodada"], r["tentativa"]) == (rodada, pedida) for r in reservas)):
+            raise Falha(EXIT_CONFLITO, f"a tentativa r{rodada}t{pedida} já foi reservada ou guardada")
+        abertas = [r for r in reservas if r["estado"] in RESERVA_ABERTA]
+        if abertas:
+            raise Falha(EXIT_PENDENTE, f"reserva aberta ({abertas[0]['nonce']}): só a reconciliação a fecha")
+        if pedida is not None and pedida != proxima:
+            raise Falha(EXIT_CONFLITO, f"a próxima tentativa da rodada {rodada} é {proxima}, não {pedida}")
+        if proxima > 999:
+            raise Falha(EXIT_LIMITE, "tentativas demais na rodada")
+        res = {"kind": "review_reserva", "version": 1, "nonce": nonce, "issue": issue, "serie": serie,
+               "rodada": rodada, "tentativa": proxima, "estado": "reservada", "envelope_sha256": None}
+        fd = _dir_reservas(raiz, issue, serie)
+        try:
+            escrever_exclusivo(fd, f"{nonce}.json", canonico(res))
+        finally:
+            os.close(fd)
+        _falha_injetada("reserva-apos-reservada")
+        return res
+
+
+def _custodiar_bruto(raiz, issue, serie, nonce, bruto):
+    """Copia o bruto para a custódia local (nunca enviado). Com padrão de segredo,
+    só o SHA-256 fica, marcado `segredo`: o bruto não é guardado (D17) e o `put`
+    recebe o bruto de novo para registrar a recusa."""
+    sha = sha256_hex(bruto)
+    segredo = bool(SEGREDOS.search(bruto.decode("utf-8", "replace")))
+    if not segredo:
+        guardar_bruto(raiz, {"issue": issue, "sha256_bruto": sha}, bruto)
+    _falha_injetada("reserva-apos-bruto")
+    _gravar_lateral(raiz, issue, serie, f"{nonce}.bruto", f"{sha} segredo" if segredo else sha)
+    return sha
+
+
+def bruto_da_reserva(raiz, res):
+    """(sha, segredo, bytes|None) do bruto custodiado, ou None sem custódia."""
+    txt = _ler_lateral(raiz, res["issue"], res["serie"], f"{res['nonce']}.bruto")
+    if txt is None:
+        return None
+    sha, _, marca = txt.partition(" ")
+    if not RE_HEX64.match(sha):
+        raise Falha(EXIT_CORROMPIDO, "registro do bruto da reserva fora do formato")
+    if marca == "segredo":
+        return sha, True, None
+    fd = _abrir_dir_seguro(raiz, ["fabrica", "revisoes-brutos", f"issue-{res['issue']}"])
+    try:
+        dados = ler_relativo(fd, f"{sha}.bruto", MAX_BRUTO)
+    finally:
+        os.close(fd)
+    if dados is None or sha256_hex(dados) != sha:
+        raise Falha(EXIT_CORROMPIDO, "o bruto custodiado da reserva sumiu ou mudou")
+    return sha, False, dados
+
+
+def marcar_reserva(raiz, issue, serie, nonce, estado, bruto=None):
+    """`store reserve --marcar lancada|concluida`."""
+    with trava_serie(raiz, issue, serie):
+        res = reserva_por_nonce(raiz, issue, serie, nonce)
+        if estado == "concluida":
+            if bruto is None:
+                raise Falha(EXIT_USO, "--marcar concluida exige --bruto")
+            if res["estado"] == "lancada":
+                _custodiar_bruto(raiz, issue, serie, nonce, bruto)
+            elif res["estado"] == "concluida":
+                custodiado = bruto_da_reserva(raiz, res)
+                if custodiado is None or custodiado[0] != sha256_hex(bruto):
+                    raise Falha(EXIT_CONFLITO, "a reserva já tem outro bruto custodiado")
+        return _transitar(raiz, res, estado)
+
+
+def retomar_reserva(raiz, issue, serie, nonce, artefato=None, bruto=None):
+    """`store reserve --retomar`: recuperação da tabela de D13. Devolve (reserva, ação, saída)."""
+    with trava_serie(raiz, issue, serie):
+        res = reserva_por_nonce(raiz, issue, serie, nonce)
+        est = res["estado"]
+        if est == "reservada":
+            return res, "lancar", EXIT_OK
+        if est == "lancada":
+            if artefato == "achado":
+                if bruto is None:
+                    raise Falha(EXIT_USO, "--artefato achado exige --bruto")
+                return marcar_reserva(raiz, issue, serie, nonce, "concluida", bruto), "put", EXIT_OK
+            return res, "reconciliar", EXIT_PENDENTE
+        if est == "concluida":
+            if bruto_da_reserva(raiz, res) is None:
+                raise Falha(EXIT_CORROMPIDO, "reserva concluida sem bruto custodiado")
+            return res, "put", EXIT_OK
+        if est in ("persistindo", "persistida"):
+            return res, "put", EXIT_OK
+        if est == "fechada":
+            return res, "nenhuma", EXIT_OK
+        raise Falha(EXIT_CONFLITO, "reserva abandonada: reserve de novo")
+
+
+def reconciliar(raiz, issue, serie, nonce, motivo):
+    """`store reconcile`: só fecha a reserva como `abandonada`. Não cria resultado,
+    não autoriza, não reinicia orçamento: nenhum envelope nem a âncora mudam; o
+    registro mínimo é a própria reserva, que entra nas transições do gate."""
+    if not motivo or len(motivo) > 500 or RE_CONTROLE_ESTRITO.search(motivo) or not motivo.strip():
+        raise Falha(EXIT_USO, "--motivo deve ter de 1 a 500 caracteres, sem controle")
+    if SEGREDOS.search(motivo):
+        raise Falha(EXIT_LIMITE, "o motivo contém um padrão de segredo")
+    with trava_serie(raiz, issue, serie):
+        res = reserva_por_nonce(raiz, issue, serie, nonce)
+        if res["estado"] == "fechada":
+            raise Falha(EXIT_CONFLITO, "a reserva já está fechada: não há o que reconciliar")
+        _gravar_lateral(raiz, issue, serie, f"{nonce}.motivo", motivo.strip())
+        return _transitar(raiz, res, "abandonada")
 
 
 def _conferir_serie(envs):
@@ -2888,7 +3247,12 @@ def _abrir_remoto_snapshot(raiz, url, tip_ancorado):
 
 
 def produzir_snapshot(raiz, issue, serie, remoto, saida):
-    """`store snapshot`: lê o histórico da série (registro local ou remoto), confere
+    with trava_serie(raiz, issue, serie):
+        return _produzir_snapshot(raiz, issue, serie, remoto, saida)
+
+
+def _produzir_snapshot(raiz, issue, serie, remoto, saida):
+    """`store snapshot` (dentro da trava da série, D26): lê o histórico da série (registro local ou remoto), confere
     contra a âncora e as reservas, grava os envelopes e o manifesto em `saida` e
     registra na custódia qual execução produziu o snapshot vigente. Devolve o manifesto."""
     destino, tip, real, estados, motivos, envs = "local", None, None, set(), [], []
@@ -2915,6 +3279,7 @@ def produzir_snapshot(raiz, issue, serie, remoto, saida):
         envs = []
     atuais = {_chave(e): sha256_hex(canonico(e)) for e in envs}
     pendente_abandonadas = []
+    reconciliadas = []
     if not estados:
         if anc is not None:
             ancorado = {(r, t): sha for r, t, sha in anc["tentativas"]}
@@ -2944,7 +3309,31 @@ def produzir_snapshot(raiz, issue, serie, remoto, saida):
             reservas = []
         if any(r["estado"] in RESERVA_ABERTA for r in reservas):
             estados.add("pendente")
+        # reserva fechada com envelope declarado: o envelope precisa estar no histórico
+        for r in reservas:
+            if r["estado"] == "fechada" and r["envelope_sha256"] and r["envelope_sha256"] not in atuais.values():
+                estados.add("corrompido")
+                motivos.append(f"reserva-fechada-sem-envelope-{r['nonce'][:8]}")
+        # ponteiros já vistos (D21): cada um precisa ter o envelope, com o mesmo SHA-256
+        if anc is not None:
+            for caminho, sha in anc.get("ponteiros", []):
+                m = RE_PONTEIRO.search(caminho)
+                if not m:
+                    estados.add("corrompido")
+                    motivos.append("ponteiro-ancorado-fora-do-formato")
+                    continue
+                chave = (int(m.group(1) or m.group(3)), int(m.group(2) or m.group(4)))
+                if chave not in atuais:
+                    estados.add("corrompido")
+                    motivos.append(f"ponteiro-ancorado-sem-envelope-r{chave[0]}t{chave[1]}")
+                elif atuais[chave] != sha:
+                    estados.add("corrompido")
+                    motivos.append(f"ponteiro-ancorado-conflitante-r{chave[0]}t{chave[1]}")
         pendente_abandonadas = sorted((r["rodada"], r["tentativa"]) for r in reservas if r["estado"] == "abandonada")
+        for r in sorted(reservas, key=lambda x: (x["rodada"], x["tentativa"])):
+            if r["estado"] == "abandonada":
+                reconciliadas.append({"nonce": r["nonce"], "rodada": r["rodada"], "tentativa": r["tentativa"],
+                                      "motivo": _ler_lateral(raiz, issue, serie, f"{r['nonce']}.motivo")})
         if anc is None and envs:
             if remoto and not estados:
                 anc = atualizar_ancora(raiz, issue, serie, destino, envs, tip)
@@ -2980,7 +3369,8 @@ def produzir_snapshot(raiz, issue, serie, remoto, saida):
             "sha256_conjunto": _sha_conjunto([(e["rodada"], e["tentativa"], arquivos[_nome_local(e)]) for e in envs]),
             "ancora_vista": ({"sha256": sha256_hex(anc_bytes), "maior": anc["maior"], "tip": anc.get("tip")}
                              if anc is not None else None),
-            "abandonadas": [list(c) for c in pendente_abandonadas]}
+            "abandonadas": [list(c) for c in pendente_abandonadas],
+            "reconciliadas": reconciliadas}
         dados_m = canonico(manifesto)
         escrever_exclusivo(fd, MANIFESTO, dados_m)
     finally:
@@ -3094,6 +3484,14 @@ def verificar_snapshot(pasta, custodia, entrada_ponteiros):
     if entrada_ponteiros is None:
         cod.add("historico-nao-verificado")
     else:
+        # monotonia (D21): a observação nova nunca apaga nem contradiz a ancorada
+        atual_p = {}
+        for p in entrada_ponteiros:
+            if atual_p.setdefault(p["caminho"], p["sha256"]) != p["sha256"]:
+                cod.add("historico-corrompido")
+        for caminho, sha in (anc or {}).get("ponteiros", []):
+            if caminho not in atual_p or atual_p[caminho] != sha:
+                cod.add("historico-corrompido")
         for p in entrada_ponteiros:
             m = RE_PONTEIRO.search(p["caminho"])
             if not m:
@@ -3276,7 +3674,7 @@ def _historico_store(raiz, a):
     return ler_locais(raiz, a.issue, a.serie), None
 
 
-def _guardar_recusado(raiz, entrada, remoto, real, lacuna):
+def _guardar_recusado(raiz, entrada, remoto, real, lacuna, tentativa=None):
     """Guarda só o registro mínimo (D12) e sai com 5. Sem identidades seguras,
     ou com lacuna, ou se a escrita falhar, nada é fabricado: o avanço fica
     bloqueado pela continuidade das rodadas até haver registro."""
@@ -3293,10 +3691,12 @@ def _guardar_recusado(raiz, entrada, remoto, real, lacuna):
                 rec = dict(rec, tentativa=pub["tentativa"])
                 res.update({"publicado": True, "tentativa": pub["tentativa"],
                             "idempotente": pub["idempotente"], "commit": pub["commit"]})
+            if tentativa and not remoto:
+                rec = dict(rec, tentativa=tentativa)
             gravado = guardar_local(raiz, rec, destino_local(real))
             atualizar_ancora(raiz, rec["issue"], rec["serie"], destino_local(real),
                              ler_locais(raiz, rec["issue"], rec["serie"], destino_local(real)),
-                             res.get("commit"))
+                             res.get("commit"), entrada.get("ponteiros_publicados"))
             res.update({"registrado": True, "tentativa": gravado["tentativa"],
                         "local": f"{destino_local(real)}/{_nome_local(gravado)}"})
         except Falha as f:
@@ -3305,61 +3705,163 @@ def _guardar_recusado(raiz, entrada, remoto, real, lacuna):
     print(json.dumps(res, ensure_ascii=False, indent=2))
     say("a tentativa contém um padrão de segredo; o conteúdo não foi guardado"
         + ("" if res["registrado"] else " e o registro mínimo também não"))
-    return EXIT_LIMITE
+    return EXIT_LIMITE, res
 
 
-def cmd_store(a):
-    raiz = raiz_custodia(a.custodia)
-    if a.acao == "put":
-        entrada = _ler_entrada(a.entrada)
-        publicar_remoto = bool(a.remoto)
-        real = None
+def _store_put(a, raiz):
+    entrada = _ler_entrada(a.entrada)
+    with trava_serie(raiz, entrada["issue"], entrada["serie"]):
+        return _store_put_travado(a, raiz, entrada)
+
+
+def _store_put_travado(a, raiz, entrada):
+    issue, serie = entrada["issue"], entrada["serie"]
+    publicar_remoto = bool(a.remoto)
+    real = None
+    if publicar_remoto:
+        real = validar_remoto(a.remoto)
+        _politica(a.politica)
+    elif a.politica:
+        raise Falha(EXIT_USO, "--politica só faz sentido com --remoto")
+    reserva = None
+    bruto = None
+    if a.reserva:
+        reserva = reserva_por_nonce(raiz, issue, serie, a.reserva)
+        if reserva["rodada"] != entrada["rodada"] or entrada["tentativa"] not in (None, reserva["tentativa"]):
+            raise Falha(EXIT_CONFLITO, "a entrada não corresponde à rodada e à tentativa da reserva")
+        if reserva["estado"] not in ("concluida", "persistindo", "persistida", "fechada"):
+            raise Falha(EXIT_CONFLITO, f"transição inválida da reserva: {reserva['estado']} -> persistindo")
+        custodiado = bruto_da_reserva(raiz, reserva)
+        if custodiado is None:
+            raise Falha(EXIT_CORROMPIDO, "reserva sem bruto custodiado")
+        bruto = custodiado[2]
+        if a.bruto:
+            try:
+                with open(a.bruto, "rb") as f:
+                    dado = f.read(MAX_BRUTO + 1)
+            except OSError as e:
+                raise Falha(EXIT_USO, f"não consegui ler o bruto: {e.strerror}")
+            if sha256_hex(dado) != custodiado[0]:
+                raise Falha(EXIT_CONFLITO, "o bruto informado difere do custodiado na reserva")
+            bruto = dado
+        if bruto is None:  # bruto com segredo: não foi guardado, precisa vir de novo
+            raise Falha(EXIT_USO, "o bruto da reserva tem padrão de segredo e não foi guardado: informe --bruto")
+    else:
+        if not a.bruto:
+            raise Falha(EXIT_USO, "store put exige --entrada e --bruto")
+        if any(r["estado"] in RESERVA_ABERTA for r in ler_reservas(raiz, issue, serie)):
+            raise Falha(EXIT_PENDENTE, "há reserva aberta na série: só a reconciliação ou o put dela segue")
+        try:
+            with open(a.bruto, "rb") as f:
+                bruto = f.read(MAX_BRUTO + 1)
+        except OSError as e:
+            raise Falha(EXIT_USO, f"não consegui ler o bruto: {e.strerror}")
+    if len(bruto) > MAX_BRUTO:
+        raise Falha(EXIT_LIMITE, f"bruto acima de {MAX_BRUTO} bytes; nada foi guardado")
+    if publicar_remoto:
+        _, _, _, arquivos = abrir_remoto(raiz, a.remoto)
+        envs = envelopes_da_serie(arquivos, issue, serie)
+    else:
+        envs = ler_locais(raiz, issue, serie)
+    lacuna = lacuna_de_rodadas(envs, entrada["rodada"])
+    saida, validos = revalidar_serie(envs)
+    try:
+        if lacuna:
+            # o segredo vem antes: a recusa por confidencialidade mantém a saída 5
+            if SEGREDOS.search(bruto.decode("utf-8", "replace")) or procurar_segredo(entrada):
+                raise SegredoEncontrado()
+            raise Falha(EXIT_CONFLITO, f"lacuna nas rodadas: {lacuna}; nada foi guardado")
+        ant = selecionar_anterior(saida, validos_antes(validos, entrada["rodada"]))
+        anterior_rr = ant["resultado"] if ant else None
+        env = construir_envelope(bruto, entrada, anterior_rr, a.parcial, publicar_remoto)
+    except SegredoEncontrado:
+        del bruto
+        if reserva:
+            reserva = _avancar(raiz, reserva, "persistindo")
+        codigo, rec = _guardar_recusado(raiz, entrada, a.remoto if publicar_remoto else None, real, lacuna,
+                                        reserva["tentativa"] if reserva else None)
+        if reserva and rec["registrado"] and rec.get("tentativa") == reserva["tentativa"]:
+            sha = _sha_registro_local(raiz, entrada, real, reserva["tentativa"])
+            if sha:
+                reserva = _avancar(raiz, reserva, "persistida", sha)
+                _avancar(raiz, reserva, "fechada", sha)
+        return codigo
+    guardar_bruto(raiz, env, bruto)
+    res = {"estado": env["estado"], "motivos": env["motivos"], "publicado": False}
+    if reserva:
+        t = reserva["tentativa"]
+        env = dict(env, tentativa=t)
+        sha_env = sha256_hex(canonico(env))
+        if envs and any(sha256_hex(canonico(dict(e, tentativa=0))) == sha256_hex(canonico(dict(env, tentativa=0)))
+                        and e["rodada"] == env["rodada"] and e["tentativa"] != t for e in envs):
+            raise Falha(EXIT_CONFLITO, "conteúdo idêntico a outra tentativa da rodada")
         if publicar_remoto:
-            real = validar_remoto(a.remoto)
-            _politica(a.politica)
-        elif a.politica:
-            raise Falha(EXIT_USO, "--politica só faz sentido com --remoto")
+            existente = any(_chave(e) == (env["rodada"], t) for e in envs)
+            if not existente and t != max((e["tentativa"] for e in envs if e["rodada"] == env["rodada"]), default=0) + 1:
+                raise Falha(EXIT_CONFLITO, "a tentativa reservada difere da próxima do remoto")
+        reserva = _avancar(raiz, reserva, "persistindo", sha_env)
+    if publicar_remoto:
+        pub = publicar(raiz, a.remoto, env)
+        if reserva and pub["tentativa"] != reserva["tentativa"]:
+            raise Falha(EXIT_CONFLITO, "o remoto alocou outra tentativa que a reservada")
+        env = dict(env, tentativa=pub["tentativa"])
+        res.update(pub)
+        res["publicado"] = True
+    gravado = guardar_local(raiz, env, destino_local(real))
+    if reserva and gravado["tentativa"] != reserva["tentativa"]:
+        raise Falha(EXIT_CONFLITO, "o envelope gravado tem outra tentativa que a reservada")
+    _falha_injetada("reserva-apos-envelope")
+    atualizar_ancora(raiz, issue, serie, destino_local(real), ler_locais(raiz, issue, serie, destino_local(real)),
+                     res.get("commit"), entrada.get("ponteiros_publicados"))
+    if reserva:
+        reserva = _avancar(raiz, reserva, "persistida", sha256_hex(canonico(gravado)))
+        reserva = _avancar(raiz, reserva, "fechada", sha256_hex(canonico(gravado)))
+        res["reserva"] = {"nonce": reserva["nonce"], "estado": reserva["estado"]}
+    res["tentativa"] = gravado["tentativa"]
+    res["local"] = f"{destino_local(real)}/{_nome_local(gravado)}"
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return EXIT_OK
+
+
+def _sha_registro_local(raiz, entrada, real, tentativa):
+    for e in ler_locais(raiz, entrada["issue"], entrada["serie"], destino_local(real)):
+        if _chave(e) == (entrada["rodada"], tentativa):
+            return sha256_hex(canonico(e))
+    return None
+
+
+def _store_reserva(a, raiz):
+    if a.acao == "reconcile":
+        res = reconciliar(raiz, a.issue, a.serie, a.nonce, a.motivo)
+        print(json.dumps({"nonce": res["nonce"], "estado": res["estado"], "rodada": res["rodada"],
+                          "tentativa": res["tentativa"]}, indent=2))
+        return EXIT_OK
+    bruto = None
+    if a.bruto:
         try:
             with open(a.bruto, "rb") as f:
                 bruto = f.read(MAX_BRUTO + 1)
         except OSError as e:
             raise Falha(EXIT_USO, f"não consegui ler o bruto: {e.strerror}")
         if len(bruto) > MAX_BRUTO:
-            raise Falha(EXIT_LIMITE, f"bruto acima de {MAX_BRUTO} bytes; nada foi guardado")
-        if publicar_remoto:
-            _, _, _, arquivos = abrir_remoto(raiz, a.remoto)
-            envs = envelopes_da_serie(arquivos, entrada["issue"], entrada["serie"])
-        else:
-            envs = ler_locais(raiz, entrada["issue"], entrada["serie"])
-        lacuna = lacuna_de_rodadas(envs, entrada["rodada"])
-        saida, validos = revalidar_serie(envs)
-        try:
-            if lacuna:
-                # o segredo vem antes: a recusa por confidencialidade mantém a saída 5
-                if SEGREDOS.search(bruto.decode("utf-8", "replace")) or procurar_segredo(entrada):
-                    raise SegredoEncontrado()
-                raise Falha(EXIT_CONFLITO, f"lacuna nas rodadas: {lacuna}; nada foi guardado")
-            ant = selecionar_anterior(saida, validos_antes(validos, entrada["rodada"]))
-            anterior_rr = ant["resultado"] if ant else None
-            env = construir_envelope(bruto, entrada, anterior_rr, a.parcial, publicar_remoto)
-        except SegredoEncontrado:
-            del bruto
-            return _guardar_recusado(raiz, entrada, a.remoto if publicar_remoto else None, real, lacuna)
-        guardar_bruto(raiz, env, bruto)
-        res = {"estado": env["estado"], "motivos": env["motivos"], "publicado": False}
-        if publicar_remoto:
-            pub = publicar(raiz, a.remoto, env)
-            env = dict(env, tentativa=pub["tentativa"])
-            res.update(pub)
-            res["publicado"] = True
-        gravado = guardar_local(raiz, env, destino_local(real))
-        atualizar_ancora(raiz, env["issue"], env["serie"], destino_local(real),
-                         ler_locais(raiz, env["issue"], env["serie"], destino_local(real)),
-                         res.get("commit"))
-        res["tentativa"] = gravado["tentativa"]
-        res["local"] = f"{destino_local(real)}/{_nome_local(gravado)}"
-        print(json.dumps(res, ensure_ascii=False, indent=2))
-        return EXIT_OK
+            raise Falha(EXIT_LIMITE, f"bruto acima de {MAX_BRUTO} bytes")
+    if a.retomar:
+        res, acao, saida = retomar_reserva(raiz, a.issue, a.serie, a.nonce, a.artefato, bruto)
+    elif a.marcar:
+        res, acao, saida = marcar_reserva(raiz, a.issue, a.serie, a.nonce, a.marcar, bruto), "ok", EXIT_OK
+    else:
+        res, acao, saida = reservar(raiz, _ler_entrada(a.entrada), a.remoto), "lancar", EXIT_OK
+    print(json.dumps({"nonce": res["nonce"], "estado": res["estado"], "rodada": res["rodada"],
+                      "tentativa": res["tentativa"], "acao": acao}, indent=2))
+    return saida
+
+
+def cmd_store(a):
+    raiz = raiz_custodia(a.custodia)
+    if a.acao == "put":
+        return _store_put(a, raiz)
+    if a.acao in ("reserve", "reconcile"):
+        return _store_reserva(a, raiz)
     if a.acao == "snapshot":
         man = produzir_snapshot(raiz, a.issue, a.serie, a.remoto, a.saida)
         print(json.dumps({"estado": man["estado"], "motivos": man["motivos"], "marca_dagua": man["marca_dagua"],
@@ -3436,7 +3938,7 @@ def main(argv=None):
     s.add_argument("--tokens", type=int)
     s.add_argument("--fonte-tokens")
     st = sub.add_parser("store")
-    st.add_argument("acao", choices=("put", "get", "latest", "list", "snapshot"))
+    st.add_argument("acao", choices=("put", "get", "latest", "list", "snapshot", "reserve", "reconcile"))
     st.add_argument("--entrada")
     st.add_argument("--bruto")
     st.add_argument("--parcial", action="store_true")
@@ -3447,15 +3949,32 @@ def main(argv=None):
     st.add_argument("--serie")
     st.add_argument("--destino")
     st.add_argument("--saida")
+    st.add_argument("--reserva")
+    st.add_argument("--retomar", action="store_true")
+    st.add_argument("--nonce")
+    st.add_argument("--motivo")
+    st.add_argument("--marcar", choices=("lancada", "concluida"))
+    st.add_argument("--artefato", choices=("achado", "ausente", "ambiguo"))
     try:
         a = p.parse_args(argv)
     except SystemExit as e:
         return EXIT_USO if e.code else EXIT_OK
     if a.cmd == "store":
-        if a.acao == "put" and not (a.entrada and a.bruto):
-            say("store put exige --entrada e --bruto")
+        if a.acao == "put" and not (a.entrada and (a.bruto or a.reserva)):
+            say("store put exige --entrada e --bruto (ou --reserva)")
             return EXIT_USO
-        if a.acao != "put" and not (a.issue and a.serie):
+        if a.acao == "reconcile" and not (a.issue and a.serie and a.nonce and a.motivo):
+            say("store reconcile exige --issue, --serie, --nonce e --motivo")
+            return EXIT_USO
+        if a.acao == "reserve":
+            if a.retomar or a.marcar:
+                if not (a.issue and a.serie and a.nonce) or (a.retomar and a.marcar):
+                    say("store reserve --retomar|--marcar exige --issue, --serie e --nonce (um modo só)")
+                    return EXIT_USO
+            elif not a.entrada:
+                say("store reserve exige --entrada (ou --retomar/--marcar com --nonce)")
+                return EXIT_USO
+        if a.acao not in ("put", "reserve", "reconcile") and not (a.issue and a.serie):
             say("store latest|get|list|snapshot exigem --issue e --serie")
             return EXIT_USO
         if a.acao == "snapshot" and not a.saida:
