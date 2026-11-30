@@ -2,5 +2,5 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "fabrica",
   "description": "Skills da Fabrica para evolução de software",
-  "version": "0.69.0"
+  "version": "0.69.1"
 }
