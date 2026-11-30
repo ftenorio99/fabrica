@@ -48,6 +48,9 @@ VERSOES_RECONHECIDAS = ("2.",)
 # Registros que a 2.1.332 grava na transcrição do subagente sem `timestamp` nem `version`
 # (C262-01). Lista fechada: um tipo novo fica de fora até ser observado e testado.
 TIPOS_AUXILIARES = ("data-flow-records", "api-request-blob")
+# Falhas de extração determinísticas sobre um artefato completo, as únicas que a D43 aceita
+# para registrar e encerrar a tentativa sem bruto. Qualquer outro motivo deixa a reserva pendente.
+MOTIVOS_SEM_BRUTO = ("formato-desconhecido", "bloco-ausente", "blocos-multiplos")
 RE_BLOCO = re.compile(r"```json[ \t]*\r?\n(.*?)```", re.S)
 RE_KIND = re.compile(r'"kind"\s*:\s*"review_result"')
 
@@ -118,10 +121,16 @@ def ler_jsonl(caminho):
             dados = f.read()
     except OSError as e:
         raise Falha(EXIT_INACESSIVEL, f"não consegui ler {caminho}: {e.strerror}")
+    linhas, truncado, invalido = analisar_jsonl(dados)
+    return linhas, truncado, invalido, sha256_bytes(dados)
+
+
+def analisar_jsonl(dados):
+    """(linhas, truncado, formato_invalido) dos bytes de um jsonl."""
     try:
         texto = dados.decode("utf-8")
     except UnicodeDecodeError:
-        return [], False, True, sha256_bytes(dados)
+        return [], False, True
     brutas = [l for l in texto.split("\n") if l.strip()]
     linhas, truncado, invalido = [], False, False
     for i, l in enumerate(brutas):
@@ -137,7 +146,7 @@ def ler_jsonl(caminho):
             invalido = True
             continue
         linhas.append(obj)
-    return linhas, truncado, invalido, sha256_bytes(dados)
+    return linhas, truncado, invalido
 
 
 def primeira_mensagem_usuario(linhas):
@@ -227,6 +236,42 @@ def validar_formato(linhas):
     return v if v.startswith(VERSOES_RECONHECIDAS) else None
 
 
+def atribuicao(linhas, truncado, invalido, nonce):
+    """Releitura determinística do próprio artefato (D43), independente da falha de extração.
+
+    Devolve {agente, sessao, primeiro_timestamp, motivo} quando o artefato está completo
+    (sem linha truncada ou inválida), todas as linhas que trazem `agentId` ou `sessionId`
+    têm um só agente e uma só sessão, e a primeira mensagem do usuário tem o `nonce` e um
+    `timestamp` válido; senão, None. `motivo` é a falha de extração da lista fechada
+    MOTIVOS_SEM_BRUTO que o artefato produz, ou None se ele tem exatamente um bloco.
+    É a única implementação: o `extract` a usa com o formato não reconhecido, e o
+    `store reserve --marcar concluida --sem-bruto` relê com ela a cópia custodiada."""
+    if truncado or invalido or not linhas:
+        return None
+    agentes = [l["agentId"] for l in linhas if "agentId" in l]
+    sessoes = [l["sessionId"] for l in linhas if "sessionId" in l]
+    if not agentes or not sessoes or not all(isinstance(x, str) and x for x in agentes + sessoes) \
+            or len(set(agentes)) != 1 or len(set(sessoes)) != 1:
+        return None
+    primeira = next((l for l in linhas if l.get("type") == "user"), None)
+    if primeira is None or nonce not in texto_da(primeira.get("message")) or not instante(primeira.get("timestamp")):
+        return None
+    if validar_formato(linhas) is None:
+        motivo = "formato-desconhecido"
+    else:
+        principais = [l for l in linhas if not auxiliar(l)]
+        final = principais[-1] if principais[-1].get("type") == "assistant" else None
+        n = len(blocos_review_result(texto_da(final["message"]))) if final else 0
+        motivo = "bloco-ausente" if n == 0 else ("blocos-multiplos" if n > 1 else None)
+    return {"agente": agentes[0], "sessao": sessoes[0], "primeiro_timestamp": primeira["timestamp"], "motivo": motivo}
+
+
+def atribuicao_do_artefato(dados, nonce):
+    """`atribuicao` sobre os bytes do artefato (a cópia custodiada pelo store)."""
+    linhas, truncado, invalido = analisar_jsonl(dados)
+    return atribuicao(linhas, truncado, invalido, nonce)
+
+
 def retorno_ao_pai(pai, sessao, agent_id):
     """Resultado da ferramenta Agent devolvido à sessão pai para aquele agentId."""
     if not pai:
@@ -246,6 +291,38 @@ def retorno_ao_pai(pai, sessao, agent_id):
                                        and p.get("is_error") is not True for p in c):
             return True
     return False
+
+
+def _atribuicao_sem_formato(r, a, nat, linhas, truncado, invalido, escolhido, origem, sessao_env, reserva,
+                            sdir, n_sub):
+    """D43: com o formato não reconhecido, comprova a atribuição, o encerramento e a completude
+    pelas linhas que trazem os campos, independentemente da falha. Dimensão sem prova fica nula;
+    a versão fica nula (o formato não foi reconhecido); o status continua null e os motivos não
+    mudam. Quem decide se a tentativa pode ser encerrada sem bruto é o store."""
+    at = atribuicao(linhas, truncado, invalido, a.nonce)
+    if at is None:
+        return
+    sufixo = " (formato nao reconhecido)"
+
+    def E(valor, fonte):
+        return ev(valor, fonte + sufixo, nat, None, origem)
+
+    r.agente = at["agente"]
+    r.dim["identidade"] = E(at["agente"], "transcricao:agentId")
+    partes = set(os.path.normpath(os.path.abspath(escolhido)).split(os.sep))
+    if sessao_env and at["sessao"] == sessao_env and sessao_env in partes:
+        r.dim["sessao"] = E(sessao_env, "CLAUDE_CODE_SESSION_ID+transcricao:sessionId")
+    lanc = instante(reserva.get("lancada_em")) if isinstance(reserva, dict) else None
+    if lanc is not None and reserva.get("nonce") == a.nonce and reserva.get("estado") == "lancada" \
+            and instante(at["primeiro_timestamp"]) > lanc:
+        r.dim["reserva"] = E({"nonce": a.nonce, "primeiro_timestamp": at["primeiro_timestamp"],
+                              "lancada_em": reserva["lancada_em"]}, "transcricao:primeira-mensagem+timestamp")
+    pai = os.path.join(os.path.dirname(sdir), os.path.basename(sdir) + ".jsonl") if sdir else None
+    pai_ok = bool(sessao_env) and retorno_ao_pai(pai, sessao_env, at["agente"])
+    r.dim["conclusao"] = E({"fim_de_turno": None, "retorno_ao_pai": pai_ok}, "sessao-pai:toolUseResult")
+    r.dim["truncamento"] = E({"artefato_truncado": False, "teto": None}, "linhas")
+    if n_sub is not None:
+        r.dim["unicidade"] = E({"subagentes": n_sub, "blocos": None}, "varredura-do-diretorio")
 
 
 def extrair_claude(a, nat, reserva):
@@ -297,6 +374,8 @@ def extrair_claude(a, nat, reserva):
     versao = validar_formato(linhas)
     if invalido or versao is None:
         r.motivos.add("formato-desconhecido")
+        _atribuicao_sem_formato(r, a, nat, linhas, truncado, invalido, escolhido, origem, sessao_env,
+                                reserva, sdir, n_sub)
         return r, EXIT_OK
     r.dim["runtime_observado"] = ev("claude-code", "transcricao:version", nat, versao, origem)
     r.dim["custodia"]["versao"] = versao

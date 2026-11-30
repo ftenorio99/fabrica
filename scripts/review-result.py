@@ -21,6 +21,8 @@ Subcomandos:
   store reserve --entrada <review_input> [--remoto <url>] [--custodia <dir>]
   store reserve --marcar lancada|concluida --issue <n> --serie <branch> --nonce <n> [--bruto <arquivo>]
                 [--execucao <saída do extract>] [--entrada <review_input> --classificacao <saída do classify>] [--remoto <url>]
+  store reserve --marcar concluida --sem-bruto --issue <n> --serie <branch> --nonce <n> --execucao <saída do extract>
+                --artefato <transcrição> --entrada <review_input> --classificacao <saída do classify> [--repo <wt>]   (D43)
   store reserve --retomar --issue <n> --serie <branch> --nonce <n> [--artefato achado|ausente|ambiguo --bruto <arquivo>]
   store put --reserva <nonce> --entrada <review_input> [--bruto <arquivo>]   (a reserva precisa estar concluida)
   store reconcile --issue <n> --serie <branch> --nonce <n> --motivo <texto>   (só o usuário: o hook protect-main.sh a recusa ao agente)
@@ -58,6 +60,7 @@ import contextlib
 import errno
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -1374,12 +1377,18 @@ def registro_recusado(entrada):
     return json.loads(json.dumps(rec))
 
 
-def construir_envelope(bruto, entrada, anterior_rr, parcial, publicar, classificacao=None):
+def construir_envelope(bruto, entrada, anterior_rr, parcial, publicar, classificacao=None, sem_bruto=None):
     # o segredo é procurado antes de qualquer redação, no bruto e na entrada
     if SEGREDOS.search(bruto.decode("utf-8", "replace")) or procurar_segredo(entrada):
         raise SegredoEncontrado()
     motivos, estado, resultado = [], None, None
-    if parcial:
+    if sem_bruto is not None:
+        # D43: o bruto que chega é a sequência vazia (JSON inválido): `malformado` do ADR 0027,
+        # com o motivo que separa a falha da extração do JSON inválido escrito pelo julgador
+        if bruto:
+            raise Falha(EXIT_CONFLITO, "tentativa sem bruto (D43) com bruto não vazio")
+        estado, motivos = "malformado", [MOTIVO_SEM_BRUTO, sem_bruto]
+    elif parcial:
         estado, motivos = "parcial", ["teto-de-turnos"]
     else:
         try:
@@ -1438,6 +1447,7 @@ def construir_envelope(bruto, entrada, anterior_rr, parcial, publicar, classific
 
 
 MOTIVO_CLASSIFICACAO = "classificacao"
+MOTIVO_SEM_BRUTO = "execucao-sem-bruto"
 
 
 def divergencia_de_classificacao(env, entrada, classificacao):
@@ -3827,21 +3837,157 @@ def _custodias_da_conclusao(raiz, res, bruto, entrada, classificacao, execucao, 
     return docs
 
 
+# ---------------------------------------------------------------------------
+# Tentativa inválida sem bruto (D43)
+#
+# A reserva `lancada` cujo `extract` não produziu bruto só passa a `concluida` com todas as
+# condições da D43: atribuição inequívoca, retorno positivo à sessão pai, artefato custodiado
+# e relido pelo mesmo leitor, candidato único, falha da lista fechada e recuperação idempotente.
+# A custódia guarda o bruto vazio, a referência D40 (`<nonce>.execucao`, com o SHA-256 do
+# artefato e sem bruto) e, fora do formato publicado, `<nonce>.artefato`: a cópia do artefato
+# nativo (0600, escrita exclusiva, nunca publicada). O motivo não é guardado: o `put --reserva`
+# relê a cópia pelo mesmo leitor e grava o envelope `malformado` com `execucao-sem-bruto`.
+# Sem alguma condição, a reserva fica `lancada` e só a reconciliação humana a fecha.
+# ---------------------------------------------------------------------------
+
+SHA256_VAZIO = hashlib.sha256(b"").hexdigest()
+_LEITOR_EXECUCAO = []
+
+
+def leitor_execucao():
+    """O módulo `review-execution.py` ao lado deste script: a D43 relê o artefato com o mesmo
+    leitor do `extract` (uma implementação só)."""
+    if not _LEITOR_EXECUCAO:
+        caminho = os.path.join(os.path.dirname(os.path.abspath(__file__)), "review-execution.py")
+        spec = importlib.util.spec_from_file_location("fabrica_review_execution", caminho)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _LEITOR_EXECUCAO.append(mod)
+    return _LEITOR_EXECUCAO[0]
+
+
+def _nao_d43(motivo):
+    return Falha(EXIT_PENDENTE, f"a D43 não se aplica: {motivo}; a reserva fica lancada e só a reconciliação a fecha")
+
+
+def verificar_d43(res, execucao, artefato):
+    """Confere as condições da D43 sobre a saída do `extract` e os bytes do artefato nativo.
+    Devolve o motivo. Execução de outro nonce ou que não é do `extract`: 3.
+    Qualquer condição ausente: 12, sem efeito."""
+    rx = leitor_execucao()
+    if not isinstance(execucao, dict) or execucao.get("kind") != "review_execucao":
+        raise Falha(EXIT_CONFLITO, "--execucao não é a saída do extract")
+    if execucao.get("nonce") != res["nonce"]:
+        raise Falha(EXIT_CONFLITO, "a execução é de outro nonce que o da reserva")
+    if execucao.get("harness") != "claude-code":
+        raise _nao_d43("a D43 vale só para o leitor do Claude Code")
+    if execucao.get("status") is not None:
+        raise _nao_d43("o status da execução não é null")
+    motivos = execucao.get("motivos")
+    if not (isinstance(motivos, list) and motivos and all(isinstance(m, str) for m in motivos)
+            and set(motivos) <= set(rx.MOTIVOS_SEM_BRUTO)):
+        raise _nao_d43("os motivos da execução não são só da lista fechada")
+    dims = execucao.get("dimensoes") if isinstance(execucao.get("dimensoes"), dict) else {}
+
+    def valor(nome):
+        d = dims.get(nome)
+        return d.get("valor") if isinstance(d, dict) else None
+
+    cust = valor("custodia") if isinstance(valor("custodia"), dict) else {}
+    sha_t = cust.get("sha256_transcricao")
+    if cust.get("sha256_bruto") is not None or not (isinstance(sha_t, str) and RE_HEX64.match(sha_t)):
+        raise _nao_d43("a execução não tem o hash do artefato, ou tem bruto")
+    agente, sessao, atrib = valor("identidade"), valor("sessao"), valor("reserva")
+    if not (isinstance(agente, str) and agente and isinstance(sessao, str) and sessao):
+        raise _nao_d43("atribuição ao agente ou à sessão não comprovada")
+    lanc = rx.instante(res.get("lancada_em"))
+    prim = rx.instante(atrib.get("primeiro_timestamp")) if isinstance(atrib, dict) else None
+    if not (isinstance(atrib, dict) and atrib.get("nonce") == res["nonce"] and lanc is not None
+            and atrib.get("lancada_em") == res["lancada_em"] and prim is not None and prim > lanc):
+        raise _nao_d43("atribuição à reserva lancada não comprovada")
+    uni, conc, trunc = valor("unicidade"), valor("conclusao"), valor("truncamento")
+    if not (isinstance(uni, dict) and uni.get("subagentes") == 1):
+        raise _nao_d43("candidato único não comprovado")
+    if not (isinstance(conc, dict) and conc.get("retorno_ao_pai") is True):
+        raise _nao_d43("sem encerramento positivo (retorno à sessão pai)")
+    if not (isinstance(trunc, dict) and trunc.get("artefato_truncado") is False):
+        raise _nao_d43("completude do artefato não comprovada")
+    if len(artefato) > MAX_BRUTO:
+        raise _nao_d43("artefato acima do limite da custódia")
+    if sha256_hex(artefato) != sha_t:
+        raise _nao_d43("o artefato informado não é o da execução (SHA-256 diferente)")
+    at = rx.atribuicao_do_artefato(artefato, res["nonce"])
+    if at is None or at["motivo"] is None or set(motivos) != {at["motivo"]} or at["agente"] != agente \
+            or at["sessao"] != sessao or at["primeiro_timestamp"] != atrib.get("primeiro_timestamp"):
+        raise _nao_d43("a releitura do artefato não reproduz a atribuição e o motivo da execução")
+    return at["motivo"]
+
+
+def _custodiar_artefato(raiz, issue, serie, nonce, artefato):
+    _exigir_trava(raiz, issue, serie)
+    fd = _dir_reservas(raiz, issue, serie)
+    try:
+        escrever_exclusivo(fd, f"{nonce}.artefato", artefato)
+    finally:
+        os.close(fd)
+    _falha_injetada("reserva-apos-artefato")
+
+
+def _artefato_custodiado(raiz, res):
+    fd = _dir_reservas(raiz, res["issue"], res["serie"])
+    try:
+        return ler_relativo(fd, f"{res['nonce']}.artefato", MAX_BRUTO)
+    finally:
+        os.close(fd)
+
+
+def ler_sem_bruto(raiz, res):
+    """O motivo da tentativa sem bruto da reserva (D43), ou None se ela não tem a cópia do
+    artefato. A cópia vale só com a referência D40 custodiada sem bruto e com o mesmo SHA-256,
+    e com a releitura pelo mesmo leitor reproduzindo uma falha da lista fechada; senão,
+    corrompida (4), e a reserva fica aberta."""
+    dados = _artefato_custodiado(raiz, res)
+    if dados is None:
+        return None
+    ref = ler_execucao_custodiada(raiz, res)
+    if ref is None or ref["bruto_sha256"] is not None or ref["artefato_sha256"] != sha256_hex(dados):
+        raise Falha(EXIT_CORROMPIDO, "a cópia custodiada do artefato não é a da evidência de execução da reserva")
+    at = leitor_execucao().atribuicao_do_artefato(dados, res["nonce"])
+    if at is None or at["motivo"] is None:
+        raise Falha(EXIT_CORROMPIDO, "a releitura da cópia custodiada não reproduz a tentativa sem bruto")
+    return at["motivo"]
+
+
 def marcar_reserva(raiz, issue, serie, nonce, estado, bruto=None, entrada=None, classificacao=None,
-                   execucao=None, remoto=None):
+                   execucao=None, remoto=None, artefato=None):
     """`store reserve --marcar lancada|concluida`. Na passagem a `concluida`, custodia
-    também a classificação (D38) e a referência da evidência de execução (D40), se dadas."""
+    também a classificação (D38) e a referência da evidência de execução (D40), se dadas.
+    Com `artefato` (`--sem-bruto`), é a passagem da D43: sem bruto, só com todas as condições."""
     with trava_serie(raiz, issue, serie):
         res = reserva_por_nonce(raiz, issue, serie, nonce)
-        extras = classificacao is not None or execucao is not None
+        extras = classificacao is not None or execucao is not None or artefato is not None
         if extras and estado != "concluida":
             raise Falha(EXIT_USO, "a classificação e a evidência de execução só são custodiadas em --marcar concluida")
         if extras and res["estado"] not in ("lancada", "concluida"):
             raise Falha(EXIT_CONFLITO, f"a custódia da classificação vale só antes do put (reserva {res['estado']})")
         if estado == "concluida":
+            sem_bruto = artefato is not None
+            if sem_bruto:
+                if bruto is not None:
+                    raise Falha(EXIT_USO, "--sem-bruto não aceita --bruto")
+                if execucao is None or entrada is None or classificacao is None:
+                    raise Falha(EXIT_USO, "--sem-bruto exige --execucao, --artefato, --entrada e --classificacao")
+                verificar_d43(res, execucao, artefato)
+                bruto = b""
             if bruto is None:
                 raise Falha(EXIT_USO, "--marcar concluida exige --bruto")
             docs = _custodias_da_conclusao(raiz, res, bruto, entrada, classificacao, execucao, remoto)
+            if res["estado"] == "concluida" and sem_bruto != (ler_sem_bruto(raiz, res) is not None):
+                raise Falha(EXIT_CONFLITO, "a reserva já foi concluída de outro modo (com ou sem bruto)")
+            if not sem_bruto and _artefato_custodiado(raiz, res) is not None:
+                raise Falha(EXIT_CONFLITO, "a reserva já começou a passagem sem bruto (D43): repita-a ou reconcilie")
+            if sem_bruto:
+                _custodiar_artefato(raiz, issue, serie, nonce, artefato)
             if res["estado"] == "lancada":
                 _custodiar_bruto(raiz, issue, serie, nonce, bruto)
             elif res["estado"] == "concluida":
@@ -4462,6 +4608,7 @@ def _store_put_travado(a, raiz, entrada):
     reserva = None
     bruto = None
     class_cust = None
+    sem_bruto = None
     ev_exec = (entrada.get("execucao") or {}).get("evidencia")
     if a.reserva:
         reserva = reserva_por_nonce(raiz, issue, serie, a.reserva)
@@ -4484,6 +4631,14 @@ def _store_put_travado(a, raiz, entrada):
             bruto = dado
         if bruto is None:  # bruto com segredo: não foi guardado, precisa vir de novo
             raise Falha(EXIT_USO, "o bruto da reserva tem padrão de segredo e não foi guardado: informe --bruto")
+        # D43: a tentativa sem bruto vale só com o registro e a cópia do artefato conferidos
+        sem_bruto = ler_sem_bruto(raiz, reserva)
+        if sem_bruto is not None and custodiado[0] != SHA256_VAZIO:
+            raise Falha(EXIT_CORROMPIDO, "a tentativa sem bruto da reserva tem um bruto custodiado")
+        if sem_bruto is None and custodiado[0] == SHA256_VAZIO:
+            ref_sb = ler_execucao_custodiada(raiz, reserva)
+            if ref_sb is not None and ref_sb["bruto_sha256"] is None:
+                raise Falha(EXIT_CORROMPIDO, "a tentativa sem bruto da reserva perdeu a cópia custodiada do artefato")
         # D40: a referência da evidência de execução da entrada é a custodiada na reserva
         ref_exec = ler_execucao_custodiada(raiz, reserva)
         if canonico(ref_exec) != canonico(ev_exec):
@@ -4556,7 +4711,7 @@ def _store_put_travado(a, raiz, entrada):
                 dado = None  # não é a saída do classify: a tentativa vira julgamento-invalido
             classif = {"arquivo": dado, "repo": a.repo,
                        "historico": [e for e in envs if _chave(e) < limite]}
-        env = construir_envelope(bruto, entrada, anterior_rr, a.parcial, publicar_remoto, classif)
+        env = construir_envelope(bruto, entrada, anterior_rr, a.parcial, publicar_remoto, classif, sem_bruto)
     except SegredoEncontrado:
         del bruto
         if reserva:
@@ -4642,6 +4797,20 @@ def _store_reserva(a, raiz):
             raise Falha(EXIT_USO, f"não consegui ler o bruto: {e.strerror}")
         if len(bruto) > MAX_BRUTO:
             raise Falha(EXIT_LIMITE, f"bruto acima de {MAX_BRUTO} bytes")
+    artefato = None
+    if a.sem_bruto:
+        if a.marcar != "concluida" or a.retomar:
+            raise Falha(EXIT_USO, "--sem-bruto só vale com --marcar concluida")
+        if not a.artefato:
+            raise Falha(EXIT_USO, "--sem-bruto exige --artefato <transcrição>")
+        try:
+            with open(a.artefato, "rb") as f:
+                artefato = f.read(MAX_BRUTO + 1)
+        except OSError as e:
+            raise Falha(EXIT_PENDENTE, f"a D43 não se aplica: não consegui ler o artefato ({e.strerror}); "
+                                       "a reserva fica lancada e só a reconciliação a fecha")
+    elif a.artefato is not None and not (a.retomar and a.artefato in ("achado", "ausente", "ambiguo")):
+        raise Falha(EXIT_USO, "--artefato vale com --retomar (achado|ausente|ambiguo) ou com --sem-bruto")
     if a.retomar:
         res, acao, saida = retomar_reserva(raiz, a.issue, a.serie, a.nonce, a.artefato, bruto)
     elif a.marcar:
@@ -4660,7 +4829,7 @@ def _store_reserva(a, raiz):
             except ErroJson as e:
                 raise Falha(EXIT_USO, f"--execucao ilegível: {e.codigo}")
         res = marcar_reserva(raiz, a.issue, a.serie, a.nonce, a.marcar, bruto, entrada, classificacao,
-                             execucao, a.remoto)
+                             execucao, a.remoto, artefato)
         acao, saida = "ok", EXIT_OK
     else:
         res, acao, saida = reservar(raiz, _ler_entrada(a.entrada), a.remoto), "lancar", EXIT_OK
@@ -4769,7 +4938,8 @@ def main(argv=None):
     st.add_argument("--nonce")
     st.add_argument("--motivo")
     st.add_argument("--marcar", choices=("lancada", "concluida"))
-    st.add_argument("--artefato", choices=("achado", "ausente", "ambiguo"))
+    st.add_argument("--artefato")  # com --retomar: achado|ausente|ambiguo; com --sem-bruto: a transcrição (D43)
+    st.add_argument("--sem-bruto", dest="sem_bruto", action="store_true")
     st.add_argument("--classificacao")
     st.add_argument("--execucao")
     st.add_argument("--repo", default=".")

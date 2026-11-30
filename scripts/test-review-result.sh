@@ -2614,6 +2614,35 @@ check CA25 "as pendências condicionadas estão marcadas (CA12, CA13, CA14, CA18
 check CA25 "a matriz cita a SPEC normativa aprovada e o modo entregue (CA27)" "bbd3ea524019978900b0ae6842af14286e0101be 10df53b3a696fea3bb18d47507ad5389437f2fca sombra $(cat "$raiz/skills/revisar/modo-gate.txt")" \
   "$(jq -r '"\(.spec_normativa.commit) \(.spec_normativa.blob) \(.modo_entregue)"' "$cfx") $(cat "$raiz/skills/revisar/modo-gate.txt")"
 
+echo "== D43 (CA28): envelope da tentativa inválida sem bruto, pela função do núcleo"
+d43_py='
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("m", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+entrada = m._ler_entrada(sys.argv[2])
+if entrada["tentativa"] is None:
+    entrada["tentativa"] = 1
+caso = sys.argv[3]
+try:
+    if caso == "vazio":
+        env = m.construir_envelope(b"", entrada, None, False, False, None, "bloco-ausente")
+        erros = m.Erros(); m.checar(env, m.ENVELOPE, "envelope", erros)
+        rec = m._recalcular(env, None)
+        print(json.dumps([env["estado"], env["motivos"], env["resultado"], env["falha"], env["sha256_bruto"] == m.SHA256_VAZIO,
+                          erros.codigos(), rec[0]], separators=(",", ":")))
+    elif caso == "cheio":
+        m.construir_envelope(b"{}", entrada, None, False, False, None, "bloco-ausente"); print("aceitou")
+    else:
+        env = m.construir_envelope(b"", entrada, None, False, False, None, None)
+        print(json.dumps([env["estado"], env["motivos"]], separators=(",", ":")))
+except m.Falha as f:
+    print("falha", f.codigo)
+'
+d43() { python3 -I -c "$d43_py" "$script" "$e2" "$1" 2>"$tmp/err"; }
+check CA28 "envelope: malformado, execucao-sem-bruto antes do motivo, sem resultado, tamanho 0, SHA-256 do vazio, esquema atual, _recalcular mantém" \
+  '["malformado",["execucao-sem-bruto","bloco-ausente"],null,{"codigos":["execucao-sem-bruto","bloco-ausente"],"tamanho_bruto":0},true,[],"malformado"]' "$(d43 vazio)"
+check CA28 "envelope: o caminho da D43 recusa bruto não vazio (3)" "falha 3" "$(d43 cheio)"
+check CA28 "envelope: bruto vazio fora da D43 continua json-malformado (o motivo novo só vem da D43)" '["malformado",["json-malformado"]]' "$(d43 fora)"
+
 echo
 echo "$((total - failures))/$total verificações passaram"
 [[ $failures -eq 0 ]]

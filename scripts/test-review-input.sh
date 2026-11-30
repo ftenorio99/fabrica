@@ -1093,6 +1093,235 @@ check D38 "a t2 reconciliada (abandonada) não é recuperável pelo put (3), e a
 check D38 "repetir a recuperação da t1 (custódia, idempotente) não devolve autoridade a ela" "0 tentativa-superada" \
   "$(putr r38h) $(gate_de r38h | grep -o tentativa-superada)"
 
+echo "== CA28: tentativa inválida sem bruto (D43), pelas interfaces reais (extract, build, classify, store, gate, decide)"
+# Sessões sintéticas do Claude Code geradas aqui, com valores inventados e instantes posteriores ao
+# lançamento. Nada lê transcrições reais nem chama modelo. A execução é `natureza: sintetica`.
+SHA_VAZIO=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+SES28=5e55a110-0000-4000-8000-000000000028
+d43_sessao() { # d43_sessao <dir do projeto> <nonce> <variante>
+  python3 -I - "$1" "$2" "$3" "$SES28" <<'PY'
+import json, os, sys
+base, nonce, var, ses = sys.argv[1:5]
+os.makedirs(f"{base}/{ses}/subagents", exist_ok=True)
+v = "99.0.0" if var == "formato" else "2.1.332"
+t = (lambda n: f"2000-01-01T00:00:{n:02d}.000Z") if var == "anterior" else (lambda n: f"2099-01-01T00:00:{n:02d}.000Z")
+def L(tipo, n, **k):
+    return dict({"type": tipo, "sessionId": ses, "agentId": "d1", "timestamp": t(n), "version": v}, **k)
+bloco = '```json\n{"kind":"review_result","version":1}\n```\n'
+final = {"sem-bloco": "Sem bloco.", "dois-blocos": bloco + bloco}.get(var, "Prosa.\n\n" + bloco)
+pedido = "Julgue. nonce=" + ("0" * 32 if var == "ausente" else nonce)
+linhas = [L("user", 1, message={"role": "user", "content": pedido}),
+          {"type": "api-request-blob", "sessionId": ses, "agentId": "d1", "hash": "f" * 64},
+          L("assistant", 2, message={"id": "m1", "role": "assistant", "model": "claude-sint", "stop_reason": "end_turn",
+                                     "content": [{"type": "text", "text": final}]})]
+with open(f"{base}/{ses}/subagents/agent-d1.jsonl", "w") as f:
+    f.write("".join(json.dumps(x) + "\n" for x in linhas))
+    if var == "truncado":
+        f.write('{"type":"api-request-blob","sessionId":"' + ses + '","age')
+if var == "duplicado":
+    with open(f"{base}/{ses}/subagents/agent-d2.jsonl", "w") as f:
+        f.write(json.dumps(dict(linhas[0], agentId="d2")) + "\n")
+if var == "ilegivel":
+    p = f"{base}/{ses}/subagents/agent-d3.jsonl"
+    open(p, "w").write("{}\n"); os.chmod(p, 0)
+pai = [{"type": "session-owner", "sessionId": ses}]
+if var != "sem-pai":
+    pai.append({"type": "user", "sessionId": ses, "timestamp": t(9), "version": v,
+                "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok", "is_error": False}]},
+                "toolUseResult": {"agentId": "d1", "status": "completed"}})
+open(f"{base}/{ses}.jsonl", "w").write("".join(json.dumps(x) + "\n" for x in pai))
+PY
+}
+d43c() { cat "$tmp/d43-$1/custodia"; }
+d43n() { cat "$tmp/d43-$1/nonce"; }
+d43res() { find "$(d43c "$1")" -path '*reservas*' -name "$(d43n "$1").json" | head -1; }
+d43est() { jq -r .estado "$(d43res "$1")"; }
+d43art() { echo "$tmp/d43-$1/proj/$SES28/subagents/agent-d1.jsonl"; }
+d43_lancada() { # d43_lancada <rótulo> [custódia]: build, reserva e lançamento
+  local d="$tmp/d43-$1" c="${2:-$(nova_custodia)}" n; mkdir -m 700 "$d"; echo "$c" >"$d/custodia"
+  ri build --issue 900 --wt "$p" --repo exemplo/projeto --pr 77 --custodia "$c" --ambiente "$ambiente" ${D43_MOTIVO:+--motivo-rodada "$D43_MOTIVO"} --saida "$d/i0.json" >/dev/null 2>"$d/err" || { echo build0; return 1; }
+  rr store reserve --custodia "$c" --entrada "$d/i0.json" >"$d/res.json" 2>>"$d/err" || { echo reserve; return 1; }
+  n="$(jq -r .nonce "$d/res.json")"; echo "$n" >"$d/nonce"
+  rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n" --marcar lancada >/dev/null 2>>"$d/err" || { echo lancada; return 1; }
+}
+d43_extrai() { # d43_extrai <rótulo> <variante> [sessão no ambiente] [dir da sessão]: sessão, extract real, build e classify
+  local d="$tmp/d43-$1" hist
+  d43_sessao "$d/proj" "$(d43n "$1")" "$2"
+  CLAUDE_CODE_SESSION_ID="${3:-$SES28}" python3 -I "$raiz/scripts/review-execution.py" extract --harness claude-code \
+    --nonce "$(d43n "$1")" --dir "${4:-$d/proj/$SES28}" --reserva "$(d43res "$1")" --saida-bruto "$d/bruto" --saida-execucao "$d/exec.json" >/dev/null 2>>"$d/err"
+  d43_entrada "$1"
+}
+d43_entrada() { # d43_entrada <rótulo>: build com a reserva e a execução, histórico pelo store get e classify
+  local d="$tmp/d43-$1"
+  ri build --issue 900 --wt "$p" --repo exemplo/projeto --pr 77 --custodia "$(d43c "$1")" --reserva "$(d43n "$1")" --execucao "$d/exec.json" \
+    --ambiente "$ambiente" ${D43_MOTIVO:+--motivo-rodada "$D43_MOTIVO"} --saida "$d/in.json" >/dev/null 2>>"$d/err"
+  rm -rf "$d/hist"; rr store get --custodia "$(d43c "$1")" --issue 900 --serie "$serie" --destino "$d/hist" >/dev/null 2>>"$d/err" || mkdir -m 700 "$d/hist"
+  rr classify --entrada "$d/in.json" --historico "$d/hist" --repo "$p" >"$d/class.json" 2>>"$d/err"
+}
+d43_marca() { # d43_marca <rótulo> [artefato] [execução]: --marcar concluida --sem-bruto; imprime o código
+  local d="$tmp/d43-$1"
+  rr store reserve --custodia "$(d43c "$1")" --issue 900 --serie "$serie" --nonce "$(d43n "$1")" --marcar concluida --sem-bruto \
+    --execucao "${3:-$d/exec.json}" --artefato "${2:-$(d43art "$1")}" --entrada "$d/in.json" --classificacao "$d/class.json" --repo "$p" >"$d/marca.out" 2>"$d/marca.err"
+  echo $?
+}
+d43_put() { local d="$tmp/d43-$1"; rr store put --custodia "$(d43c "$1")" --reserva "$(d43n "$1")" --entrada "$d/in.json" --repo "$p" >"$d/put.out" 2>"$d/put.err"; echo $?; }
+d43_env() { find "$(d43c "$1")" -path '*local*' -name "${3:-r001}-t00${2:-1}-*.json" | head -1; }
+d43_snap() { # d43_snap <rótulo>: snapshot novo; imprime "<código> <estado>"
+  local s; s="$(mktemp -u "$tmp/d43-$1/snap-XXXXXX")"; echo "$s" >"$tmp/d43-$1/snapdir"
+  rr store snapshot --custodia "$(d43c "$1")" --issue 900 --serie "$serie" --saida "$s" >"$tmp/d43-$1/snap.json" 2>/dev/null
+  echo "$? $(jq -r .estado "$tmp/d43-$1/snap.json")"; }
+d43_gate() { # d43_gate <rótulo> <envelope> <entrada>: gate sobre o snapshot da última d43_snap; saída em gate.json
+  rr gate --snapshot "$(cat "$tmp/d43-$1/snapdir")" --custodia "$(d43c "$1")" --repo "$p" --resultado "$2" --entrada "$3" >"$tmp/d43-$1/gate.json" 2>/dev/null; }
+d43_retoma() { rr store reserve --custodia "$(d43c "$1")" --issue 900 --serie "$serie" --nonce "$(d43n "$1")" --retomar >"$tmp/d43-$1/ret.json" 2>/dev/null; echo "$? $(jq -r .acao "$tmp/d43-$1/ret.json")"; }
+
+base_gh
+# --- positivo, um por motivo da lista fechada ---------------------------------------------------------
+for var in formato sem-bloco dois-blocos; do
+  case $var in formato) m=formato-desconhecido ;; sem-bloco) m=bloco-ausente ;; *) m=blocos-multiplos ;; esac
+  d43_lancada "p-$var" >/dev/null; d43_extrai "p-$var" "$var"
+  check CA28 "$m: o extract real dá status null, sem bruto, e comprova atribuição, encerramento e completude" \
+    "[null,[\"$m\"],false,true,true,true,1,true,false]" \
+    "$(jq -c --argjson b "$([[ -f "$tmp/d43-p-$var/bruto" ]] && echo true || echo false)" '[.status,.motivos,$b,(.dimensoes.identidade.valor!=null),(.dimensoes.sessao.valor!=null),(.dimensoes.reserva.valor!=null),.dimensoes.unicidade.valor.subagentes,.dimensoes.conclusao.valor.retorno_ao_pai,.dimensoes.truncamento.valor.artefato_truncado]' "$tmp/d43-p-$var/exec.json")"
+  check CA28 "$m: a reserva passa a concluida sem bruto" "0 concluida" "$(d43_marca "p-$var") $(d43est "p-$var")"
+  check CA28 "$m: o put grava o envelope e fecha a reserva" "0 fechada" "$(d43_put "p-$var") $(d43est "p-$var")"
+  check CA28 "$m: envelope malformado, execucao-sem-bruto, sem resultado, bruto vazio" \
+    "[\"malformado\",[\"execucao-sem-bruto\",\"$m\"],null,0,\"$SHA_VAZIO\",[\"execucao-sem-bruto\",\"$m\"]]" \
+    "$(jq -c '[.estado,.motivos,.resultado,.falha.tamanho_bruto,.sha256_bruto,.falha.codigos]' "$(d43_env "p-$var")")"
+  check CA28 "$m: o snapshot seguinte sai ok" "0 ok" "$(d43_snap "p-$var")"
+  d43_gate "p-$var" "$(find "$(cat "$tmp/d43-p-$var/snapdir")" -name 'r001-t001-*.json' | head -1)" "$tmp/d43-p-$var/in.json"
+  check CA28 "$m: o gate dá resultado-invalido e execucao-nao-confirmada, sem pronto" "false true true" \
+    "$(jq -r '"\(.pronto_revisao) \(.bloqueios|index("resultado-invalido")!=null) \(.bloqueios|index("execucao-nao-confirmada")!=null)"' "$tmp/d43-p-$var/gate.json")"
+  ri decide --gate "$tmp/d43-p-$var/gate.json" --gate-saida 0 --entrada "$tmp/d43-p-$var/in.json" --regra-atual pronto --put-saida 0 \
+    --put-estado malformado --modo sombra >"$tmp/d43-p-$var/dec.json" 2>/dev/null
+  check CA28 "$m: decide em sombra, efeitos_legado: []" "[] false" "$(jq -c .efeitos_legado "$tmp/d43-p-$var/dec.json") $(jq -c .autoriza "$tmp/d43-p-$var/dec.json")"
+done
+SHA_VAZIO_REAL="$(printf '' | sha256sum | cut -d' ' -f1)"
+
+# a rodada seguinte reserva e persiste normalmente (custódia do primeiro positivo)
+d="$tmp/d43-p-formato"; c="$(d43c p-formato)"
+ri build --issue 900 --wt "$p" --repo exemplo/projeto --pr 77 --custodia "$c" --ambiente "$ambiente" --motivo-rodada repeticao-invalido --saida "$d/j0.json" >/dev/null 2>>"$d/err"
+rr store reserve --custodia "$c" --entrada "$d/j0.json" >"$d/res2.json" 2>>"$d/err"; r2=$?
+n2="$(jq -r .nonce "$d/res2.json")"
+rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n2" --marcar lancada >/dev/null 2>>"$d/err"
+julgado "$d/j0.json" "$d/b2.json"; execucao_sintetica "$n2" "$d/b2.json" >"$d/e2.json"
+ri build --issue 900 --wt "$p" --repo exemplo/projeto --pr 77 --custodia "$c" --reserva "$n2" --execucao "$d/e2.json" --ambiente "$ambiente" --motivo-rodada repeticao-invalido --saida "$d/j.json" >/dev/null 2>>"$d/err"
+rm -rf "$d/h2"; rr store get --custodia "$c" --issue 900 --serie "$serie" --destino "$d/h2" >/dev/null 2>>"$d/err"
+rr classify --entrada "$d/j.json" --historico "$d/h2" --repo "$p" >"$d/c2.json" 2>>"$d/err"
+rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n2" --marcar concluida --bruto "$d/b2.json" --execucao "$d/e2.json" --entrada "$d/j.json" --classificacao "$d/c2.json" --repo "$p" >/dev/null 2>>"$d/err"
+rr store put --custodia "$c" --reserva "$n2" --entrada "$d/j.json" --repo "$p" >"$d/put2.json" 2>>"$d/err"; p2=$?
+check CA28 "a tentativa sem bruto fica no histórico como malformado (contabilizada), sem consumir correção" \
+  '[1,"malformado",["execucao-sem-bruto","formato-desconhecido"],false,0]' \
+  "$(jq -c '[(.tentativas|length),.tentativas[0].estado,.tentativas[0].motivos,.conta_como_correcao,.correcoes_consumidas]' "$d/c2.json")"
+check CA28 "depois da tentativa sem bruto, a seguinte reserva (sem reconciliação) e persiste válida" "0 2 0 valido" \
+  "$r2 $(jq -r .tentativa "$d/res2.json") $p2 $(jq -r .estado "$d/put2.json")"
+
+# --- negativos: a reserva fica lancada, o snapshot pendente e o --retomar em reconciliar -----------------
+neg() { # neg <rótulo> <descrição> <código esperado da marcação>
+  check CA28 "$2: marcação recusada ($3), reserva lancada, snapshot pendente, retomada em reconciliar" "$3 lancada 12 pendente 12 reconciliar" \
+    "$(d43_marca "$1" "${D43_ART:-}" "${D43_EXEC:-}") $(d43est "$1") $(d43_snap "$1") $(d43_retoma "$1")"
+}
+for var in ausente duplicado ilegivel sem-pai anterior truncado; do
+  d43_lancada "n-$var" >/dev/null; d43_extrai "n-$var" "$var"
+done
+neg n-ausente "artefato ausente (nenhum candidato com o nonce)" 12
+neg n-duplicado "dois candidatos com o nonce" 12
+neg n-ilegivel "candidato ilegível na sessão" 12
+neg n-sem-pai "sem retorno à sessão pai" 12
+neg n-anterior "primeira mensagem anterior ao lancada" 12
+neg n-truncado "artefato truncado" 12
+d43_lancada n-sessao >/dev/null; d43_extrai n-sessao formato 5e55a110-0000-4000-8000-0000000000ff
+neg n-sessao "outra sessão no ambiente" 12
+d43_lancada n-fonte >/dev/null; d43_sessao "$tmp/d43-n-fonte/proj" "$(d43n n-fonte)" formato
+CLAUDE_CODE_SESSION_ID=$SES28 python3 -I "$raiz/scripts/review-execution.py" extract --harness claude-code --nonce "$(d43n n-fonte)" \
+  --dir "$tmp/d43-n-fonte/inexistente" --reserva "$(d43res n-fonte)" --saida-bruto "$tmp/d43-n-fonte/bruto" --saida-execucao "$tmp/d43-n-fonte/exec.json" >/dev/null 2>&1
+d43_entrada n-fonte
+neg n-fonte "fonte-indisponivel (leitura que falha)" 12
+d43_lancada n-motivo >/dev/null; d43_extrai n-motivo formato
+jq '.motivos += ["teto"]' "$tmp/d43-n-motivo/exec.json" >"$tmp/d43-n-motivo/e.json" && mv "$tmp/d43-n-motivo/e.json" "$tmp/d43-n-motivo/exec.json"; d43_entrada n-motivo
+neg n-motivo "motivo fora da lista fechada" 12
+d43_lancada n-bruto >/dev/null; d43_extrai n-bruto feliz
+check CA28 "controle do negativo seguinte: a execução feliz tem bruto e status succeeded" '"succeeded" sim' "$(jq -c .status "$tmp/d43-n-bruto/exec.json") $([[ -f "$tmp/d43-n-bruto/bruto" ]] && echo sim)"
+neg n-bruto "execução com bruto e status diferente de null" 12
+d43_lancada n-nonce >/dev/null; d43_extrai n-nonce formato
+D43_EXEC="$tmp/d43-p-sem-bloco/exec.json" neg n-nonce "execução de outro nonce (outra tentativa)" 3
+D43_ART="$tmp/d43-n-nonce/proj/$SES28.jsonl" neg n-nonce "artefato diferente do da execução (SHA-256)" 12
+cp "$(d43art n-nonce)" "$tmp/d43-n-nonce/copia.jsonl"; printf '\n' >>"$tmp/d43-n-nonce/copia.jsonl"
+D43_ART="$tmp/d43-n-nonce/copia.jsonl" neg n-nonce "cópia do artefato com um byte a mais" 12
+check CA28 "a reconciliação continua sendo a saída nesses casos (CA15)" "0 abandonada" \
+  "$(rr store reconcile --custodia "$(d43c n-nonce)" --issue 900 --serie "$serie" --nonce "$(d43n n-nonce)" --motivo "teste CA28" >/dev/null 2>&1; echo $?) $(d43est n-nonce)"
+d43_lancada n-uso >/dev/null; d43_extrai n-uso formato
+check CA28 "--sem-bruto com --bruto, ou sem --entrada, é uso (2), sem efeito" "2 2 lancada" \
+  "$(rr store reserve --custodia "$(d43c n-uso)" --issue 900 --serie "$serie" --nonce "$(d43n n-uso)" --marcar concluida --sem-bruto --bruto "$tmp/d43-n-uso/exec.json" --execucao "$tmp/d43-n-uso/exec.json" --artefato "$(d43art n-uso)" --entrada "$tmp/d43-n-uso/in.json" --classificacao "$tmp/d43-n-uso/class.json" >/dev/null 2>&1; echo $?) $(rr store reserve --custodia "$(d43c n-uso)" --issue 900 --serie "$serie" --nonce "$(d43n n-uso)" --marcar concluida --sem-bruto --execucao "$tmp/d43-n-uso/exec.json" --artefato "$(d43art n-uso)" --classificacao "$tmp/d43-n-uso/class.json" >/dev/null 2>&1; echo $?) $(d43est n-uso)"
+check CA28 "nenhuma recusa deixou cópia do artefato na custódia" "0" \
+  "$(for r in n-ausente n-duplicado n-ilegivel n-sem-pai n-anterior n-truncado n-sessao n-fonte n-motivo n-bruto n-nonce n-uso; do
+       find "$(d43c "$r")" -name '*.artefato'; done | wc -l)"
+
+# custódia adulterada depois da concluida: o put falha fechado (4) e a reserva fica aberta
+d43_lancada n-adult >/dev/null; d43_extrai n-adult sem-bloco
+a="$(find "$(d43c n-adult)" -name "$(d43n n-adult).artefato")"
+check CA28 "custódia: a cópia do artefato fica com 0600 e o mesmo SHA-256 da execução" "0 600 sim" \
+  "$(d43_marca n-adult) $(stat -c %a "$(find "$(d43c n-adult)" -name "$(d43n n-adult).artefato")") $([[ "$(sha "$(find "$(d43c n-adult)" -name "$(d43n n-adult).artefato")")" == "$(jq -r .dimensoes.custodia.valor.sha256_transcricao "$tmp/d43-n-adult/exec.json")" ]] && echo sim)"
+a="$(find "$(d43c n-adult)" -name "$(d43n n-adult).artefato")"; chmod u+w "$a"; printf 'x' >>"$a"
+check CA28 "cópia custodiada adulterada: o put sai com 4, a reserva fica concluida e o snapshot pendente" "4 concluida 12 pendente" \
+  "$(d43_put n-adult) $(d43est n-adult) $(d43_snap n-adult)"
+rm -f "$a"
+check CA28 "cópia custodiada ausente: o put sai com 4" "4 concluida" "$(d43_put n-adult) $(d43est n-adult)"
+d43_lancada n-reg >/dev/null; d43_extrai n-reg formato; d43_marca n-reg >/dev/null
+r="$(find "$(d43c n-reg)" -name "$(d43n n-reg).execucao")"; chmod u+w "$r"; jq -c '.referencia.artefato_sha256="'"$(printf 'c%.0s' {1..64})"'"' "$r" >"$tmp/d43-n-reg/r" && cat "$tmp/d43-n-reg/r" >"$r"
+check CA28 "referência D40 custodiada com outro SHA-256 do artefato: o put sai com 4 e nada é gravado" "4 concluida 0" \
+  "$(d43_put n-reg) $(d43est n-reg) $(find "$(d43c n-reg)" -path '*local*' -name 'r001-*.json' | wc -l)"
+d43_lancada int-b >/dev/null; d43_extrai int-b formato
+rcI="$(REVIEW_RESULT_TESTE_INTERROMPER=reserva-apos-artefato d43_marca int-b)"
+julgado "$tmp/d43-int-b/in.json" "$tmp/d43-int-b/b.json"
+check CA28 "passagem sem bruto interrompida: concluir com bruto depois é recusado (3) e a reserva fica lancada" "6 3 lancada" \
+  "$rcI $(rr store reserve --custodia "$(d43c int-b)" --issue 900 --serie "$serie" --nonce "$(d43n int-b)" --marcar concluida --bruto "$tmp/d43-int-b/b.json" >/dev/null 2>&1; echo $?) $(d43est int-b)"
+
+# --- idempotência e recuperação ----------------------------------------------------------------------
+d43_lancada idem >/dev/null; d43_extrai idem formato
+check CA28 "idempotência: marcar duas vezes dá o mesmo estado" "0 0 concluida" "$(d43_marca idem) $(d43_marca idem) $(d43est idem)"
+d43_put idem >/dev/null; s1="$(sha "$(d43_env idem)")"
+check CA28 "idempotência: repetir o put dá o mesmo envelope e um só registro" "0 $s1 1 fechada" \
+  "$(d43_put idem) $(sha "$(d43_env idem)") $(find "$(d43c idem)" -path '*local*' -name 'r001-*.json' | wc -l) $(d43est idem)"
+check CA28 "outro conteúdo para a mesma tentativa: --marcar concluida com bruto sai com 3" "3" \
+  "$(julgado "$tmp/d43-idem/in.json" "$tmp/d43-idem/b.json"; rr store reserve --custodia "$(d43c idem)" --issue 900 --serie "$serie" --nonce "$(d43n idem)" --marcar concluida --bruto "$tmp/d43-idem/b.json" >/dev/null 2>&1; echo $?)"
+d43_lancada int-c >/dev/null; d43_extrai int-c dois-blocos
+rcI="$(REVIEW_RESULT_TESTE_INTERROMPER=reserva-apos-artefato d43_marca int-c)"
+check CA28 "interrupção na custódia do artefato: a reserva fica lancada e a repetição conclui" "6 lancada 0 concluida" \
+  "$rcI $(d43est int-c) $(d43_marca int-c) $(d43est int-c)"
+for ponto in concluida persistindo persistida; do
+  d43_lancada "int-$ponto" >/dev/null; d43_extrai "int-$ponto" formato
+  if [[ $ponto == concluida ]]; then rcI="$(REVIEW_RESULT_TESTE_INTERROMPER=reserva-apos-concluida d43_marca "int-$ponto")"
+  else d43_marca "int-$ponto" >/dev/null; rcI="$(REVIEW_RESULT_TESTE_INTERROMPER=reserva-apos-$ponto d43_put "int-$ponto")"; fi
+  check CA28 "interrupção em $ponto: a retomada manda refazer o put pela custódia, sem julgador nem extract" "6 $ponto 0 put 0 fechada malformado" \
+    "$rcI $(d43est "int-$ponto") $(d43_retoma "int-$ponto") $(d43_put "int-$ponto") $(d43est "int-$ponto") $(jq -r .estado "$(d43_env "int-$ponto")")"
+done
+
+# --- sem autoridade: a tentativa sem bruto supera a anterior e nunca vira anterior válida --------------
+base_gh; cadeia aut >/dev/null; ca="$(cat "$tmp/ca6-aut/custodia")"
+g1="$(jq -c '[.pronto_revisao,.correcoes_total_issue,.correcoes_ciclo,.ciclo.id]' "$tmp/ca6-aut/gate.json")"
+D43_MOTIVO=ci-pendente d43_lancada aut "$ca" >/dev/null; D43_MOTIVO=ci-pendente d43_extrai aut sem-bloco
+check CA28 "sem autoridade: a tentativa sem bruto da rodada seguinte conclui e persiste" "0 0 malformado" \
+  "$(D43_MOTIVO=ci-pendente d43_marca aut) $(d43_put aut) $(jq -r .estado "$(d43_env aut 1 r002)")"
+d43_snap aut >/dev/null
+d43_gate aut "$(find "$(cat "$tmp/d43-aut/snapdir")" -name 'r001-t001-*.json' | head -1)" "$tmp/ca6-aut/in.json"
+check CA28 "sem autoridade: a anterior que aprovava fica superada e sem pronto (I1, P4)" "true false" \
+  "$(echo "$g1" | jq -r '.[0]') $(jq -r '.pronto_revisao' "$tmp/d43-aut/gate.json")"
+check CA28 "sem autoridade: o bloqueio da anterior é tentativa-superada ou rodada-superada" "sim" \
+  "$(jq -r '.bloqueios|map(select(.=="tentativa-superada" or .=="rodada-superada"))|length>0|if . then "sim" else "nao" end' "$tmp/d43-aut/gate.json")"
+rr store latest --custodia "$ca" --issue 900 --serie "$serie" >"$tmp/d43-aut/latest.json" 2>/dev/null
+check CA28 "sem autoridade: o anterior válido continua a r1/t1; a tentativa sem bruto nunca é selecionada" '"valido" 1 1' \
+  "$(jq -c .situacao "$tmp/d43-aut/latest.json") $(jq -r '"\(.rodada) \(.tentativa)"' "$tmp/d43-aut/latest.json")"
+d43_gate aut "$(find "$(cat "$tmp/d43-aut/snapdir")" -name 'r002-t001-*.json' | head -1)" "$tmp/d43-aut/in.json"
+check CA28 "sem autoridade: correções, ciclo e orçamento não mudam" "$(echo "$g1" | jq -c '.[1:]')" "$(jq -c '[.correcoes_total_issue,.correcoes_ciclo,.ciclo.id]' "$tmp/d43-aut/gate.json")"
+for modo in concordancia sombra; do
+  ri decide --gate "$tmp/d43-aut/gate.json" --gate-saida 0 --entrada "$tmp/d43-aut/in.json" --regra-atual pronto --put-saida 0 \
+    --put-estado malformado --continuidade comprovada --modo "$modo" >"$tmp/d43-aut/dec-$modo.json" 2>/dev/null
+done
+check CA28 "sem autoridade: em concordancia nunca permite pronto-revisao, e em sombra nada é executado" "false false [] false" \
+  "$(jq -r '.acao=="permitir-pronto-revisao"' "$tmp/d43-aut/dec-concordancia.json") $(jq -r .autoriza "$tmp/d43-aut/dec-concordancia.json") $(jq -c .efeitos_legado "$tmp/d43-aut/dec-sombra.json") $(jq -r .autoriza "$tmp/d43-aut/dec-sombra.json")"
+check CA28 "esquema: o catálogo do gate continua igual ao golden" "sim" \
+  "$(rr gate --catalogo | jq -cS . | cmp -s - <(jq -cS . "$fx/gate-catalogo.json") && echo sim)"
+
 d="$tmp/ca6-pos"
 check VINC "o gate real registra o SHA-256 canônico da entrada que avaliou" "$(esha "$d/in.json")" "$(jq -r .entrada_sha256 "$d/gate.json" 2>/dev/null)"
 check CA6 "o gh falso só recebeu leituras (nenhum método de escrita, campo ou corpo enviado)" "0" \

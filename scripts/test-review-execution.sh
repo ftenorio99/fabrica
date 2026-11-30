@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Testes do scripts/review-execution.py (SPEC-262, CA12, CA13 e C262-01).
+# Testes do scripts/review-execution.py (SPEC-262, CA12, CA13, C262-01 e D43/CA28).
 #
 # Tudo offline, sobre fixtures sintéticas de scripts/fixtures/review-execution/.
 # Nenhum teste fala com a rede, chama modelo ou lê transcrições reais.
@@ -278,6 +278,42 @@ check C262-01 "bloco só no pedaço anterior da mensagem final: bloco-ausente" '
 rm -rf "$tmp/v-trunc"; cp -r "$cc" "$tmp/v-trunc"; printf '{"type":"api-request-blob","sessionId":"%s","agentId":"a7","ha' "$SES" >>"$tmp/v-trunc/$sub"
 check C262-01 "auxiliar final truncado: artefato-truncado, nunca succeeded, sem bruto" '["desconhecido",true,"nao"]' \
   "$(extv "$tmp/v-trunc" >/dev/null; jq -c --arg b "$(tem_bruto)" '[.status,(.motivos | index("artefato-truncado") != null),$b]' "$tmp/e")"
+
+# --- D43 (CA28): atribuição comprovada com a extração falhando --------------------------------
+# Com o formato não reconhecido, o extract comprova agente, sessão, reserva, retorno ao pai e
+# completude pelas linhas que trazem os campos; o status continua null e os motivos não mudam.
+dims43='[.status,.motivos,(.dimensoes.identidade.valor!=null),(.dimensoes.sessao.valor!=null),(.dimensoes.reserva.valor!=null),.dimensoes.conclusao.valor.retorno_ao_pai,.dimensoes.unicidade.valor.subagentes,.dimensoes.truncamento.valor.artefato_truncado,.dimensoes.runtime_observado.versao]'
+variante d43-tipo 'map(if .type=="attachment" then del(.timestamp) else . end)'
+check CA28 "formato-desconhecido: status null, a atribuição, o retorno ao pai e a completude comprovados, versão nula" \
+  '[null,["formato-desconhecido"],true,true,true,true,1,false,null]' "$(extv "$tmp/v-d43-tipo" >/dev/null; jq -c "$dims43" "$tmp/e")"
+check CA28 "formato-desconhecido: sem bruto" 'nao' "$(tem_bruto)"
+check CA28 "a releitura dos bytes pelo mesmo leitor reproduz o agente e o motivo" '["a7","formato-desconhecido"]' \
+  "$(python3 -I - "$script" "$tmp/v-d43-tipo/$sub" "$NONCE" <<'PY2'
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("m", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+at = m.atribuicao_do_artefato(open(sys.argv[2], "rb").read(), sys.argv[3])
+print(json.dumps([at["agente"], at["motivo"]], separators=(",", ":")))
+PY2
+)"
+variante d43-agentes 'map(if .type=="attachment" then del(.timestamp) else . end) | (.[1].agentId="outro")'
+check CA28 "formato-desconhecido com dois agentes no arquivo: nada de atribuição" '[null,false,false,false]' \
+  "$(extv "$tmp/v-d43-agentes" >/dev/null; jq -c '[.status,(.dimensoes.identidade.valor!=null),(.dimensoes.reserva.valor!=null),(.dimensoes.conclusao.valor!=null)]' "$tmp/e")"
+variante d43-sessao 'map(if .type=="attachment" then del(.timestamp) else . end) | (.[2].sessionId="outra")'
+check CA28 "formato-desconhecido com duas sessões no arquivo: nada de atribuição" '[false,false]' \
+  "$(extv "$tmp/v-d43-sessao" >/dev/null; jq -c '[(.dimensoes.sessao.valor!=null),(.dimensoes.conclusao.valor!=null)]' "$tmp/e")"
+variante d43-trunc 'map(if .type=="attachment" then del(.timestamp) else . end)'; printf '{"type":"api-request-blob","se' >>"$tmp/v-d43-trunc/$sub"
+check CA28 "formato-desconhecido com linha truncada: completude não comprovada, nada de atribuição" '[false,null]' \
+  "$(extv "$tmp/v-d43-trunc" >/dev/null; jq -c '[(.dimensoes.identidade.valor!=null),.dimensoes.truncamento.valor]' "$tmp/e")"
+variante d43-nonce 'map(if .type=="attachment" then del(.timestamp) else . end) | (.[0].message.content |= (if type=="string" then sub("'"$NONCE"'";"x") else map(if .type=="text" then .text|=sub("'"$NONCE"'";"x") else . end) end))'
+check CA28 "formato-desconhecido sem o nonce na primeira mensagem: nada de atribuição" 'false' \
+  "$(extv "$tmp/v-d43-nonce" >/dev/null; jq -c '(.dimensoes.reserva.valor!=null) or (.dimensoes.identidade.valor!=null)' "$tmp/e")"
+variante d43-pai 'map(if .type=="attachment" then del(.timestamp) else . end)'
+jq -c 'select((.toolUseResult.agentId? // "") != "a7")' "$tmp/v-d43-pai/$SES.jsonl" >"$tmp/pai" && mv "$tmp/pai" "$tmp/v-d43-pai/$SES.jsonl"
+check CA28 "formato-desconhecido sem retorno à sessão pai: retorno_ao_pai false" 'false' \
+  "$(extv "$tmp/v-d43-pai" >/dev/null; jq -c '.dimensoes.conclusao.valor.retorno_ao_pai' "$tmp/e")"
+CLAUDE_CODE_SESSION_ID=outra-sessao extv "$tmp/v-d43-tipo" >/dev/null
+check CA28 "formato-desconhecido com outra sessão no ambiente: sessão e retorno não comprovados" '[false,false]' \
+  "$(jq -c '[(.dimensoes.sessao.valor!=null),.dimensoes.conclusao.valor.retorno_ao_pai]' "$tmp/e")"
 
 echo
 echo "$((total - failures))/$total ok"
