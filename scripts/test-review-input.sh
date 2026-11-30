@@ -734,6 +734,100 @@ for falso in 8 10 13; do
   check CA16 "saída $falso (arquivo falso): escalonado em concordancia, [] em sombra" "escalonar []" "$(real "$falso")"
 done
 
+echo "== CA6 integrado pelas interfaces reais (D32): build, reserva, custódia, classify, put, snapshot e gate"
+# Tudo offline: o gh falso, o repositório temporário e uma custódia nova por cenário. A ordem e os
+# argumentos são os das interfaces existentes. A execução do julgador é declarada sintética
+# (fonte `sintetica:teste-ca6`): o teste não prova conformidade nativa de nenhum harness.
+sub "$fx/adr-0024-r1.json" "$tmp/ca6-r1.json" "$H2" "$H2"
+julgado() { # julgado <entrada> <saída>: a R1 da fixture, aprovando, julgada sobre a entrada montada
+  jq -s '.[0] as $e | .[1] | .validade=null | .gate=null | .pr=$e.pr | .head=$e.head | .base=$e.base | .arvore=$e.arvore
+    | .spec=($e.spec + {aprovada: $e.spec_aprovada}) | .veredito="aprovar" | .cas|=map(.estado="atendido") | .achados=[]' "$1" "$tmp/ca6-r1.json" >"$2"
+}
+cadeia() { # cadeia <rótulo>: uma rodada inteira numa custódia nova; os artefatos ficam em $tmp/ca6-<rótulo>/
+  local d="$tmp/ca6-$1" c n e se ge; mkdir -m 700 "$d"; c="$(nova_custodia)"; echo "$c" >"$d/custodia"
+  ri build --issue 900 --wt "$p" --repo exemplo/projeto --pr 77 --custodia "$c" --ambiente "$ambiente" --saida "$d/i0.json" >/dev/null 2>"$d/err" || { echo build0; return; }
+  rr store reserve --custodia "$c" --entrada "$d/i0.json" >"$d/res.json" 2>>"$d/err" || { echo reserve; return; }
+  n="$(jq -r .nonce "$d/res.json")"; echo "$n" >"$d/nonce"
+  rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n" --marcar lancada >/dev/null 2>>"$d/err" || { echo lancada; return; }
+  jq -n --arg n "$n" '{kind:"review_execucao",nonce:$n,entrada_execucao:{fonte:"sintetica:teste-ca6",id:"exec-ca6",status:"succeeded"}}' >"$d/exec.json"
+  ri build --issue 900 --wt "$p" --repo exemplo/projeto --pr 77 --custodia "$c" --reserva "$n" --execucao "$d/exec.json" --ambiente "$ambiente" --saida "$d/in.json" >/dev/null 2>>"$d/err" || { echo build; return; }
+  mkdir -m 700 "$d/hist"
+  rr classify --entrada "$d/in.json" --historico "$d/hist" --repo "$p" >"$d/class.json" 2>>"$d/err" || { echo classify; return; }
+  julgado "$d/in.json" "$d/bruto.json"
+  rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n" --marcar concluida --bruto "$d/bruto.json" >/dev/null 2>>"$d/err" || { echo concluida; return; }
+  rr store put --custodia "$c" --reserva "$n" --entrada "$d/in.json" --bruto "$d/bruto.json" --classificacao "$d/class.json" --repo "$p" >"$d/put.json" 2>>"$d/err" || { echo put; return; }
+  rr store snapshot --custodia "$c" --issue 900 --serie "$serie" --saida "$d/snap" >"$d/snap.json" 2>>"$d/err"; se=$?
+  e="$(find "$d/snap" -name 'r001-t001-*.json' | head -1)"; echo "$e" >"$d/env"
+  rr gate --snapshot "$d/snap" --custodia "$c" --repo "$p" --resultado "$e" --entrada "$d/in.json" >"$d/gate.json" 2>>"$d/err"; ge=$?
+  echo "ok $se $ge $(jq -r .estado "$d/put.json") $(jq -c '[.pronto_revisao,.bloqueios]' "$d/gate.json")"
+}
+timeline_revogada='[{"event":"labeled","id":1001,"created_at":"2026-11-20T12:00:00Z","actor":{"login":"aprovador"},"label":{"name":"spec-aprovada"}},{"event":"unlabeled","id":1002,"created_at":"2026-11-20T13:00:00Z","actor":{"login":"aprovador"},"label":{"name":"spec-aprovada"}}]'
+# decide com a saída real do gate (só lê; os efeitos não são executados)
+decide_real() { # decide_real <rótulo> <continuidade|-> <modo> [estado do snapshot]
+  local d="$tmp/ca6-$1" a=(--gate "$tmp/ca6-$1/gate.json" --gate-saida 0 --entrada "$tmp/ca6-$1/in.json" --regra-atual pronto
+    --put-saida 0 --put-estado valido --snapshot-estado "${4:-ok}" --modo "$3")
+  [[ $2 != - ]] && a+=(--continuidade "$2")
+  ri decide "${a[@]}" >"$d/dec.json" 2>/dev/null
+  jq -c '[.acao,.efeitos_legado,.autoriza]' "$d/dec.json" | tr -d ' '
+}
+
+# --- controle positivo ---------------------------------------------------------------------------------
+base_gh
+check CA6 "controle positivo: a rodada real persiste válida, o snapshot sai ok e o gate fica pronto sem bloqueio" 'ok 0 0 valido [true,[]]' "$(cadeia pos)"
+check CA6 "controle positivo: a aprovação estruturada vem da timeline (evento, permissão, pedido com commit e blob)" \
+  "[1001,\"admin\",\"$SPEC_COMMIT\",\"$SPEC_BLOB\",false,false,true]" \
+  "$(jq -c '.aprovacao|[.evento.id,.aprovador_permissao,.pedido.commit,.pedido.blob,.revogada,.substituida,.blob_existe]' "$tmp/ca6-pos/in.json")"
+check CA6 "controle positivo: o envelope do snapshot é o persistido pelo put, com a execução sintética declarada" \
+  "valido sintetica:teste-ca6" "$(jq -r '"\(.estado) \(.entrada.execucao.fonte)"' "$(cat "$tmp/ca6-pos/env")")"
+check CA6 "controle positivo: só a concordância com continuidade comprovada autoriza; em sombra nada é executado" \
+  '["permitir-pronto-revisao",["aplicar-label:pronto-revisao"],true] ["registrar-gate",[],false]' \
+  "$(decide_real pos comprovada concordancia) $(decide_real pos comprovada sombra)"
+
+# --- revogação da aprovação ------------------------------------------------------------------------------
+base_gh; gh_set "$R/issues/900/timeline" "$timeline_revogada"; gh_set "$R/issues/900" '{"labels":[{"name":"outra"}]}'
+check CA6 "revogação (unlabeled depois do labeled e label ausente): a rodada persiste, mas o gate dá spec-nao-aprovada" \
+  'ok 0 0 valido [false,["spec-nao-aprovada"]]' "$(cadeia rev)"
+check CA6 "revogação: a entrada registra a revogação e a decisão não autoriza em nenhum modo" \
+  'true ["escalonar",["aplicar-label:escalonado","comentar"],false] ["registrar-gate",[],false]' \
+  "$(jq -c .aprovacao.revogada "$tmp/ca6-rev/in.json") $(decide_real rev comprovada concordancia) $(decide_real rev comprovada sombra)"
+
+# --- divergência do blob normativo --------------------------------------------------------------------------
+base_gh
+corpo_ed="<!-- fabrica:spec -->
+**Spec:** specs/SPEC-900.md
+**Commit:** $EDIT_COMMIT
+**Blob:** $EDIT_BLOB"
+gh_set "$R/issues/900/comments" "$(jq -n --arg b "$corpo_ed" '[{"id":5001,"created_at":"2026-11-20T11:00:00Z","updated_at":"2026-11-20T11:00:00Z","user":{"login":"autor"},"body":$b}]')"
+check CA6 "divergência: o pedido aprovado cita outro blob que o do head; o julgamento persiste e o gate dá spec-diverge" \
+  'ok 0 0 valido [false,["spec-diverge"]]' "$(cadeia div)"
+check CA6 "divergência: aprovado (pedido) e atual (head) diferem na entrada, e o blob aprovado existe no repositório" \
+  "\"$EDIT_BLOB\" \"$SPEC_BLOB\" true" "$(jq -c '.aprovacao.pedido.blob' "$tmp/ca6-div/in.json") $(jq -c '.spec.blob' "$tmp/ca6-div/in.json") $(jq -c '.aprovacao.blob_existe' "$tmp/ca6-div/in.json")"
+
+# --- continuidade insuficiente -------------------------------------------------------------------------------
+base_gh; cadeia cont1 >/dev/null; c="$(cat "$tmp/ca6-cont1/custodia")"
+rr store reserve --custodia "$c" --entrada "$tmp/ca6-cont1/i0.json" >/dev/null 2>&1
+rr store snapshot --custodia "$c" --issue 900 --serie "$serie" --saida "$tmp/ca6-cont1/snap2" >"$tmp/ca6-cont1/snap2.json" 2>/dev/null; se=$?
+rr gate --snapshot "$tmp/ca6-cont1/snap2" --custodia "$c" --repo "$p" --resultado "$(cat "$tmp/ca6-cont1/env")" --entrada "$tmp/ca6-cont1/in.json" >"$tmp/ca6-cont1/gate2.json" 2>/dev/null
+check CA6 "continuidade: uma tentativa nova reservada e aberta deixa o snapshot pendente (12) e o gate não fica pronto" \
+  '12 pendente [false,["tentativa-pendente"]]' "$se $(jq -r .estado "$tmp/ca6-cont1/snap2.json") $(jq -c '[.pronto_revisao,.bloqueios]' "$tmp/ca6-cont1/gate2.json")"
+# o clone A publicou o ponteiro do seu envelope; o clone B (custódia nova, sem a trava nem o envelope de A) faz a rodada
+envA="$(find "$(cat "$tmp/ca6-pos/custodia")" -name 'r001-t001-*.json' -path '*local*' | head -1)"
+ptrA="issue-900/serie-feat-900-issue-state-json/r001/$(basename "$envA" | sed 's/^r001-//')"
+base_gh
+gh_set "$R/issues/77/comments" "$(jq -n --arg c "$ptrA" --arg h "$(sha256sum "$envA" | cut -d' ' -f1)" '[{"id":3,"created_at":"2026-11-21T10:00:00Z","updated_at":"2026-11-21T10:00:00Z","user":{"login":"autor"},"body":("<!-- fabrica:revisar -->\n**Review Result:** " + $c + " (sha256 " + $h + ", publicado)")}]')"
+check CA6 "continuidade: o clone B lê o ponteiro publicado pelo clone A e o seu snapshot sai corrompido (4); o gate não fica pronto" \
+  'ok 4 0 valido false historico-corrompido' "$(cadeia cont2 | cut -d' ' -f1-4) $(jq -r .pronto_revisao "$tmp/ca6-cont2/gate.json") $(jq -r '.bloqueios|map(select(startswith("historico")))|join(",")' "$tmp/ca6-cont2/gate.json")"
+envB="$(find "$(cat "$tmp/ca6-cont2/custodia")" -name 'r001-t001-*.json' -path '*local*' | head -1)"
+check CA6 "continuidade: o ponteiro de A chegou à entrada de B, e B só tem o seu próprio envelope (outra custódia, outra trava)" \
+  "[\"$ptrA\"] sim sim" "$(jq -c '[.ponteiros_publicados[].caminho]' "$tmp/ca6-cont2/in.json") $([[ "$(cat "$tmp/ca6-cont2/custodia")" != "$(cat "$tmp/ca6-pos/custodia")" ]] && echo sim) $([[ -n "$envB" && "$(sha256sum <"$envB")" != "$(sha256sum <"$envA")" ]] && echo sim)"
+check CA6 "continuidade: com o snapshot corrompido, a decisão escala mesmo declarando continuidade comprovada" \
+  '["escalonar",["aplicar-label:escalonado","comentar"],false]' "$(decide_real cont2 comprovada concordancia corrompido)"
+check CA6 "continuidade incerta (ou não informada) com o gate pronto: concordancia escala e sombra não executa nada" \
+  '["escalonar",["aplicar-label:escalonado","comentar"],false] ["escalonar",["aplicar-label:escalonado","comentar"],false] ["registrar-gate",[],false]' \
+  "$(decide_real pos incerta concordancia) $(decide_real pos - concordancia) $(decide_real pos incerta sombra)"
+check CA6 "o gh falso só recebeu leituras (nenhum método de escrita, campo ou corpo enviado)" "0" \
+  "$(grep -cE -- '(-X|--method)[ =]*(POST|PATCH|PUT|DELETE)|(^| )(-f|-F|--field|--raw-field|--input) ' "$gd/chamadas.log")"
+
 echo
 if ((failures == 0)); then echo "tudo certo: $total verificações"; else echo "$failures de $total verificações falharam"; fi
 exit $((failures > 0))

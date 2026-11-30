@@ -33,7 +33,7 @@ As propriedades P1 a P8 estão em `scripts/test-review-gate-properties.py`, que 
 O `scripts/test-review-result.sh` (e o `test-review-gate-properties.py`, na P5 integrada) monta, a partir dos arquivos acima:
 
 - a **classificação do `put`** (`classify` da R2 sobre o histórico da R1) e as variantes incompatíveis (regras, IDs ou motivos diferentes, reaproveitamento numa rodada completa, classificação forjada para casar com o resultado, arquivo que não é do `classify`), para o `store put --classificacao` (D22);
-- o **resultado com sentinelas** `SENTINELA_SECRETA_<n>` plantadas em todo campo de texto que o esquema aceita, e as variantes com valores fora do domínio nos campos tipados, para provar que nenhuma projeção as publica e que os enums, IDs, SHAs e caminhos canônicos são preservados (D17, CA18);
+- o **resultado com valores neutros** (`qv<n>zk`, sem prefixo reconhecido nem forma de credencial) plantados em todo campo de texto que o esquema aceita, em chaves e em estruturas aninhadas, para provar que a ausência vem da classificação por campo, tipo e política, e não do regex de segredos, e as variantes com valores fora do domínio nos campos tipados, para provar que nenhuma projeção as publica e que os enums, IDs, SHAs e caminhos canônicos são preservados (D17, CA18);
 - o **`gh` falso** (`FAKE_GH_JSON`, `FAKE_GH_RC`) e o **transporte simulado** da publicação `https` (todo `https://` vira um remoto bare local; nenhuma rede), com o `origin` do clone variando por cena.
 
 Nenhuma delas guarda dados reais. As sentinelas só existem nos testes; o `review-result.py` as reconhece como padrão de segredo (canário sintético).

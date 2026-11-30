@@ -1974,10 +1974,15 @@ linhas = []
 def chk(nome, esperado, obtido):
     linhas.append(f"{nome.replace('|', '/')}|{str(esperado).replace('|', '/')}|{str(obtido).replace('|', '/')}")
 rr0 = json.load(open(os.path.join(fx, "adr-0024-r2.json")))
-SENT = "SENTINELA_SECRETA_"
+import re
 HEAD2 = rr0["head"]
 
-# --- 1. sentinelas em todos os campos: nenhuma aparece em nenhuma projeção ----------------
+# --- 1. valores sintéticos neutros (D31): a ausência vem da classificação por campo, tipo e política ----
+# Os valores não têm prefixo reconhecido nem forma de credencial: o regex de segredos e a redação de
+# texto livre os deixam intactos. Assim, o que some de uma projeção some porque o campo não é
+# publicável, porque o tipo o troca por marcador ou porque a política de exposição o restringe.
+VAL = lambda n: f"qv{n:03d}zk"
+NUNCA = re.compile(r"(?!x)x")
 def folhas(obj, cam=()):
     if isinstance(obj, dict):
         for k, v in obj.items():
@@ -1994,26 +1999,103 @@ def pegar(obj, cam):
 def valido(rr):
     erros, ok = m.validar_resultado(rr, None, None, "coordenacao")
     return ok  # estrutura e esquema; a coerência com o anterior não se aplica a uma projeção avulsa
-plantado, n = copy.deepcopy(rr0), 0
-for cam in list(folhas(rr0)):
+base = copy.deepcopy(rr0)
+base["pendencias"] = ["texto da pendência"]; base["nao_encontrado"] = ["texto do não encontrado"]
+plantado, n, onde = copy.deepcopy(base), 0, {}
+for cam in list(folhas(base)):
     cand = copy.deepcopy(plantado)
-    pegar(cand, cam)[cam[-1]] = f"{SENT}{n}"
+    pegar(cand, cam)[cam[-1]] = VAL(n)
     if valido(cand):
-        plantado, n = cand, n + 1
-for a in plantado["ambientes"]:  # chaves de mapas estruturados
-    cand = copy.deepcopy(plantado); cand["ambientes"][plantado["ambientes"].index(a)]["ferramentas"][f"{SENT}chave"] = "1"
+        plantado, onde[VAL(n)], n = cand, cam, n + 1
+chaves = []
+for i in range(len(plantado["ambientes"])):  # chaves de mapas estruturados (aninhadas)
+    cand = copy.deepcopy(plantado); cand["ambientes"][i]["ferramentas"][VAL(n)] = "1"
     if valido(cand):
-        plantado = cand; n += 1
-chk("sentinelas plantadas em campos de texto livre, de identidade e de referência (cobertura)", "sim", "sim" if n >= 25 else f"so {n}")
-env_plantado = {"kind": "review_attempt", "version": 1, "projeto": {"repo": "exemplo/projeto", "repo_id": 123456}, "issue": 900,
-                "pr": 77, "serie": f"{SENT}serie", "rodada": 2, "tentativa": 1, "head": HEAD2, "estado": "valido",
-                "motivos": [], "sha256_bruto": "0" * 64, "entrada": {"x": f"{SENT}entrada"}, "sanitizacao": {"alterados": [f"/{SENT}ptr"]},
-                "resultado": plantado, "falha": None}
-for privado in (False, True):
-    for detalhes in (False, True):
-        for alvo, nome in ((plantado, "resultado"), (env_plantado, "envelope")):
-            saida = m.projetar(alvo, privado, "exemplo/projeto", detalhes)
-            chk(f"sentinela fora da projeção ({nome}, privado={privado}, detalhes={detalhes})", "nao", "sim" if "SENTINELA" in saida else "nao")
+        plantado = cand; chaves.append(VAL(n)); n += 1
+chk("valores neutros plantados em campos de texto livre, de identidade, de referência e em chaves (cobertura)", "sim",
+    "sim" if len(onde) >= 25 and chaves else f"so {len(onde)} campos e {len(chaves)} chaves")
+todos = list(onde) + chaves
+chk("os valores neutros não casam com nenhum padrão de segredo nem são alterados pela redação de texto livre", "[]",
+    [v for v in todos if m.SEGREDOS.search(v) or m.redigir_livre(v) != v or m.md_texto(v) != v])
+chk("o regex de produção não tem regra artificial de teste", "nao", "sim" if "SENTINELA" in m.SEGREDOS.pattern else "nao")
+
+def autorizado(cam, rr, privado, detalhes):
+    """Tabela de D17 escrita à parte da implementação: o campo, o tipo e a política decidem."""
+    seg = {i for i, a in enumerate(rr["achados"]) if a["categoria"] == "seguranca"}
+    cit, exp_seg = set(), set()
+    for i in seg:
+        a = rr["achados"][i]; cit |= set(a["evidencias"]); exp_seg.add(a["expansao"])
+        for h in a["historico"]:
+            cit |= set(h.get("evidencias") or [])
+    k = cam
+    if k[0] == "achados" and len(k) == 3 and k[2] == "local":
+        return True                                     # caminho do repositório, publicado como código
+    if k[0] == "expansoes" and len(k) == 3 and k[2] == "motivo":
+        x = rr["expansoes"][k[1]]
+        return privado or not (x["id"] in exp_seg or x["tipo"] == "risco-de-seguranca")
+    if not detalhes:
+        return False
+    if k[0] == "achados" and len(k) == 5 and k[2] == "historico" and k[4] == "motivo":
+        return k[3] == len(rr["achados"][k[1]]["historico"]) - 1 and (privado or k[1] not in seg)
+    if k[0] == "evidencias" and len(k) >= 3:
+        ev, campo = rr["evidencias"][k[1]], k[2]
+        restrito = not privado and ev["id"] in cit
+        texto = {"comando": ("comando",), "usuario": ("comando",), "leitura": ("trecho",), "anotacao-implementar": ("teste",)}
+        saida = {"comando": ("resumo",), "usuario": ("saida",), "anotacao-implementar": ("erro",)}
+        if campo == "escopo" or (ev["tipo"] == "leitura" and campo == "local") or (ev["tipo"] == "ci" and campo == "conclusao"):
+            return True                                 # caminho e código fechados
+        if campo in texto.get(ev["tipo"], ()):
+            return not restrito
+        if campo in saida.get(ev["tipo"], ()):
+            return privado                              # fora do private com política, só tamanho e SHA-256
+        return False
+    return k[0] in ("pendencias", "nao_encontrado")
+
+def visiveis(saida):
+    s = saida.replace("⁠", "")
+    return sorted(v for v in todos if v in s)
+
+def envelope(rr):
+    return {"kind": "review_attempt", "version": 1, "projeto": {"repo": "exemplo/projeto", "repo_id": 123456}, "issue": 900,
+            "pr": 77, "serie": VAL(900), "rodada": 2, "tentativa": 1, "head": HEAD2, "estado": "valido",
+            "motivos": [VAL(901)], "sha256_bruto": "0" * 64,
+            "entrada": {"x": VAL(902), VAL(903): {"y": [VAL(904), {"z": VAL(905)}]}},
+            "sanitizacao": {"alterados": [f"/{VAL(906)}"]}, "extra": {"lista": [[VAL(907)]]},
+            "resultado": rr, "falha": None}
+so_envelope = [VAL(i) for i in range(900, 908)]
+todos += so_envelope
+chk("os valores só do envelope também são neutros", "[]", [v for v in so_envelope if m.SEGREDOS.search(v) or m.redigir_livre(v) != v])
+
+seguranca = copy.deepcopy(plantado); seguranca["achados"][3]["categoria"] = "seguranca"
+chk("a variante com achado seguranca continua válida", "True", valido(seguranca))
+vis_por_regex = {}
+for rotulo, rr in (("correcao", plantado), ("seguranca", seguranca)):
+    for privado in (False, True):
+        for detalhes in (False, True):
+            esperado = sorted(v for v, cam in onde.items() if autorizado(cam, rr, privado, detalhes))
+            for alvo, nome in ((rr, "resultado"), (envelope(rr), "envelope")):
+                obtido = visiveis(m.projetar(alvo, privado, "exemplo/projeto", detalhes))
+                vis_por_regex[(rotulo, nome, privado, detalhes)] = obtido
+                chk(f"projeção {nome} ({rotulo}, privado={privado}, detalhes={detalhes}): só os campos que a política autoriza",
+                    "[] []", f"{sorted(set(obtido) - set(esperado))} {sorted(set(esperado) - set(obtido))}")
+# controle: sem o regex de segredos, as oito projeções (e as da variante seguranca) mostram exatamente o mesmo
+orig = m.SEGREDOS
+try:
+    m.SEGREDOS = NUNCA
+    difs = []
+    for (rotulo, nome, privado, detalhes), antes in vis_por_regex.items():
+        alvo = (plantado if rotulo == "correcao" else seguranca)
+        alvo = alvo if nome == "resultado" else envelope(alvo)
+        if visiveis(m.projetar(alvo, privado, "exemplo/projeto", detalhes)) != antes:
+            difs.append((rotulo, nome, privado, detalhes))
+finally:
+    m.SEGREDOS = orig
+chk("controle: com o regex de segredos desligado, nenhuma projeção muda (a ausência não depende do regex)", "[]", difs)
+nao_autorizados = sorted(v for v, cam in onde.items()
+                         if not any(autorizado(cam, rr, p, d) for rr in (plantado, seguranca) for p in (False, True) for d in (False, True)))
+chk("valores em campos nunca publicáveis (ambientes, afeta, motivo_escopo, condições, chaves e envelope) existem e nunca saem", "sim []",
+    ("sim" if len(nao_autorizados) >= 10 else f"so {len(nao_autorizados)}") + " " +
+    str(sorted(set(nao_autorizados + chaves + so_envelope) & set(v for vs in vis_por_regex.values() for v in vs))))
 # --- 2. valores não marcados em campos tipados também não saem (sem depender de prefixos) ----------
 bruto = copy.deepcopy(rr0); X = "ZQXW_NAO_MARCADA_7a1c"
 bruto["head"] = X; bruto["rodada"] = X; bruto["modo"] = X; bruto["veredito"] = X
@@ -2090,14 +2172,14 @@ s = m.projetar(rr5, True, "exemplo/projeto", True)
 chk("token longo de credencial desconhecida é redigido por tipo, sem lista de prefixos", "sim nao",
     ("sim" if "token-redigido" in s else "nao") + " " + ("sim" if "q9Zrq9Zr" in s else "nao"))
 # falha sem resultado: motivos só como códigos
-env_falha = {"kind": "review_attempt", "version": 1, "estado": "malformado", "motivos": ["json", f"{SENT}x", "Texto Livre com espaço"],
+env_falha = {"kind": "review_attempt", "version": 1, "estado": "malformado", "motivos": ["json", "qv950-zk!", "Texto Livre com espaço"],
              "falha": {"codigos": ["x"], "tamanho_bruto": 120}, "resultado": None}
 s = m.projetar(env_falha, False, None, True)
 chk("tentativa sem resultado: motivos fora do formato de código viram marcador", "malformado sim nao nao",
-    " ".join([s.split("válido: ")[1].split(" ")[0], "sim" if "json" in s else "nao", "sim" if "SENTINELA" in s else "nao", "sim" if "Texto Livre" in s else "nao"]))
+    " ".join([s.split("válido: ")[1].split(" ")[0], "sim" if "json" in s else "nao", "sim" if "qv950" in s else "nao", "sim" if "Texto Livre" in s else "nao"]))
 # mensagens de erro e diagnósticos
-chk("mensagem_segura redige e-mail, caminho e segredo", "nao nao nao",
-    " ".join("sim" if t in m.mensagem_segura(f"erro em /home/fulano/a.py de fulano@ex.org {SENT}z") else "nao" for t in ("/home/fulano", "fulano@", "SENTINELA")))
+chk("mensagem_segura redige e-mail, caminho e segredo conhecido", "nao nao nao",
+    " ".join("sim" if t in m.mensagem_segura("erro em /home/fulano/a.py de fulano@ex.org ghp_" + "Z9y8X7w6V5u4T3s2R1q0") else "nao" for t in ("/home/fulano", "fulano@", "Z9y8X7w6")))
 # --- 5. contexto de publicação -----------------------------------------------------------------------
 pol = lambda n: os.path.join(fx, n) if n == "politica-privada.json" else os.path.join(tmp, n)
 chk("contexto_privado: só a política válida, publicar true e private", "True False False False False False",
@@ -2117,19 +2199,21 @@ check CA18 "render --detalhes sem política e com política private diferem só 
   "$(grep -q 'saída omitida' "$tmp/d17-np.md" && ! grep -q 'saída omitida' "$tmp/d17-pr.md" && echo sim)"
 check CA18 "render --politica com política pública ou quebrada é o lado restritivo" "sim sim" \
   "$(rr render "$fx/adr-0024-r2.json" --detalhes --politica "$tmp/politica-publica.json" | diff -q - "$tmp/d17-np.md" >/dev/null && echo sim) $(rr render "$fx/adr-0024-r2.json" --detalhes --politica "$tmp/politica-quebrada.json" | diff -q - "$tmp/d17-np.md" >/dev/null && echo sim)"
-printf '# Revisão\n\n<script>alert(1)</script> SENTINELA_SECRETA_md vaza\n\n```json\n{"kind":"review_result"}\n```\n' >"$tmp/md-julgador.md"
+printf '# Revisão\n\n<script>alert(1)</script> qv960zk vaza\n\n```json\n{"kind":"review_result"}\n```\n' >"$tmp/md-julgador.md"
 check CA18 "o Markdown do julgador nunca é publicado: render recusa, sem stdout e sem eco do conteúdo no erro" "1  nao" \
-  "$(rc rr render "$tmp/md-julgador.md") $(cat "$tmp/out") $(grep -q 'SENTINELA\|script' "$tmp/err" && echo sim || echo nao)"
-jm "$fx/adr-0024-r2.json" '.achados[0].id="SENTINELA_SECRETA_id"' "$tmp/d17-id.json"
+  "$(rc rr render "$tmp/md-julgador.md") $(cat "$tmp/out") $(grep -q 'qv960zk\|script' "$tmp/err" && echo sim || echo nao)"
+jm "$fx/adr-0024-r2.json" '.achados[0].id="qv961zk"' "$tmp/d17-id.json"
 check CA18 "identificador arbitrário fora do esquema: recusa sem stdout e sem eco do valor" "1  nao" \
-  "$(rc rr render "$tmp/d17-id.json") $(cat "$tmp/out") $(grep -q 'SENTINELA' "$tmp/err" && echo sim || echo nao)"
-jm "$fx/adr-0024-r2.json" '.markdown="SENTINELA_SECRETA_markdown"' "$tmp/d17-md.json"
+  "$(rc rr render "$tmp/d17-id.json") $(cat "$tmp/out") $(grep -q 'qv961zk' "$tmp/err" && echo sim || echo nao)"
+jm "$fx/adr-0024-r2.json" '.markdown="qv962zk"' "$tmp/d17-md.json"
 check CA18 "campo extra com o Markdown do julgador no resultado: recusa e sem eco" "1  nao" \
-  "$(rc rr render "$tmp/d17-md.json") $(cat "$tmp/out") $(grep -q 'SENTINELA' "$tmp/err" && echo sim || echo nao)"
+  "$(rc rr render "$tmp/d17-md.json") $(cat "$tmp/out") $(grep -q 'qv962zk' "$tmp/err" && echo sim || echo nao)"
 env_d17="$(env_de "$sx" 2 1)"
-jq '.entrada.x="SENTINELA_SECRETA_e" | .resultado.achados[0].historico[0].motivo="SENTINELA_SECRETA_h" | .serie="SENTINELA_SECRETA_s"' "$env_d17" >"$tmp/d17-env.json"
-check CA18 "envelope com sentinelas em campos não projetados e em texto livre: nenhuma sentinela na saída" "nao nao" \
-  "$(rr render "$tmp/d17-env.json" --detalhes 2>/dev/null | grep -q SENTINELA && echo sim || echo nao) $(rr render "$tmp/d17-env.json" --detalhes --politica "$pol" 2>/dev/null | grep -q SENTINELA && echo sim || echo nao)"
+jq '.entrada.x="qv963zk" | .entrada.n={"qv964zk": ["qv965zk"]} | .resultado.achados[0].historico[0].motivo="qv966zk" | .resultado.ambientes[0].ferramentas.qv967zk="1" | .serie="qv968zk"' "$env_d17" >"$tmp/d17-env.json"
+rr render "$tmp/d17-env.json" --detalhes >"$tmp/d17-env-np.md" 2>/dev/null
+rr render "$tmp/d17-env.json" --detalhes --politica "$pol" >"$tmp/d17-env-pr.md" 2>/dev/null
+check CA18 "envelope com valores neutros em campos não projetados, em chaves aninhadas e em evento antigo: a projeção sai e nenhum deles aparece" "sim nao sim nao" \
+  "$(grep -q 'Revisão automática' "$tmp/d17-env-np.md" && echo sim || echo nao) $(grep -q 'qv96[3-8]zk' "$tmp/d17-env-np.md" && echo sim || echo nao) $(grep -q 'Revisão automática' "$tmp/d17-env-pr.md" && echo sim || echo nao) $(grep -q 'qv96[3-8]zk' "$tmp/d17-env-pr.md" && echo sim || echo nao)"
 brutos_no_render="$(python3 - "$script" <<'PY'
 import ast, sys
 tree = ast.parse(open(sys.argv[1]).read())
@@ -2323,7 +2407,7 @@ chk("transporte real: recusado nesta etapa (11), sem rede", "11 https-real-proib
 chk("as recusas não gravam nada no registro local (publicar_https é só remoto)", "0", sum(len(fs) for _, _, fs in os.walk(os.path.join(c["raiz"], "fabrica", "revisoes"))) if os.path.isdir(os.path.join(c["raiz"], "fabrica", "revisoes")) else 0)
 # --- publicação de reservas (D13, D30): contrato offline -----------------------------------------------
 res = {"kind": "review_reserva", "version": 1, "nonce": "a" * 32, "issue": 900, "serie": "feat/900-x", "rodada": 2, "tentativa": 1,
-       "estado": "lancada", "envelope_sha256": None, "lancada_em": "2026-11-30T10:00:00Z", "bruto": "SENTINELA_SECRETA_bruto", "motivo": "SENTINELA_SECRETA_motivo"}
+       "estado": "lancada", "envelope_sha256": None, "lancada_em": "2026-11-30T10:00:00Z", "bruto": "qv970zk", "motivo": "qv971zk"}
 try:
     m.reserva_para_publicacao(res, None); o = "publicou"
 except m.Falha as f:
@@ -2337,7 +2421,7 @@ try:
 except m.Falha as f:
     o = f"{f.codigo}"
 chk("reserva com campo fora do formato (bruto ou motivo na reserva): recusa (4)", "4", o)
-chk("o conteúdo publicável da reserva não leva o bruto, o motivo nem sentinela", "nao", "sim" if "SENTINELA" in json.dumps(pub) else "nao")
+chk("o conteúdo publicável da reserva não leva o bruto nem o motivo (valores neutros)", "nao", "sim" if "qv970zk" in json.dumps(pub) or "qv971zk" in json.dumps(pub) else "nao")
 print("\n".join(linhas))
 PY
 while IFS='|' read -r nome esperado obtido; do

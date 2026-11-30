@@ -1126,7 +1126,7 @@ def validar_resultado(rr, entrada=None, anterior_rr=None, fase="julgador", confe
 
 SEGREDOS = re.compile(r"(ghp_[A-Za-z0-9]{10,}|gho_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}"
                       r"|sk-ant-[A-Za-z0-9_-]{6,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{12,}"
-                      r"|-----BEGIN [A-Z ]*PRIVATE KEY-----|-----BEGIN|SENTINELA_SECRETA_[A-Za-z0-9_]*)")
+                      r"|-----BEGIN [A-Z ]*PRIVATE KEY-----|-----BEGIN)")
 RE_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 RE_IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 RE_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>`]+")
