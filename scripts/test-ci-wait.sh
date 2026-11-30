@@ -335,6 +335,21 @@ done
 invalid "variável vazia" FABRICA_CI_WAIT_SLICE= -- "$repo" "$sha" "$now"
 check CA8 "nenhuma chamada ao gh" test "$(calls)" = 0
 
+# --- SPEC-270: contrato optativo, separado do modo de três argumentos ---
+scenario
+answer 1 '[{"total_count":0,"workflow_runs":[]}]'
+run -- --structured-query "$repo" "$sha" 123
+check P270 "consulta estruturada mantém as páginas JSON" \
+  test "$rc|$out" = '0|[{"total_count":0,"workflow_runs":[]}]'
+check P270 "filtra por workflow, SHA e evento via GET" \
+  test "$(cat "$FAKE_DIR/calls.log")" = \
+    "api --hostname github.com --method GET repos/$repo/actions/workflows/123/runs?head_sha=$sha&event=pull_request&per_page=100 --paginate --slurp"
+run -- --structured-query "$repo" "$sha" '123&invalid'
+check P270 "identidade inválida sem consulta adicional" test "$rc|$(calls)" = '2|1'
+run FABRICA_CI_WAIT_MAX=1 -- --structured-limits
+check P270 "limites normativos do modo estruturado" \
+  test "$rc|$out" = '0|{"interval":30,"slice":100,"no_ci":600,"max":3600,"failures":5,"query_timeout":15}'
+
 # --- CA12: duração ---
 check CA12 "a suíte roda em menos de 30 s (${SECONDS} s)" test "$SECONDS" -lt 30
 

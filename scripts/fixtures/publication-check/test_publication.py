@@ -326,6 +326,256 @@ class PreflightTest(unittest.TestCase):
         self.assertFalse(marker.exists())
 
 
+class FakeClock:
+    def __init__(self, elapsed=0):
+        self.now = elapsed
+        self.waits = []
+
+    def monotonic(self):
+        return self.now
+
+    def epoch(self):
+        return p.utc_timestamp(WHEN) + self.now
+
+    def sleep(self, seconds):
+        self.waits.append(seconds)
+        self.now += seconds
+
+
+class CiTools(OfflineTools):
+    def __init__(self, scratch, responses, clock, answers):
+        super().__init__(scratch, responses)
+        self.clock = clock
+        self.answers = answers
+        self.queries = []
+
+    def run(self, executable, *args, **kwargs):
+        if "--structured-query" not in args:
+            return super().run(executable, *args, **kwargs)
+        if tuple(args[-3:]) != (p.REPO, "a" * 40, "900"):
+            raise AssertionError("consulta fora do workflow e head da fixture")
+        timeout = kwargs["timeout"]
+        self.queries.append((self.clock.now, timeout))
+        value = self.answers[min(len(self.queries), len(self.answers)) - 1]
+        if value is None:
+            raise p.CommandError()
+        if isinstance(value, dict):
+            value = [value]
+        if callable(value):
+            value = value()
+        return 0, json.dumps(value).encode("utf-8")
+
+
+def workflows(*runs):
+    return {"total_count": len(runs), "workflow_runs": list(runs)}
+
+
+class CiTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name)
+        self.clock = FakeClock()
+        self.args = SimpleNamespace(pr=69, head="a" * 40, since=WHEN)
+        self.base, self.tested, self.tree = "b" * 40, "c" * 40, "d" * 40
+        self.repo = {"id": p.REPO_ID, "full_name": p.REPO, "owner": {"id": OWNER}}
+        self.pr = {"number": 69, "state": "open",
+                   "head": {"repo": self.repo, "ref": BRANCH, "sha": self.args.head},
+                   "base": {"repo": self.repo, "ref": "main", "sha": self.base}}
+        self.run = {"id": 50, "run_attempt": 1, "run_number": 10, "workflow_id": 900,
+                    "path": p.WORKFLOW, "head_sha": self.args.head, "head_branch": BRANCH,
+                    "head_repository": self.repo, "event": "pull_request", "pull_requests": [],
+                    "status": "completed", "conclusion": "success", "created_at": WHEN,
+                    "updated_at": LATER, "run_started_at": WHEN}
+        self.job = {"id": 60, "name": "testes", "workflow_name": "CI", "run_id": 50,
+                    "run_attempt": 1, "status": "completed", "conclusion": "success",
+                    "head_sha": self.args.head, "started_at": WHEN, "completed_at": LATER,
+                    "steps": [{"number": 2, "name": p.CHECKOUT_STEP, "status": "completed", "conclusion": "success"},
+                              {"number": 4, "name": p.TEST_STEP, "status": "completed", "conclusion": "success"}]}
+        self.attempt_url = API + "/actions/runs/50/attempts/1"
+        self.log_url = API + "/actions/jobs/60/steps/2/logs"
+        self.archive_name = f"testes/2_{p.CHECKOUT_STEP.replace('/', '_')}.txt"
+        self.git_commit = {"sha": self.tested, "tree": {"sha": self.tree},
+                           "parents": [{"sha": self.base}, {"sha": self.args.head}]}
+        self.workflow_entry = {"path": p.WORKFLOW, "mode": "100644", "type": "blob", "sha": p.WORKFLOW_BLOB}
+        self.responses = {
+            API: self.repo,
+            API + "/pulls/69": self.pr,
+            API + "/git/ref/heads/main": ref("main", self.base),
+            API + "/actions/workflows/ci.yml": {"id": 900, "name": "CI", "path": p.WORKFLOW},
+            self.attempt_url: lambda: self.run.copy(),
+            self.attempt_url + "/jobs?per_page=100": [{"total_count": 1, "jobs": [self.job]}],
+            self.log_url: self.step_log(),
+            API + f"/git/commits/{self.tested}": self.git_commit,
+            API + f"/git/trees/{self.tree}?recursive=1": {
+                "sha": self.tree, "truncated": False, "tree": [self.workflow_entry]},
+        }
+        self.answers = [workflows(self.run)]
+
+    def step_log(self, pr=69):
+        ref_name = f"refs/remotes/pull/{pr}/merge"
+        statements = [
+            "[command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune "
+            f"--no-recurse-submodules --depth=1 origin +{self.tested}:{ref_name}",
+            f"[command]/usr/bin/git checkout --progress --force {ref_name}",
+            "dado da fixture que deve permanecer isolado " + SENTINEL,
+            "[command]/usr/bin/git log -1 --format=%H",
+            self.tested,
+        ]
+        return "".join(f"2026-11-30T10:00:00.1234567Z {line}\n" for line in statements).encode("utf-8")
+
+    def observe(self, prior=None):
+        self.tools = CiTools(self.temp, self.responses, self.clock, self.answers)
+        self.obs = p.Observation("ci", self.tools, {})
+        p.ci(self.obs, self.args, prior, self.clock)
+        return self.obs
+
+    def check_ci(self, status, reason, prior=None):
+        with self.assertRaises(p.ObservationError) as captured:
+            self.observe(prior)
+        self.assertEqual((captured.exception.status, captured.exception.reason), (status, reason))
+
+    def test_ca5_step_is_bound_to_attempt_even_without_pr_link(self):
+        obs = self.observe()
+        self.assertEqual(obs.identity["tested_sha"], self.tested)
+        self.assertEqual(obs.identity["head_sha"], self.args.head)
+        self.assertEqual(obs.identity["run"]["attempt"], 1)
+        self.assertEqual(obs.identity["checkout_source"], {"kind": "step_api", "step": 2})
+        self.assertIn("/actions/runs/50/attempts/1", obs.identity["run"]["url"])
+        self.assertEqual([path for path, _ in self.tools.calls if path.endswith("/logs")], [self.log_url])
+
+    def test_ca6_verified_failure_and_insufficient_conclusions(self):
+        self.run["conclusion"] = self.job["conclusion"] = "failure"
+        self.job["steps"][1]["conclusion"] = "failure"
+        self.check_ci("failed", "ci_obrigatorio_falhou")
+        self.job["steps"][0]["conclusion"] = "failure"
+        self.check_ci("inconclusive", "checkout_sem_prova")
+        for conclusion in ("skipped", "neutral"):
+            with self.subTest(conclusion=conclusion):
+                self.run["conclusion"] = conclusion
+                self.check_ci("inconclusive", "conclusao_ci_insuficiente")
+
+    def test_ca6_wrong_job_and_attempt_cannot_supply_proof(self):
+        self.job["run_attempt"] = 2
+        self.check_ci("mismatch", "job_ci_divergente")
+        self.job["run_attempt"] = 1
+        self.responses[self.attempt_url] = {**self.run, "run_attempt": 2}
+        self.check_ci("mismatch", "tentativa_ci_divergente")
+        self.assertNotIn(self.log_url, [path for path, _ in self.tools.calls])
+
+    def test_ca6_pr_identity_rejects_foreign_branch_base_and_closed_pr(self):
+        self.pr["head"]["repo"] = {"id": 999, "full_name": "outra/fabrica"}
+        self.check_ci("mismatch", "origem_ou_base_do_pr_divergente")
+        self.pr["head"]["repo"] = self.repo
+        self.pr["head"]["sha"] = "e" * 40
+        self.check_ci("mismatch", "head_ou_ref_do_pr_divergente")
+        self.pr["head"]["sha"] = self.args.head
+        self.pr["base"]["sha"] = "e" * 40
+        self.check_ci("mismatch", "base_do_pr_divergente")
+        self.pr["state"] = "closed"
+        self.check_ci("mismatch", "pr_fechado_ou_divergente")
+
+    def test_ca6_ref_parents_and_workflow_blob_are_independent(self):
+        self.responses[self.log_url] = self.step_log(68)
+        self.check_ci("mismatch", "ref_checkout_divergente")
+        self.responses[self.log_url] = self.step_log()
+        self.git_commit["parents"].reverse()
+        self.check_ci("mismatch", "pais_checkout_divergentes")
+        self.git_commit["parents"].reverse()
+        self.workflow_entry["sha"] = "e" * 40
+        self.check_ci("inconclusive", "perfil_workflow_desconhecido")
+
+    def test_ca6_doubled_checkout_evidence_is_inconclusive(self):
+        self.responses[self.log_url] = self.step_log() * 2
+        self.check_ci("inconclusive", "prova_checkout_ambigua_ou_ausente")
+
+    @staticmethod
+    def missing_log():
+        raise p.ObservationError("inconclusive", "fonte_indisponivel")
+
+    def archive(self, entries):
+        import warnings
+        output = p.io.BytesIO()
+        with p.zipfile.ZipFile(output, "w", compression=p.zipfile.ZIP_DEFLATED) as archive:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                for path, contents in entries:
+                    archive.writestr(path, contents)
+        return output.getvalue()
+
+    def test_ca6_and_ca8_archive_fallback_reads_step_only_and_is_bounded(self):
+        self.responses[self.log_url] = self.missing_log
+        endpoint = self.attempt_url + "/logs"
+        self.responses[endpoint] = self.archive([("0_testes.txt", self.step_log())])
+        self.check_ci("inconclusive", "log_checkout_indisponivel")
+        self.responses[endpoint] = self.archive([(self.archive_name, self.step_log())])
+        self.assertEqual(self.observe().identity["checkout_source"]["kind"], "attempt_zip")
+        self.responses[endpoint] = self.archive([(self.archive_name, self.step_log())] * 2)
+        self.check_ci("inconclusive", "step_ci_ambiguo")
+        self.responses[endpoint] = self.archive([(self.archive_name, b"x" * (p.MAX_STEP + 1))])
+        self.check_ci("inconclusive", "log_checkout_acima_do_limite")
+        with patch.object(p, "MAX_ZIP", 32):
+            self.check_ci("inconclusive", "arquivo_ci_acima_do_limite")
+
+    def test_ca7_absence_at_600_excludes_other_workflow_event_head_and_window(self):
+        self.clock = FakeClock(599)
+        self.answers = [workflows(
+            {**self.run, "id": 51, "workflow_id": 901},
+            {**self.run, "id": 52, "event": "push"},
+            {**self.run, "id": 53, "head_sha": "e" * 40},
+            {**self.run, "id": 54, "created_at": "2026-11-30T09:59:59Z"},
+        )]
+        self.check_ci("absent", "run_ci_ausente")
+        self.assertEqual([at for at, _ in self.tools.queries], [599, 600])
+
+    def test_ca7_pending_stops_at_global_deadline(self):
+        self.clock = FakeClock(3598)
+        self.answers = [workflows({**self.run, "status": "in_progress", "conclusion": None})]
+        self.check_ci("pending", "run_ci_pendente")
+        self.assertEqual(self.tools.queries, [(3598, 2)])
+        self.assertEqual(self.clock.now, 3600)
+
+    def test_ca7_five_failures_across_slices_and_reset_after_full_read(self):
+        self.answers = [None] * 5
+        self.check_ci("error", "consulta_ci_falhou")
+        self.assertEqual([at for at, _ in self.tools.queries], [0, 30, 60, 90, 100])
+        self.clock = FakeClock()
+        self.answers = [None] * 4 + [workflows()] + [None] * 4 + [workflows(self.run)]
+        self.assertEqual(self.observe().identity["tested_sha"], self.tested)
+        self.assertEqual(len(self.tools.queries), 11)
+
+    def test_ca7_paginated_incomplete_is_not_absence(self):
+        self.clock = FakeClock(599)
+        self.answers = [{"total_count": 2, "workflow_runs": [self.run]}]
+        self.check_ci("error", "consulta_ci_falhou")
+        self.assertEqual(len(self.tools.queries), 5)
+
+    def test_ca7_new_pending_attempt_invalidates_all_old_evidence(self):
+        self.answers.append(workflows({**self.run, "run_attempt": 2, "status": "queued", "conclusion": None}))
+        self.clock = FakeClock(3580)
+        self.check_ci("pending", "run_ci_pendente")
+        self.assertEqual(self.obs.identity["run"]["attempt"], 2)
+        self.assertIsNone(self.obs.identity["tested_sha"])
+        self.assertNotIn("checkout", [item["id"] for item in self.obs.checks])
+
+    def test_ca7_spot_read_never_starts_another_wait(self):
+        self.answers = [workflows({**self.run, "status": "queued", "conclusion": None})]
+        self.clock = FakeClock(3700)
+        self.check_ci("pending", "run_ci_pendente")
+        self.assertEqual(self.tools.queries, [(3700, 15)])
+        self.assertEqual(self.clock.waits, [])
+
+    def test_ca7_rechecks_after_proof_and_refuses_different_attempt(self):
+        self.answers.append(workflows({**self.run, "run_attempt": 2}))
+        self.check_ci("mismatch", "tentativa_ci_mudou")
+
+    def test_ca9_prior_is_a_hint_even_with_matching_fields(self):
+        prior = {"identity": {"head_sha": self.args.head, "branch": BRANCH, "baseline_sha": self.base}}
+        self.assertEqual(self.observe(prior).identity["tested_sha"], self.tested)
+        self.pr["head"]["sha"] = "e" * 40
+        self.check_ci("mismatch", "head_ou_ref_do_pr_divergente", prior)
+
+
 if __name__ == "__main__":
     deny_network()
     unittest.main()
