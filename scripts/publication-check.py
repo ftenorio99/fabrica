@@ -20,6 +20,7 @@ import time
 import zipfile
 import zlib
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 REPO = "ftenorio99/fabrica"
@@ -95,12 +96,12 @@ def unique_fields(pairs):
     return fields
 
 
-def decode(data):
+def decode(data, *, parse_float=float):
     def invalid_constant(value):
         raise ValueError("invalid JSON constant")
 
     return json.loads(data.decode("utf-8"), object_pairs_hook=unique_fields,
-                      parse_constant=invalid_constant)
+                      parse_constant=invalid_constant, parse_float=parse_float)
 
 
 def sha_of_blob(data):
@@ -185,9 +186,10 @@ class Tools:
         return command([path, *args], cwd=cwd or self.scratch,
                        env=self.env if env is None else env, **limits)
 
-    def check_gh(self):
+    def check_gh(self, *, timeout=15):
         try:
-            self.run("bash", self.root / "scripts/check-gh.sh", env=self.api_env, limit=4096)
+            self.run("bash", self.root / "scripts/check-gh.sh", env=self.api_env, limit=4096,
+                     timeout=timeout)
         except CommandError:
             raise ObservationError("error", "gh_indisponivel") from None
 
@@ -388,10 +390,12 @@ class GitView:
 
     def oid(self, ref, kind):
         try:
-            oid = ascii_value(self.git("rev-parse", "--verify", f"{ref}^{{{kind}}}"))
+            oid = ascii_value(self.git("rev-parse", "--verify", "--end-of-options", ref))
+            require(matches(SHA, oid), "objeto_git_invalido", "inconclusive")
+            actual = ascii_value(self.git("cat-file", "-t", oid))
         except CommandError:
             raise ObservationError("inconclusive", "objeto_git_indisponivel") from None
-        require(matches(SHA, oid), "objeto_git_invalido", "inconclusive")
+        require(actual == kind, "tipo_objeto_git_divergente")
         return oid
 
     def assert_clean(self):
@@ -480,10 +484,36 @@ def remote_ref(tools, branch, optional=False):
 
 def manifest(data):
     try:
-        value = decode(data)
-    except (ValueError, RecursionError):
+        value = decode(data, parse_float=Decimal)
+    except (ValueError, InvalidOperation, RecursionError):
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def manifest_pair(view, entries):
+    require(set(MANIFESTS) <= entries.keys(), "metadados_pacote_ausentes")
+    pair = [manifest(view.blob(entries[path])) for path in MANIFESTS]
+    versions = [item.get("version") for item in pair]
+    require(all(item.get("name") == "fabrica" for item in pair)
+            and all(matches(VERSION, value) for value in versions) and versions[0] == versions[1],
+            "manifestos_divergentes")
+    return pair
+
+
+def same_json(old, new):
+    if type(old) is not type(new):
+        return False
+    if isinstance(old, dict):
+        return old.keys() == new.keys() and all(same_json(old[key], new[key]) for key in old)
+    if isinstance(old, list):
+        return len(old) == len(new) and all(same_json(left, right) for left, right in zip(old, new))
+    return old == new
+
+
+def version_policy_matches(policy, baseline, candidate):
+    if policy == "same":
+        return candidate == baseline
+    return policy == "bump" and tuple(map(int, candidate.split("."))) > tuple(map(int, baseline.split(".")))
 
 
 def git_preflight(obs, args, view):
@@ -491,13 +521,14 @@ def git_preflight(obs, args, view):
     obs.stage("git")
     require(view.head == args.head, "head_local_divergente")
     try:
-        view.assert_clean()
         candidate = view.oid(args.candidate, "commit")
+        baseline = view.oid(args.baseline, "commit")
+        view.assert_clean()
         base_sha = remote_ref(obs.tools, "main")
         if base_sha != args.baseline:
             obs.record("baseline_observada", {"sha": base_sha, "drift": view.drift(base_sha)}, "mismatch")
             raise ObservationError("mismatch", "baseline_divergente")
-        require(view.ancestor(view.oid(args.baseline, "commit"), candidate), "baseline_nao_ancestral")
+        require(view.ancestor(baseline, candidate), "baseline_nao_ancestral")
         header = view.tag_contents.split(b"\n", 2)[:2]
         identity["checkpoint"] = {"ref": args.checkpoint, "object": view.tag,
                                   "target": args.candidate if header == [
@@ -516,11 +547,9 @@ def git_preflight(obs, args, view):
             require(parents == candidate and set(changed.rstrip(b"\0").split(b"\0"))
                     == {name.encode() for name in MANIFESTS}, "delta_publicacao_divergente")
             before, after = view.tree(candidate, *MANIFESTS), view.tree(args.head, *MANIFESTS)
-            for name in MANIFESTS:
-                old, new = manifest(view.blob(before[name])), manifest(view.blob(after[name]))
-                old_version, new_version = old.pop("version", None), new.pop("version", None)
-                require(old == new and before[name][0] == after[name][0]
-                        and matches(VERSION, old_version) and matches(VERSION, new_version)
+            for name, old, new in zip(MANIFESTS, manifest_pair(view, before), manifest_pair(view, after)):
+                old_version, new_version = old.pop("version"), new.pop("version")
+                require(same_json(old, new) and before[name][0] == after[name][0]
                         and old_version != new_version, "delta_publicacao_divergente")
     except CommandError as exc:
         raise ObservationError("inconclusive", "estado_git_indisponivel") from exc
@@ -553,26 +582,99 @@ def order(row):
     return date, ident
 
 
+HTML_START = re.compile(r"<!--|<!\[CDATA\[|<\?|<![A-Z]|<(/?)([A-Za-z][A-Za-z0-9-]*)(?=[ \t/>]|$)")
+HTML_END = re.compile(r"""(?:[^"'<>]|"[^"]*"|'[^']*')*>""")
+HTML_BLOCK_END = {"<!--": "-->", "<![CDATA[": "]]>", "<?": "?>"}
+VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+             "meta", "param", "source", "track", "wbr"}
+MARKDOWN_CONTAINER = re.compile(r"(?: {0,3}(?:>|[-+*][ \t]|[0-9]+[.)][ \t])| {4}|\t)")
+FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
+INLINE_CODE = re.compile(r"(?<![\\`])`+(?!`)")
+
+
+def declarative_lines(body):
+    """Expõe só linhas em contexto textual de nível superior."""
+    fence, html_block, container, code_span = None, None, False, None
+    tags = []
+    for line in body.splitlines():
+        delimiter = FENCE.match(line)
+        if fence is not None:
+            if delimiter and delimiter[1].startswith(fence) and not line[delimiter.end():].strip():
+                fence = None
+            continue
+        if not html_block and not tags and delimiter:
+            fence = delimiter[1]
+            continue
+        plain = not html_block and not tags
+        offset = 0
+        while offset <= len(line):
+            if html_block:
+                end = line.find(html_block, offset)
+                if end < 0:
+                    break
+                offset, html_block = end + len(html_block), None
+                continue
+            token = HTML_START.search(line, offset)
+            if token is None:
+                break
+            plain = False
+            offset = token.end()
+            if token[2] is None:
+                html_block = HTML_BLOCK_END.get(token[0], ">")
+                continue
+            end = HTML_END.match(line, offset)
+            if end is None:
+                # Uma tag incompleta pode tornar o restante um bloco HTML.
+                return
+            offset = end.end()
+            tag = token[2].lower()
+            if token[1]:
+                if tags and tags[-1] == tag:
+                    tags.pop()
+            elif tag not in VOID_TAGS:
+                tags.append(tag)
+        if not line.strip():
+            container = False
+            code_span = None
+        elif MARKDOWN_CONTAINER.match(line):
+            container = True
+        if plain and not container:
+            if code_span is None:
+                yield line
+            for mark in INLINE_CODE.finditer(line):
+                width = len(mark[0])
+                if code_span == width:
+                    code_span = None
+                elif code_span is None:
+                    code_span = width
+
+
 def approval_lines(row):
     body = body_of(row)
     if body.lstrip().lower().startswith("<!-- fabrica:"):
         return []
-    lines, fence, html_comment = [], None, False
-    for line in body.splitlines():
-        if fence is None and (html_comment or "<!--" in line):
-            _, _, tail = line.partition("<!--") if not html_comment else ("", "", line)
-            html_comment = "-->" not in tail
-            continue
-        delimiter = re.match(r" {0,3}(`{3,}|~{3,})", line)
-        if delimiter:
-            mark = delimiter[1]
-            if fence is None:
-                fence = mark
-            elif mark.startswith(fence) and not line[delimiter.end():].strip():
-                fence = None
-        elif fence is None and line.startswith(APPROVE):
-            lines.append(line)
-    return lines
+    return [line for line in declarative_lines(body) if line.startswith(APPROVE)]
+
+
+def short_spec_branch(body):
+    sections = []
+    active = False
+    for line in declarative_lines(body):
+        if re.fullmatch(r"### Spec curta[ \t]*", line):
+            sections.append([])
+            active = True
+        elif re.match(r"^#{1,3}[ \t]", line):
+            active = False
+        elif active and line.startswith("**Branch:**"):
+            sections[-1].append(line)
+    require(len(sections) == 1 and len(sections[0]) == 1, "branch_spec_curta_indeterminada",
+            "inconclusive")
+    field = re.fullmatch(r"\*\*Branch:\*\*[ \t]*(.+?)[ \t]*", sections[0][0])
+    value = field[1] if field else ""
+    if value.startswith("`") and value.endswith("`"):
+        value = value[1:-1]
+    require(matches(BRANCH, value), "branch_spec_curta_indeterminada", "inconclusive")
+    return value
 
 
 def spec_approval(obs, args, view, owner):
@@ -631,6 +733,7 @@ def spec_approval(obs, args, view, owner):
         require(triage["id"] == int(short[1]) and digest == short[2]
                 and utc_or_none(triage.get("updated_at"))
                 and triage["updated_at"] <= approval["created_at"], "spec_curta_divergente")
+        require(short_spec_branch(body) == args.branch, "branch_spec_curta_divergente")
         spec = {"type": "short", "blob": None, "comment_id": triage["id"], "content_sha256": digest}
     else:
         raise ObservationError("inconclusive", "aprovacao_sem_identidade")
@@ -647,22 +750,14 @@ def distribution(obs, args, view, scratch):
     baseline = view.tree(args.baseline, *MANIFESTS)
     require(set(paths) <= now.keys() and set(MANIFESTS) <= baseline.keys(),
             "metadados_pacote_ausentes")
-    versions = []
-    for entries in (baseline, now):
-        pair = [manifest(view.blob(entries[path])) for path in MANIFESTS]
-        values = [item.get("version") for item in pair]
-        require(all(item.get("name") == "fabrica" for item in pair)
-                and all(matches(VERSION, value) for value in values) and values[0] == values[1],
-                "manifestos_divergentes")
-        versions.append(values[0])
-    baseline_version, head_version = versions
+    baseline_version, head_version = (manifest_pair(view, entries)[0]["version"]
+                                      for entries in (baseline, now))
     version = {"policy": args.version_policy, "expected": args.expected_version,
                "baseline": baseline_version, "claude": head_version, "codex": head_version,
                "generated_marker": None}
     obs.identity["version"] = version
     require(head_version == args.expected_version, "versao_divergente")
-    require(head_version == baseline_version if args.version_policy == "same" else
-            tuple(map(int, head_version.split("."))) > tuple(map(int, baseline_version.split("."))),
+    require(version_policy_matches(args.version_policy, baseline_version, head_version),
             "politica_versao_divergente")
     market = manifest(view.blob(now[paths[2]]))
     plugins = market.get("plugins")
@@ -786,11 +881,11 @@ def ci_limits(tools):
 
 
 class CiBudget:
-    def __init__(self, clock, since, limits):
+    def __init__(self, clock, since, limits, entered):
         self.clock = clock
         self.limits = limits
-        start = clock.monotonic()
-        offset = utc_timestamp(since) - clock.epoch()
+        start, epoch = entered
+        offset = utc_timestamp(since) - epoch
         self.absence = start + offset + limits["no_ci"]
         self.deadline = start + offset + limits["max"]
         self.spot = start >= self.deadline
@@ -805,19 +900,29 @@ class CiBudget:
         return min(left, self.limits["query_timeout"])
 
     def api(self, tools, endpoint, **options):
-        return tools.api(endpoint, timeout=self.timeout(), **options)
+        result = tools.api(endpoint, timeout=self.timeout(), **options)
+        self.completed_in_time()
+        return result
 
-    def pause(self, started, *, absent=False):
-        if self.spot:
-            return
+    def completed_in_time(self):
+        if self.clock.monotonic() > self.deadline:
+            raise WaitExpired()
+
+    def next_poll(self, started, *, absent=False):
         now = self.clock.monotonic()
         if now >= self.slice_end:
             self.slice_end = now + self.limits["slice"]
         until = min(started + self.limits["interval"], self.slice_end, self.deadline)
-        if absent:
-            until = min(until, self.absence)
-        if until > now:
-            self.clock.sleep(until - now)
+        return min(until, self.absence) if absent else until
+
+    def sleep_until(self, until):
+        if not self.spot:
+            delay = until - self.clock.monotonic()
+            if delay > 0:
+                self.clock.sleep(delay)
+
+    def pause(self, started, *, absent=False):
+        self.sleep_until(self.next_poll(started, absent=absent))
 
 
 def own_repo(data):
@@ -870,7 +975,7 @@ def run_projection(item):
     }
 
 
-def candidate_run(row, workflow, pr, since):
+def run_origin(row, workflow, pr, since):
     repo = row.get("head_repository")
     fields = (
         (row.get("workflow_id"), workflow), (row.get("path"), WORKFLOW),
@@ -883,9 +988,16 @@ def candidate_run(row, workflow, pr, since):
         value is not None and value != expected for value, expected in fields
     ):
         return False
-    require(all(value == expected for value, expected in fields),
-            "origem_run_indeterminada", "inconclusive")
-    require(created and positive(row.get("run_number")) and positive(row.get("run_attempt"))
+    return True if all(value == expected for value, expected in fields) else None
+
+
+def candidate_run(row, workflow, pr, since):
+    origin = run_origin(row, workflow, pr, since)
+    if origin is False:
+        return False
+    require(origin is True, "origem_run_indeterminada", "inconclusive")
+    require(utc_or_none(row.get("created_at"))
+            and positive(row.get("run_number")) and positive(row.get("run_attempt"))
             and isinstance(row.get("status"), str)
             and row["status"] in PENDING_STATES | {"completed"}, "run_ci_indeterminado", "error")
     return True
@@ -907,8 +1019,8 @@ def pr_link(row, number, pr):
         if (isinstance(head, dict) and isinstance(base, dict)
                 and head.get("sha") == pr["head_sha"] and base.get("sha") == pr["base_sha"]
                 and head.get("ref") == pr["branch"] and base.get("ref") == "main"
-                and (head.get("repo") or {}).get("id") == REPO_ID
-                and (base.get("repo") or {}).get("id") == REPO_ID):
+                and all(isinstance(side.get("repo"), dict) and side["repo"].get("id") == REPO_ID
+                        for side in (head, base))):
             return "linked"
     return "conflict"
 
@@ -921,19 +1033,28 @@ def latest_run(obs, args, pr, workflow, budget):
         _, data = obs.tools.run("bash", obs.tools.root / "scripts/ci-wait.sh", "--structured-query",
                                 REPO, pr["head_sha"], str(workflow), env=obs.tools.api_env,
                                 timeout=timeout)
+        budget.completed_in_time()
         document = decode(data)
         rows = complete_pages(document, "workflow_runs")
         obs.tools.api_requests += len(document) - 1
-        relevant = [row for row in rows if candidate_run(row, workflow, pr, args.since)
+        relevant = [row for row in rows if run_origin(row, workflow, pr, args.since) is not False
                     and pr_link(row, args.pr, pr) != "other"]
     except (CommandError, ValueError, RecursionError, AttributeError, TypeError) as exc:
         raise ObservationError("error", "consulta_ci_falhou") from exc
-    relevant.sort(key=lambda row: (row["created_at"], row["run_number"]), reverse=True)
-    if len(relevant) > 1:
-        require((relevant[0]["created_at"], relevant[0]["run_number"]) !=
-                (relevant[1]["created_at"], relevant[1]["run_number"]),
-                "ordem_ci_ambigua", "inconclusive")
-    return relevant[0] if relevant else None
+    if not relevant:
+        return None
+    require(all(utc_or_none(row.get("created_at")) for row in relevant),
+            "ordem_ci_ambigua", "inconclusive")
+    newest = max(row["created_at"] for row in relevant)
+    same_date = [row for row in relevant if row["created_at"] == newest]
+    require(all(positive(row.get("run_number")) for row in same_date),
+            "ordem_ci_ambigua", "inconclusive")
+    same_date.sort(key=lambda row: row["run_number"], reverse=True)
+    require(len(same_date) == 1 or same_date[0]["run_number"] != same_date[1]["run_number"],
+            "ordem_ci_ambigua", "inconclusive")
+    run = same_date[0]
+    candidate_run(run, workflow, pr, args.since)
+    return run
 
 
 def unique_step(job, name, expected_number):
@@ -1091,12 +1212,24 @@ def evidence_ci(obs, args, pr, selected, workflow, budget):
     return "ok" if cls == "success" else "failed"
 
 
-def ci(obs, args, prior=None, clock=Clock):
+def recheck_ci(obs, args, prior, pr, workflow_id, budget):
+    try:
+        require(read_pr(obs, args, budget, prior) == pr, "pr_mudou")
+        obs.stage("recheck")
+        return latest_run(obs, args, pr, workflow_id, budget)
+    except WaitExpired:
+        raise ObservationError("error", "releitura_ci_fora_do_prazo") from None
+
+
+def ci(obs, args, prior=None, clock=Clock, *, entered=None):
+    if entered is None:
+        entered = clock.monotonic(), clock.epoch()
     limits = ci_limits(obs.tools)
-    budget = CiBudget(clock, args.since, limits)
+    budget = CiBudget(clock, args.since, limits, entered)
     failures = 0
-    last_run, last_valid = None, False
+    obs.tools.check_gh(timeout=budget.timeout())
     obs.repository(timeout=budget.timeout())
+    budget.completed_in_time()
     pr = read_pr(obs, args, budget, prior)
     obs.record("pr_conferido", pr)
     obs.stage("workflow")
@@ -1114,11 +1247,6 @@ def ci(obs, args, prior=None, clock=Clock):
         try:
             run = latest_run(obs, args, pr, workflow_id, budget)
         except WaitExpired:
-            if last_valid and not failures:
-                if last_run is None and clock.monotonic() >= budget.absence:
-                    raise ObservationError("absent", "run_ci_ausente") from None
-                if last_run and last_run["status"] != "completed":
-                    raise ObservationError("pending", "run_ci_pendente") from None
             raise ObservationError("error", "prazo_consulta_ci_esgotado") from None
         except ObservationError as exc:
             if exc.status != "error":
@@ -1129,33 +1257,36 @@ def ci(obs, args, prior=None, clock=Clock):
             budget.pause(started)
             continue
         failures = 0
-        last_run, last_valid = run, True
         obs.identity["run"] = run_projection(run) if run else None
         now = clock.monotonic()
-        if run is None:
-            if now >= budget.absence or budget.spot:
+        concluding_absence = run is None and (now >= budget.absence or budget.spot)
+        concluding_pending = run is not None and run["status"] != "completed" and (
+            budget.spot or budget.next_poll(started) >= budget.deadline
+        )
+        if concluding_absence or concluding_pending:
+            run = recheck_ci(obs, args, prior, pr, workflow_id, budget)
+            obs.identity["run"] = run_projection(run) if run else None
+            if run is None:
                 raise ObservationError("absent", "run_ci_ausente")
-        elif run["status"] == "completed":
+            if run["status"] != "completed" and (concluding_pending or budget.spot):
+                budget.sleep_until(budget.deadline)
+                raise ObservationError("pending", "run_ci_pendente")
+
+        if run and run["status"] == "completed":
             try:
                 outcome = evidence_ci(obs, args, pr, run, workflow_id, budget)
                 evidence_error = None
             except ObservationError as exc:
                 outcome, evidence_error = None, exc
             except WaitExpired:
-                raise ObservationError("inconclusive", "prova_ci_fora_do_prazo") from None
-            obs.stage("recheck")
-            try:
-                require(read_pr(obs, args, budget, prior) == pr, "pr_mudou")
-                obs.stage("recheck")
-                latest = latest_run(obs, args, pr, workflow_id, budget)
-            except WaitExpired:
-                raise ObservationError("inconclusive", "releitura_ci_fora_do_prazo") from None
+                raise ObservationError("error", "prova_ci_fora_do_prazo") from None
+            latest = recheck_ci(obs, args, prior, pr, workflow_id, budget)
             if latest and latest["status"] != "completed":
                 # A nova tentativa invalida as observações do checkout anterior.
                 obs.checks = [check for check in obs.checks if check["id"] != "checkout"]
                 obs.identity.update(run=run_projection(latest), job=None, tested_sha=None, checkout_source=None)
-                last_run = latest
-                if budget.spot or clock.monotonic() >= budget.deadline:
+                if budget.spot or budget.next_poll(started) >= budget.deadline:
+                    budget.sleep_until(budget.deadline)
                     raise ObservationError("pending", "run_ci_pendente")
                 budget.pause(started)
                 continue
@@ -1174,8 +1305,6 @@ def ci(obs, args, prior=None, clock=Clock):
                 obs.stage("result")
                 raise ObservationError("failed", "ci_obrigatorio_falhou")
             return
-        elif now >= budget.deadline or budget.spot:
-            raise ObservationError("pending", "run_ci_pendente")
         budget.pause(started, absent=run is None)
 
 
@@ -1286,23 +1415,123 @@ def assert_new_receipt(directory, name):
     raise FileExistsError()
 
 
-def write_receipt(directory, name, payload):
+def file_identity(attrs):
+    return attrs.st_dev, attrs.st_ino
+
+
+def verify_receipt_location(directory, path):
+    with receipt_parent(path) as current:
+        if file_identity(os.fstat(current)) != file_identity(os.fstat(directory)):
+            raise ValueError("receipt directory changed")
+
+
+def remove_published_receipt(directory, name, identity):
+    try:
+        attrs = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if file_identity(attrs) == identity:
+        os.unlink(name, dir_fd=directory)
+        with contextlib.suppress(OSError):
+            os.fsync(directory)
+
+
+def write_receipt(directory, path, payload):
     data = (json.dumps(payload, ensure_ascii=True, separators=(",", ":"), allow_nan=False) + "\n").encode("ascii")
     if len(data) > MAX_RECEIPT:
         raise ValueError("receipt limit")
+    verify_receipt_location(directory, path)
+    os.fsync(directory)
     temp = ".fabrica-" + secrets.token_hex(16)
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
                  dir_fd=directory)
+    linked = False
     try:
         with os.fdopen(fd, "wb") as output:
+            identity = file_identity(os.fstat(output.fileno()))
             os.fchmod(output.fileno(), 0o600)
             output.write(data)
             output.flush()
             os.fsync(output.fileno())
-        os.link(temp, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
-    finally:
+        verify_receipt_location(directory, path)
+        os.link(temp, path.name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+        linked = True
         os.unlink(temp, dir_fd=directory)
-    os.fsync(directory)
+        os.fsync(directory)
+        verify_receipt_location(directory, path)
+    except BaseException:
+        if linked:
+            remove_published_receipt(directory, path.name, identity)
+        raise
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp, dir_fd=directory)
+
+
+def fields(value, *keys):
+    return isinstance(value, dict) and set(value) == set(keys)
+
+
+def validate_preflight_identity(identity):
+    if (not fields(identity, "issue", "baseline_sha", "candidate_sha", "head_sha", "branch",
+                   "remote_branch", "checkpoint", "spec", "version")
+            or not all(matches(SHA, identity[name]) for name in ("head_sha", "candidate_sha", "baseline_sha"))
+            or not positive(identity["issue"]) or not matches(BRANCH, identity["branch"])
+            or len(identity["branch"]) > 200
+            or BRANCH.fullmatch(identity["branch"])[1] != str(identity["issue"])):
+        raise ValueError("receipt identity")
+    remote = identity["remote_branch"]
+    if (not fields(remote, "state", "sha")
+            or not ((remote["state"] == "present" and matches(SHA, remote["sha"]))
+                    or (remote["state"] == "absent" and remote["sha"] is None))):
+        raise ValueError("receipt remote")
+    checkpoint = identity["checkpoint"]
+    if (not fields(checkpoint, "ref", "object", "target")
+            or not matches(CHECKPOINT, checkpoint["ref"]) or len(checkpoint["ref"]) > 200
+            or CHECKPOINT.fullmatch(checkpoint["ref"])[1] != str(identity["issue"])
+            or not matches(SHA, checkpoint["object"]) or checkpoint["target"] != identity["candidate_sha"]
+            or checkpoint["object"] == checkpoint["target"]):
+        raise ValueError("receipt checkpoint")
+    spec = identity["spec"]
+    if (not fields(spec, "type", "blob", "comment_id", "content_sha256", "approval_comment", "label_event")
+            or not positive(spec["approval_comment"]) or not positive(spec["label_event"])
+            or not (
+                (spec["type"] == "complete" and matches(SHA, spec["blob"])
+                 and spec["comment_id"] is None and spec["content_sha256"] is None)
+                or (spec["type"] == "short" and spec["blob"] is None and positive(spec["comment_id"])
+                    and matches(SHA256, spec["content_sha256"]))
+            )):
+        raise ValueError("receipt spec")
+    version = identity["version"]
+    version_fields = ("expected", "baseline", "claude", "codex", "generated_marker")
+    if (not fields(version, "policy", *version_fields)
+            or any(not matches(VERSION, version[name]) for name in version_fields)
+            or any(version[name] != version["expected"] for name in ("claude", "codex", "generated_marker"))
+            or not version_policy_matches(version["policy"], version["baseline"], version["expected"])):
+        raise ValueError("receipt version")
+
+
+def validate_preflight_checks(checks, repo, identity):
+    distro = ("builder_blob", "claude_blob", "codex_blob", "marketplace_blob", "inventory_blob")
+    if (not all(fields(check, "id", "status", "reason", "evidence") and check["status"] == "ok"
+                for check in checks)
+            or [(check["id"], check["reason"]) for check in checks] != [
+                ("repository", "repositorio_conferido"), ("git", "git_conferido"),
+                ("approval", "identidade_normativa_conferida"), ("distribution", "pacote_estrutural_conferido"),
+                ("recheck", "fontes_revalidadas"),
+            ]):
+        raise ValueError("receipt observations")
+    repo_seen, git_seen, approved, package, repeated = (check["evidence"] for check in checks)
+    if (not same_json(repo_seen, {"id": repo["id"]})
+            or not same_json(git_seen, {"baseline_sha": identity["baseline_sha"],
+                                      "remote_head_sha": identity["remote_branch"]["sha"]})
+            or not same_json(approved, identity["spec"]) or repeated is not None
+            or not fields(package, *distro, "generated_version", "reviewer_parity", "opencode_parity")
+            or any(not matches(SHA, package[name]) for name in distro)
+            or package["generated_version"] != identity["version"]["expected"]
+            or any(package[name] not in ("evidencia_pendente", "fora_do_diff")
+                   for name in ("reviewer_parity", "opencode_parity"))):
+        raise ValueError("receipt evidence")
 
 
 def load_preflight_receipt(path):
@@ -1330,26 +1559,15 @@ def load_preflight_receipt(path):
     metrics, checks = row["metrics"], row["checks"]
     if (set(metrics) != {"elapsed_ms", "api_requests", "poll_queries"}
             or any(type(value) is not int or value < 0 for value in metrics.values())
-            or metrics["poll_queries"] != 0 or row["next_action"] != "conferir_publicacao_manual"
-            or not all(isinstance(check, dict) and set(check) == {"id", "status", "reason", "evidence"}
-                       and check["status"] == "ok" and isinstance(check["reason"], str)
-                       and (check["evidence"] is None or isinstance(check["evidence"], dict))
-                       for check in checks)
-            or [check["id"] for check in checks] !=
-            ["repository", "git", "approval", "distribution", "recheck"]):
+            or metrics["poll_queries"] != 0 or row["next_action"] != "conferir_publicacao_manual"):
         raise ValueError("receipt observations")
     repo, identity = row["repository"], row["identity"]
-    if (not isinstance(repo, dict) or set(repo) != {"id", "name"} or not positive(repo["id"])
-            or not isinstance(repo["name"], str) or not isinstance(identity, dict)
-            or not all(matches(SHA, identity.get(name)) for name in (
-                "head_sha", "candidate_sha", "baseline_sha",
-            )) or not matches(BRANCH, identity.get("branch"))
-            or not positive(identity.get("issue"))
-            or BRANCH.fullmatch(identity["branch"])[1] != str(identity["issue"])
-            or not all(isinstance(identity.get(name), dict) for name in (
-                "remote_branch", "checkpoint", "spec", "version",
-            ))):
+    if (not fields(repo, "id", "name") or not positive(repo["id"])
+            or not isinstance(repo["name"], str)
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo["name"])):
         raise ValueError("receipt identity")
+    validate_preflight_identity(identity)
+    validate_preflight_checks(checks, repo, identity)
     # Campos históricos são inertes. Só o subconjunto de correlação segue para o modo CI.
     return {"repository": repo, "identity": {
         name: identity[name] for name in ("head_sha", "branch", "baseline_sha")
@@ -1419,6 +1637,7 @@ def report(receipt):
 
 
 def main(argv=None, *, tools_factory=Tools, clock=Clock):
+    entered = clock.monotonic(), clock.epoch()
     started, started_at = time.monotonic(), utc_now()
     with contextlib.ExitStack() as stack:
         try:
@@ -1439,11 +1658,11 @@ def main(argv=None, *, tools_factory=Tools, clock=Clock):
             return 7
         obs = Observation(args.mode, tools_factory(scratch), initial_identity(args))
         try:
-            obs.tools.check_gh()
             if args.mode == "preflight":
+                obs.tools.check_gh()
                 preflight(obs, args)
             else:
-                ci(obs, args, prior, clock)
+                ci(obs, args, prior, clock, entered=entered)
             status = "ok"
         except ObservationError as exc:
             status = exc.status
@@ -1459,8 +1678,8 @@ def main(argv=None, *, tools_factory=Tools, clock=Clock):
             return 7
         receipt = make_receipt(obs, status, started_at, started)
         try:
-            write_receipt(directory, args.receipt.name, receipt)
-        except (OSError, ValueError):
+            write_receipt(directory, args.receipt, receipt)
+        except (OSError, ValueError, KeyboardInterrupt):
             status = "error"
             obs.stage("receipt")
             obs.record("falha_ao_gravar_recibo", status=status)

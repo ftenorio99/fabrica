@@ -44,7 +44,7 @@ python3 -I /copia/confiavel/scripts/publication-check.py ci \
 
 A observação prova a tentativa vigente e o checkout do workflow conhecido `.github/workflows/ci.yml`, no evento `pull_request`. A API de steps entrega somente o log do checkout do job identificado na tentativa. O fallback lê uma entrada isolada do ZIP da tentativa quando ela existe no formato conhecido. O SHA testado pode ser o merge sintético do PR. Seus pais precisam ser a base e o head, nessa ordem. [Logs de steps no GitHub Actions](https://docs.github.com/en/rest/actions/workflow-jobs#download-step-logs-for-a-workflow-run-job)
 
-O modo optativo de `ci-wait.sh` fornece os limites e a listagem do workflow. A CLI mantém 30 s entre consultas, fatias de até 100 s, 15 s por consulta, 600 s para ausência e 3600 s para pendência. A quinta falha de leitura consecutiva encerra a espera, mesmo quando as falhas atravessam fatias. A invocação legada de três argumentos continua com suas próprias saídas e regras.
+O modo optativo de `ci-wait.sh` fornece os limites e a listagem do workflow. A CLI mantém 30 s entre consultas, fatias de até 100 s, até 15 s por consulta, 600 s para ausência e 3600 s para pendência. O saldo disponível desde a entrada da CLI inclui autenticação e releitura final. Uma chamada que cruza o prazo mantém o orçamento original. Uma retomada iniciada depois dele permite uma observação pontual limitada, sem nova espera. A quinta falha de leitura consecutiva encerra a espera, mesmo quando a sequência atravessa fatias. A invocação legada de três argumentos mantém suas saídas e regras.
 
 ## Estados, recibo e retomada
 
@@ -59,9 +59,15 @@ O modo optativo de `ci-wait.sh` fornece os limites e a listagem do workflow. A C
 | 6 | `inconclusive` | Conferir a evidência. Inclui perfil ou checkout sem prova suficiente e conclusões `skipped` ou `neutral`. |
 | 7 | `error` | Corrigir a leitura, dependência ou destino. |
 
-O recibo tem `schema_version: 1`, modo, estado, código, identidade tipada, verificações, horários, contagens e ação sugerida. Uma observação classificada pode gerar recibo mesmo com resultado negativo. A escrita usa um arquivo novo com permissão `0600`. Corpo de issue ou PR, log bruto, URL assinada, ambiente e caminho local ficam fora do recibo e do relatório. Os contratos Execution Result v1, Usage Record v1 e Review Result v1 mantêm seus formatos.
+O recibo tem `schema_version: 1`, modo, estado, código, identidade tipada, verificações, horários, contagens e ação sugerida. Uma observação classificada pode gerar recibo mesmo com resultado negativo. Corpo de issue ou PR, log bruto, URL assinada, ambiente e caminho local ficam fora do recibo e do relatório. Os contratos Execution Result v1, Usage Record v1 e Review Result v1 mantêm seus formatos.
+
+A CLI valida todo o recibo de preflight fornecido antes das consultas. Na escrita, sincroniza o arquivo temporário e publica o nome final por link exclusivo, com permissão `0600`. O nome passa a apontar para o JSON completo em uma única operação. A CLI reconfere a localização e a identidade do diretório imediatamente antes do link e após sincronizar os metadados. Diante de falha após o link, tenta remover a entrada que ainda aponta para o inode que ela criou e retorna `7`.
+
+A atomicidade do link vale enquanto o sistema de arquivos estiver disponível. Uma interrupção abrupta entre o link e a sincronização do diretório, ou uma falha do sistema de arquivos durante a limpeza, pode deixar o estado do destino indeterminado. Evite mover o diretório durante a consulta. Considere a persistência confirmada pela CLI somente quando ela concluir a gravação. As identidades seguem sujeitas à releitura na retomada.
 
 Para retomar, use um destino novo e leia novamente as fontes vigentes. Compare a identidade observada antes de reaproveitar uma referência de outro turno. A aprovação, a identidade do PR e a tentativa atual vêm das fontes da nova observação.
+
+Em uma falha parcial de paginação, a contagem de consultas pode ficar abaixo do total de páginas tentadas pelo `gh`.
 
 ### Verificações no recibo
 

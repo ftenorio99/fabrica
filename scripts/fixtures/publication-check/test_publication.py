@@ -80,6 +80,9 @@ class OfflineTools(p.Tools):
         self.responses = responses
         self.calls = []
 
+    def check_gh(self, *, timeout=15):
+        pass
+
     def api(self, endpoint, **kwargs):
         self.api_requests += 1
         self.calls.append((endpoint, kwargs))
@@ -190,7 +193,7 @@ class PreflightTest(unittest.TestCase):
         self.commit()
         self.anchor()
         self.args.head = self.args.candidate = self.head
-        body = "<!-- fabrica:triagem -->\n**Atalho:** sim\n### Spec curta\ncontrato\n"
+        body = f"<!-- fabrica:triagem -->\n**Atalho:** sim\n### Spec curta\ncontrato\n**Branch:** `{BRANCH}`\n"
         triage = comment(9, body)
         digest = hashlib.sha256(body.encode()).hexdigest()
         approval = comment(11, f"{p.APPROVE} comentario=9 sha256={digest}", LATER)
@@ -280,6 +283,89 @@ class PreflightTest(unittest.TestCase):
         item = self.full_approval()
         self.set_comments(comment(11, item["body"] + "\n" + item["body"], LATER))
         self.assert_outcome("inconclusive", "aprovacao_ambigua")
+
+    def test_r1_b1_hidden_declaration_is_not_an_approval(self):
+        directive = self.full_approval()["body"]
+        for body in (
+            f"<!-- nota --> <!-- comentário interno\n{directive}\n-->",
+            f"<div hidden>\n{directive}\n</div>",
+            f"> Registro citado\n{directive}",
+            f"- Exemplo na lista\n{directive}",
+            f"```text\n{directive}\n```",
+            f"Exemplo `em código\n{directive}\ncontinua`",
+        ):
+            with self.subTest(context=body.splitlines()[0]):
+                self.set_comments(comment(11, body, LATER))
+                self.assert_outcome("inconclusive", "aprovacao_sem_identidade")
+        body = f"<!-- nota --> <!-- outra nota -->\n\n{directive}\n"
+        self.set_comments(comment(11, body, LATER))
+        self.assertEqual(self.run_preflight().identity["spec"]["approval_comment"], 11)
+
+    def test_r1_b2_tag_cannot_replace_any_sha_of_commit(self):
+        tag = git(self.worktree, "rev-parse", TAG)
+        original = self.snapshot()
+        for field, reason in (
+            ("candidate", "tipo_objeto_git_divergente"),
+            ("baseline", "tipo_objeto_git_divergente"),
+            ("head", "head_local_divergente"),
+        ):
+            with self.subTest(field=field), patch.object(self.args, field, tag):
+                self.assert_outcome("mismatch", reason)
+                self.assertEqual(original, self.snapshot())
+        self.assertEqual(self.run_preflight().identity["checkpoint"]["target"], self.head)
+
+    def test_r1_i1_short_spec_must_name_the_checked_branch(self):
+        self.spec.unlink()
+        self.commit()
+        self.anchor()
+        self.args.head = self.args.candidate = self.head
+        for branch in ("feat/42-outra-branch", BRANCH):
+            body = (
+                "<!-- fabrica:triagem -->\n**Atalho:** sim\n### Spec curta\n"
+                f"**Objetivo:** conferir candidato\n**Branch:** `{branch}`\n"
+            )
+            digest = hashlib.sha256(body.encode()).hexdigest()
+            self.set_comments(comment(9, body), comment(11, f"{p.APPROVE} comentario=9 sha256={digest}", LATER))
+            if branch != BRANCH:
+                self.assert_outcome("mismatch", "branch_spec_curta_divergente")
+            else:
+                self.assertEqual(self.run_preflight().identity["spec"]["type"], "short")
+
+    def test_r1_i2_candidate_pair_and_json_types_are_verified_independently(self):
+        claude, codex = [self.worktree / name for name in p.MANIFESTS]
+
+        def edit(path, **fields):
+            value = json.loads(path.read_bytes())
+            value.update(fields)
+            path.write_text(json.dumps(value) + "\n")
+
+        edit(claude, version="0.70.2", author={"name": "Pessoa", "optional": False})
+        self.commit()
+        self.anchor()
+        self.args.candidate = self.head
+        edit(claude, version="0.70.1", author={"name": "Pessoa", "optional": 0})
+        edit(codex, version="0.70.1")
+        self.commit()
+        self.args.head, self.args.expected_version, self.args.version_policy = self.head, "0.70.1", "bump"
+        self.assert_outcome("mismatch", "manifestos_divergentes")
+
+        git(self.worktree, "reset", "--hard", self.args.candidate)
+        edit(codex, version="0.70.2")
+        self.commit()
+        self.anchor()
+        self.args.candidate = self.head
+        edit(claude, version="0.70.3", author={"name": "Pessoa", "optional": 0})
+        edit(codex, version="0.70.3")
+        self.commit()
+        self.args.head, self.args.expected_version = self.head, "0.70.3"
+        self.assert_outcome("mismatch", "delta_publicacao_divergente")
+
+        git(self.worktree, "reset", "--hard", self.args.candidate)
+        edit(claude, version="0.70.3")
+        edit(codex, version="0.70.3")
+        self.commit()
+        self.args.head = self.head
+        self.assertEqual(self.run_preflight().identity["version"]["generated_marker"], "0.70.3")
 
     def prepare_change(self, path, content):
         (self.worktree / path).write_text(content)
@@ -500,6 +586,19 @@ class CiTest(unittest.TestCase):
         self.check_ci("inconclusive", "origem_run_indeterminada")
         self.assertNotIn(self.log_url, [path for path, _ in self.tools.calls])
 
+    def test_r1_i3_old_incomplete_run_does_not_block_newest_relevant_proof(self):
+        old = {**self.run, "id": 49, "run_number": 9, "head_repository": None}
+        self.answers = [workflows(old, self.run)]
+        self.assertEqual(self.observe().identity["tested_sha"], self.tested)
+        self.assertIn(self.log_url, [path for path, _ in self.tools.calls])
+        old["pull_requests"] = [{"number": self.args.pr, "head": {**self.pr["head"], "repo": "incompleto"},
+                                 "base": self.pr["base"]}]
+        self.answers = [workflows(self.run, old)]
+        self.assertEqual(self.observe().identity["tested_sha"], self.tested)
+        self.answers = [workflows(self.run, {**old, "run_number": 11})]
+        self.check_ci("inconclusive", "origem_run_indeterminada")
+        self.assertNotIn(self.log_url, [path for path, _ in self.tools.calls])
+
     @staticmethod
     def missing_log():
         raise p.ObservationError("inconclusive", "fonte_indisponivel")
@@ -537,13 +636,13 @@ class CiTest(unittest.TestCase):
             {**self.run, "id": 54, "created_at": "2026-11-30T09:59:59Z"},
         )]
         self.check_ci("absent", "run_ci_ausente")
-        self.assertEqual([at for at, _ in self.tools.queries], [599, 600])
+        self.assertEqual([at for at, _ in self.tools.queries], [599, 600, 600])
 
     def test_ca7_pending_stops_at_global_deadline(self):
         self.clock = FakeClock(3598)
         self.answers = [workflows({**self.run, "status": "in_progress", "conclusion": None})]
         self.check_ci("pending", "run_ci_pendente")
-        self.assertEqual(self.tools.queries, [(3598, 2)])
+        self.assertEqual(self.tools.queries, [(3598, 2), (3598, 2)])
         self.assertEqual(self.clock.now, 3600)
 
     def test_ca7_five_failures_across_slices_and_reset_after_full_read(self):
@@ -573,12 +672,44 @@ class CiTest(unittest.TestCase):
         self.answers = [workflows({**self.run, "status": "queued", "conclusion": None})]
         self.clock = FakeClock(3700)
         self.check_ci("pending", "run_ci_pendente")
-        self.assertEqual(self.tools.queries, [(3700, 15)])
+        self.assertEqual(self.tools.queries, [(3700, 15), (3700, 15)])
         self.assertEqual(self.clock.waits, [])
 
     def test_ca7_rechecks_after_proof_and_refuses_different_attempt(self):
         self.answers.append(workflows({**self.run, "run_attempt": 2}))
         self.check_ci("mismatch", "tentativa_ci_mudou")
+
+    def test_r1_i4_required_reread_at_global_deadline_returns_error(self):
+        self.clock = FakeClock(3599)
+        endpoint = API + f"/git/trees/{self.tree}?recursive=1"
+        tree = self.responses[endpoint]
+
+        def tree_at_limit():
+            self.clock.now = 3600
+            return tree
+
+        self.responses[endpoint] = tree_at_limit
+        self.check_ci("error", "releitura_ci_fora_do_prazo")
+        self.assertEqual(self.obs.identity["tested_sha"], self.tested)
+        self.assertEqual(self.tools.queries, [(3599, 1)])
+
+    def test_r1_i5_absent_and_pending_reread_identity(self):
+        for start, runs in (
+            (599, workflows()),
+            (3598, workflows({**self.run, "status": "queued", "conclusion": None})),
+        ):
+            with self.subTest(start=start):
+                self.clock = FakeClock(start)
+                self.pr["head"]["sha"] = self.args.head
+
+                def moved():
+                    self.pr["head"]["sha"] = "e" * 40
+                    return [runs]
+
+                self.answers = [moved]
+                self.check_ci("mismatch", "head_ou_ref_do_pr_divergente")
+                pr_reads = [path for path, _ in self.tools.calls if path == API + "/pulls/69"]
+                self.assertEqual(len(pr_reads), 2)
 
     def test_ca9_prior_is_a_hint_even_with_matching_fields(self):
         prior = {"repository": {"name": p.REPO, "id": p.REPO_ID},
@@ -617,11 +748,11 @@ class IntegrationTest(unittest.TestCase):
         responses.update(extra or {})
         (self.temp / "responses.json").write_text(json.dumps(responses, ensure_ascii=False))
 
-    def invoke(self, argv):
+    def invoke(self, argv, tools_type=p.Tools):
         stdout = p.io.StringIO()
         stderr = p.io.StringIO()
         with p.contextlib.redirect_stdout(stdout), p.contextlib.redirect_stderr(stderr):
-            result = p.main(argv, tools_factory=lambda scratch: p.Tools(
+            result = p.main(argv, tools_factory=lambda scratch: tools_type(
                 scratch, binary_dir=(str(self.bin), "/usr/bin", "/bin")
             ), clock=self.clock)
         self.assertNotIn(SENTINEL, stdout.getvalue() + stderr.getvalue())
@@ -643,6 +774,13 @@ class IntegrationTest(unittest.TestCase):
         self.configure((endpoints or {}) | ci.responses, {query: {
             "value": [workflows(ci.run)], "flags": ["--paginate", "--slurp"],
         }})
+
+    def preflight_argv(self, pre, path):
+        return ["preflight", "--repo", p.REPO, "--issue", "42", "--worktree", str(pre.worktree),
+                "--baseline", pre.base, "--candidate", pre.head, "--head", pre.head,
+                "--checkpoint", TAG, "--branch", BRANCH, "--remote-head", "absent",
+                "--expected-version", "0.70.0", "--version-policy", "same",
+                "--approval-comment", "11", "--receipt", str(path)]
 
     def stored(self, path, expected):
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
@@ -673,13 +811,8 @@ class IntegrationTest(unittest.TestCase):
         pre.set_comments(pre.full_approval(), comment(12, SENTINEL, LATEST))
         self.configure_ci(ci, pre.responses)
         first = self.output / "preflight.json"
-        argv = ["preflight", "--repo", p.REPO, "--issue", "42", "--worktree", str(pre.worktree),
-                "--baseline", pre.base, "--candidate", pre.head, "--head", pre.head,
-                "--checkpoint", TAG, "--branch", BRANCH, "--remote-head", "absent",
-                "--expected-version", "0.70.0", "--version-policy", "same",
-                "--approval-comment", "11", "--receipt", str(first)]
         snapshot = pre.snapshot()
-        self.assertEqual(self.invoke(argv)[0], 0)
+        self.assertEqual(self.invoke(self.preflight_argv(pre, first))[0], 0)
         self.assertEqual(snapshot, pre.snapshot())
         self.stored(first, 0)
         second = self.output / "ci.json"
@@ -746,7 +879,7 @@ class IntegrationTest(unittest.TestCase):
             with p.receipt_parent(path) as directory:
                 barrier.wait(timeout=5)
                 try:
-                    p.write_receipt(directory, path.name, {"winner": value})
+                    p.write_receipt(directory, path, {"winner": value})
                 except FileExistsError:
                     return None
             return value
@@ -774,6 +907,98 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual(marker.read_text(), SENTINEL)
         self.assertTrue(symlink.is_symlink())
         self.assertFalse((self.temp / "calls.jsonl").exists())
+
+    def test_r1_i4_authentication_crossing_deadline_does_not_get_spot_window(self):
+        ci = self.ca5_input()
+        self.configure_ci(ci)
+        self.clock = clock = FakeClock(3599)
+        seen = []
+
+        class SlowAuth(p.Tools):
+            def check_gh(self, *, timeout):
+                seen.append((clock.now, timeout))
+                clock.now += 2
+
+        receipt = self.output / "late.json"
+        self.assertEqual(self.invoke(self.ci_argv(ci, receipt), tools_type=SlowAuth)[0], 7)
+        self.assertEqual(seen, [(3599, 1)])
+        self.assertEqual(self.stored(receipt, 7)["metrics"]["api_requests"], 0)
+        self.assertFalse((self.temp / "calls.jsonl").exists())
+
+    def test_r1_i6_incomplete_receipt_fails_before_querying_gh(self):
+        pre = PreflightTest()
+        pre.setUp()
+        self.addCleanup(pre.doCleanups)
+        self.configure(pre.responses)
+        first = self.output / "preflight.json"
+        self.assertEqual(self.invoke(self.preflight_argv(pre, first))[0], 0)
+        original = first.read_bytes()
+        trace = self.temp / "calls.jsonl"
+        trace.unlink()
+        ci = self.ca5_input()
+        output = self.output / "ci.json"
+
+        def wipe_identities(row):
+            for name in ("remote_branch", "checkpoint", "spec", "version"):
+                row["identity"][name] = {}
+
+        for label, alter in (
+            ("missing identity", wipe_identities),
+            ("wrong remote state", lambda row: row["identity"]["remote_branch"].update(state="present")),
+            ("wrong checkpoint", lambda row: row["identity"]["checkpoint"].update(target="e" * 40)),
+            ("wrong approval type", lambda row: row["identity"]["spec"].update(approval_comment=True)),
+            ("wrong generated version", lambda row: row["identity"]["version"].update(generated_marker="0.70.1")),
+            ("missing evidence", lambda row: row["checks"][3].update(evidence={})),
+            ("unknown identity field", lambda row: row["identity"].update(extra=SENTINEL)),
+        ):
+            with self.subTest(label=label):
+                payload = json.loads(original)
+                alter(payload)
+                path = self.output / "incomplete.json"
+                with p.receipt_parent(path) as parent:
+                    p.write_receipt(parent, path, payload)
+                self.assertEqual(self.invoke(self.ci_argv(ci, output, path))[0], 2)
+                self.assertFalse(trace.exists())
+                self.assertFalse(output.exists())
+                path.unlink()
+
+    def test_r1_i7_moved_destination_does_not_publish_inside_clone(self):
+        clone = self.temp / "clone"
+        clone.mkdir(mode=0o700)
+        (clone / ".git").mkdir()
+        moved = clone / "receipts"
+        path = self.output / "receipt.json"
+        with p.receipt_parent(path) as parent:
+            p.assert_new_receipt(parent, path.name)
+            self.output.rename(moved)
+            with self.assertRaises((OSError, ValueError)):
+                p.write_receipt(parent, path, {"status": "ok"})
+        self.assertFalse(path.exists())
+        self.assertEqual(list(moved.iterdir()), [])
+
+    def test_r1_i7_sync_failure_never_leaves_positive_receipt(self):
+        ci = self.ca5_input()
+        self.configure_ci(ci)
+        fsync = os.fsync
+        for fail_at in (1, 2):
+            with self.subTest(directory_sync=fail_at):
+                path = self.output / "failed.json"
+                calls = 0
+
+                def fail_directory_sync(fd):
+                    nonlocal calls
+                    if p.stat.S_ISDIR(os.fstat(fd).st_mode):
+                        calls += 1
+                        if calls == fail_at:
+                            raise OSError("falha de sincronização simulada")
+                    fsync(fd)
+
+                with patch.object(p.os, "fsync", fail_directory_sync):
+                    code, report, _ = self.invoke(self.ci_argv(ci, path))
+                self.assertEqual(code, 7)
+                self.assertIn("falha ao gravar recibo", report)
+                self.assertFalse(path.exists())
+                self.assertEqual(list(self.output.iterdir()), [])
 
     def test_offline_suite_cannot_open_network_socket(self):
         import socket
