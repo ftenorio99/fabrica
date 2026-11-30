@@ -24,6 +24,25 @@ set -uo pipefail
 max_failures=5
 # Teto de uma consulta, para um gh pendurado não estourar o tempo do comando.
 query_timeout=15
+default_interval=30 default_slice=100 default_no_ci=600 default_max=3600
+
+# Modo optativo da SPEC-270. A coordenação mantém o relógio e o contador
+# entre fatias. Cada consulta devolve todas as páginas do workflow indicado.
+if [[ ${1-} == --structured-limits && $# == 1 ]]; then
+  printf '{"interval":%d,"slice":%d,"no_ci":%d,"max":%d,"failures":%d,"query_timeout":%d}\n' \
+    "$default_interval" "$default_slice" "$default_no_ci" "$default_max" "$max_failures" "$query_timeout"
+  exit 0
+fi
+if [[ ${1-} == --structured-query ]]; then
+  if (( $# != 4 )) || [[ ! $2 =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ||
+    ! $3 =~ ^[0-9a-f]{40}$ || ! $4 =~ ^[1-9][0-9]*$ ]]; then
+    printf 'ci-wait: argumentos estruturados inválidos\n' >&2
+    exit 2
+  fi
+  exec gh api --hostname github.com --method GET \
+    "repos/$2/actions/workflows/$4/runs?head_sha=$3&event=pull_request&per_page=100" --paginate --slurp
+fi
+
 filter='.workflow_runs[] | [.name, .status, .conclusion, .html_url] | @tsv'
 tab=$'\t'
 
@@ -41,10 +60,10 @@ repo=$1 sha=$2 since=$3
 since_s=$(date -u -d "$since" +%s 2>/dev/null) || usage "<desde> não é uma data"
 ((since_s <= $(date +%s))) || usage "<desde> no futuro"
 
-interval=${FABRICA_CI_WAIT_INTERVAL-30}
-slice=${FABRICA_CI_WAIT_SLICE-100}
-no_ci=${FABRICA_CI_WAIT_NO_CI-600}
-max=${FABRICA_CI_WAIT_MAX-3600}
+interval=${FABRICA_CI_WAIT_INTERVAL-$default_interval}
+slice=${FABRICA_CI_WAIT_SLICE-$default_slice}
+no_ci=${FABRICA_CI_WAIT_NO_CI-$default_no_ci}
+max=${FABRICA_CI_WAIT_MAX-$default_max}
 for value in "$interval" "$slice" "$no_ci" "$max"; do
   [[ "$value" =~ ^[0-9]+$ ]] || usage "as variáveis FABRICA_CI_WAIT_* são segundos inteiros"
 done
