@@ -1,5 +1,9 @@
 {
   "dependencies": {
+    "scripts/review-input.py": [
+      "scripts/review-result.py",
+      "skills/revisar/modo-gate.txt"
+    ],
     "scripts/setup-ci.sh": [
       "templates/workflows/ci.yml"
     ],
@@ -101,6 +105,12 @@
       "scripts/setup-isolation.sh",
       "scripts/stage-model.sh"
     ],
+    "skills/revisar/coordenacao.md": [
+      "scripts/review-execution.py",
+      "scripts/review-input.py",
+      "scripts/review-result.py",
+      "skills/revisar/review-result-v1.md"
+    ],
     "skills/setup/SKILL.md": [
       "scripts/check-gh.sh",
       "scripts/migrate-native-sandbox.sh",
@@ -118,6 +128,7 @@
     "skills/spec/SKILL.md": [
       "scripts/check-gh.sh",
       "scripts/issue-worktree.sh",
+      "scripts/review-input.py",
       "skills/spec/template.md"
     ],
     "skills/status/SKILL.md": [
@@ -177,6 +188,7 @@
     "docs/guias/issue-escalonada.md",
     "docs/guias/lancamento.md",
     "docs/guias/projeto-do-zero.md",
+    "docs/guias/review-result.md",
     "docs/guias/revisar-pr.md",
     "docs/guias/telas-e-screenshots.md",
     "docs/prd.md",
@@ -220,6 +232,9 @@
     "scripts/issue-worktree.sh",
     "scripts/migrate-native-sandbox.sh",
     "scripts/publish-screenshots.sh",
+    "scripts/review-execution.py",
+    "scripts/review-input.py",
+    "scripts/review-result.py",
     "scripts/sbx-context.sh",
     "scripts/setup-ci.sh",
     "scripts/setup-dispatcher.sh",
@@ -248,6 +263,10 @@
     "skills/prd/template.md",
     "skills/retro/SKILL.md",
     "skills/revisar/SKILL.md",
+    "skills/revisar/coordenacao.md",
+    "skills/revisar/modo-gate.txt",
+    "skills/revisar/review-result-v1-exemplo.json",
+    "skills/revisar/review-result-v1.md",
     "skills/setup/SKILL.md",
     "skills/setup/gh.md",
     "skills/spec/SKILL.md",

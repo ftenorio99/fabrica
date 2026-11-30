@@ -287,6 +287,48 @@ check CA23 "sombra, em dia: regra atual, sem registro de divergência" '["libera
 check CA23 "base indeterminada: não libera, em nenhum modo com núcleo" '["nao-liberar",null,null,1] ["nao-liberar",null,null,1]' "$(bd concordancia indisponivel) $(bd sombra '')"
 check CA23 "desligado: fluxo legado" '["fluxo-legado",null,null,0]' "$(bd desligado 'sobreposicao 2 x')"
 
+echo "== CA22 e CA24: estados, esquema do julgador, manual, inventário e paridade"
+te="$(cat "$raiz/skills/status/estados.md")"
+check CA22 "estados.md descreve as linhas do núcleo sem estado novo nem label nova" sim \
+  "$(tem "$te" 'linhas do núcleo de revisão' '**Review Result:** <caminho> (sha256 <hash>, local|publicado)' 'não há label nova' '**Pedido processado:**' '**Gate (sombra):**')"
+check CA22 "nenhuma label nova no setup-labels.sh nem na tabela de labels" "" \
+  "$(grep -iE 'review.?result|gate-sombra|nucleo' "$raiz/scripts/setup-labels.sh"; sed -n '/^## Labels/,/^## Estados/p' "$raiz/skills/status/estados.md" | grep -iE 'review result|sombra')"
+check CA24 "o esquema do julgador é a tabela literal do ADR 0024 e o exemplo é o primeiro bloco do ADR" "" \
+  "$(python3 -I - "$raiz" <<'PY'
+import re, sys
+r = sys.argv[1]
+adr = open(f"{r}/docs/adr/0024-contrato-de-revisao-agnostico-de-runtime.md", encoding="utf-8").read()
+esq = adr.split("## Esquema do Review Result v1\n", 1)[1].split("\n## Exemplos", 1)[0]
+tab = [l for l in esq.splitlines() if l.startswith("|")]
+md = open(f"{r}/skills/revisar/review-result-v1.md", encoding="utf-8").read()
+if [l for l in md.splitlines() if l.startswith("|")] != tab:
+    print("tabela difere do ADR")
+bloco = re.findall(r"```json\n(.*?)\n```", adr, re.S)[0]
+if open(f"{r}/skills/revisar/review-result-v1-exemplo.json", encoding="utf-8").read() != bloco + "\n":
+    print("exemplo difere do ADR")
+PY
+)"
+check CA24 "o exemplo do esquema passa no validate (fase coordenação, como no ADR)" 0 "$(rc rr validate --fase coordenacao "$raiz/skills/revisar/review-result-v1-exemplo.json")"
+check CA24 "o revisor e a coordenação apontam o esquema distribuído, não o ADR" sim \
+  "$(r1="$(tem "$(cat "$raiz/agents/revisor.md")" 'review-result-v1.md')"; r2="$(tem "$tc" '<diretório base desta skill>/review-result-v1.md')"; r3="$(grep -c 'docs/adr/0024' "$raiz/agents/revisor.md" "$coord" | grep -v ':0$')"; [[ $r1 == sim && $r2 == sim && -z $r3 ]] && echo sim || echo "$r1 $r2 $r3")"
+check CA24 "guia novo, índice do manual e guia de revisão remetem ao Review Result" sim \
+  "$([[ -f "$raiz/docs/guias/review-result.md" ]] && grep -q 'guias/review-result.md' "$raiz/docs/README.md" && grep -q '(review-result.md)' "$raiz/docs/guias/revisar-pr.md" && echo sim)"
+check CA24 "o guia novo descreve os três modos e o modo entregue" sim \
+  "$(tem "$(cat "$raiz/docs/guias/review-result.md")" '`desligado`' '`sombra` (o modo entregue)' '`concordancia`' 'janela da label')"
+check CA24 "AGENTS.md cita os scripts e os testes novos" sim \
+  "$(tem "$(cat "$raiz/AGENTS.md")" 'review-input.py' 'test-review-input.sh' 'review-execution.py' 'test-review-execution.sh' 'test-revisar-coordenacao.sh' 'modo-gate.txt' 'test-review-gate-properties.py')"
+check CA24 "o CI do repositório roda o teste novo (glob scripts/test-*.sh sem exclusão dele)" sim \
+  "$(grep -q 'for f in scripts/test-\*.sh' "$raiz/.github/workflows/ci.yml" && ! grep -q 'test-revisar-coordenacao' "$raiz/.github/workflows/ci.yml" && echo sim)"
+check CA24 "inventário do Codex: os arquivos novos do revisar e os três scripts do núcleo" "" \
+  "$(for f in skills/revisar/coordenacao.md skills/revisar/modo-gate.txt skills/revisar/review-result-v1.md skills/revisar/review-result-v1-exemplo.json scripts/review-input.py scripts/review-result.py scripts/review-execution.py docs/guias/review-result.md; do jq -e --arg f "$f" '.files|index($f)' "$raiz/codex/resources.json" >/dev/null || echo "falta $f"; done)"
+check CA24 "inventário do Codex: o review-input.py depende do núcleo e do modo-gate.txt" '["scripts/review-result.py","skills/revisar/modo-gate.txt"]' \
+  "$(jq -c '.dependencies["scripts/review-input.py"]' "$raiz/codex/resources.json")"
+check CA24 "paridade: os harnesses da coordenação são os do extract, e o Codex é recusado" sim \
+  "$(python3 -I -c 'import re,sys;s=open(sys.argv[1]).read();print("sim" if re.search(r"HARNESSES = \(\"claude-code\", \"opencode\", \"antigravity\"\)",s) else "não")' "$raiz/scripts/review-execution.py" | grep -q sim && tem "$tc" '<claude-code|opencode|antigravity>' 'No Codex, o `extract` recusa o harness')"
+check CA24 "paridade: o OpenCode lê o revisor e as skills do próprio repositório (sem cópia a manter)" sim \
+  "$(grep -q 'join(root, "agents", "revisor.md")' "$raiz/opencode/server.ts" && grep -q 'join(root, "skills", folder, "SKILL.md")' "$raiz/opencode/server.ts" && echo sim)"
+check CA24 "versão do plugin inalterada nesta etapa (reservada ao portão de publicação)" 0.70.0 "$(jq -r .version "$raiz/.claude-plugin/plugin.json")"
+
 echo
 echo "$((total - failures))/$total verificações passaram"
 [[ $failures -eq 0 ]]
