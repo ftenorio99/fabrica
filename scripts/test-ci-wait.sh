@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Testa o scripts/ci-wait.sh (SPEC-136, CA1 a CA9 e CA12), com um gh falso no
 # PATH. Não usa o gh da máquina nem a rede.
-# Uso: bash scripts/test-ci-wait.sh
+# Uso: bash scripts/test-ci-wait.sh [--ca7-slice]
 set -uo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -33,12 +33,21 @@ check() {
   if "$@"; then result 0 "$ca" "$desc"; else result 1 "$ca" "$desc"; fi
 }
 
+summary() {
+  echo
+  echo "$((total - failures))/$total verificações passaram."
+  ((failures == 0))
+}
+
 # O gh falso grava os argumentos e responde, na chamada n, com saida-<n>.tsv, ou
 # falha se houver falha-<n>. Sem arquivo para a vez, repete o último.
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FAKE_DIR/calls.log"
+if [[ -f "$FAKE_DIR/clock" ]]; then
+  cat "$FAKE_DIR/clock" >>"$FAKE_DIR/query-times.log"
+fi
 n=$(wc -l <"$FAKE_DIR/calls.log")
 while ((n > 1)) && [[ ! -e "$FAKE_DIR/saida-$n.tsv" && ! -e "$FAKE_DIR/falha-$n" ]]; do
   n=$((n - 1))
@@ -107,6 +116,73 @@ ends() { [[ $rc == "$1" && "$(last)" == "resultado: $2" ]]; }
 
 fast=(FABRICA_CI_WAIT_INTERVAL=0 FABRICA_CI_WAIT_SLICE=3)
 once=(FABRICA_CI_WAIT_SLICE=0)
+
+check_slice_case() {
+  local label=$1 tick_after=$2 expected_count=$3 expected_times=$4
+  local -a query_times
+  scenario
+  fail_on 1
+  printf '0\n' >"$FAKE_DIR/clock"
+  printf '%s\n' "$tick_after" >"$FAKE_DIR/tick-after"
+  : >"$FAKE_DIR/query-times.log"
+
+  PATH="$tmp/ca7-bin:$PATH" run REAL_DATE="$real_date" CLOCK_EPOCH="$clock_epoch" \
+    FABRICA_CI_WAIT_INTERVAL=2 FABRICA_CI_WAIT_SLICE=3 -- "$repo" "$sha" "$since"
+
+  mapfile -t query_times <"$FAKE_DIR/query-times.log"
+  check CA7 "$label: fatia acaba com menos de 5 falhas, continua, código 6" ends 6 continua
+  check CA7 "$label: $expected_count consultas" test "$(calls)" = "$expected_count"
+  check CA7 "$label: consulta também no fim da fatia (3 s)" \
+    test "$(tail -n 1 "$FAKE_DIR/query-times.log")" = 3
+  check CA7 "$label: consultas em ${query_times[*]} s (esperado: $expected_times s)" \
+    test "${query_times[*]}" = "$expected_times"
+}
+
+check_slice_cases() {
+  local since=2026-01-01T00:00:00Z real_date clock_epoch
+  real_date=$(type -P date) || return 1
+  clock_epoch=$("$real_date" -u -d "$since" +%s) || return 1
+
+  # Só as chamadas de ci-wait destes cenários veem este relógio.
+  mkdir -p "$tmp/ca7-bin"
+  cat >"$tmp/ca7-bin/date" <<'EOF'
+#!/usr/bin/env bash
+now=$(<"$FAKE_DIR/clock")
+case "$*" in
+  +%s)
+    # As duas primeiras leituras validam <desde> e abrem a fatia.
+    # No cenário B, a virada acontece após a leitura que abre a fatia.
+    reads_left=$(<"$FAKE_DIR/tick-after")
+    if ((reads_left > 0)); then
+      printf '%s\n' "$((reads_left - 1))" >"$FAKE_DIR/tick-after"
+      if ((reads_left == 1)); then
+        printf '%s\n' "$((now + 1))" >"$FAKE_DIR/clock"
+      fi
+    fi
+    printf '%s\n' "$((CLOCK_EPOCH + now))"
+    ;;
+  '-u +%Y-%m-%dT%H:%M:%SZ')
+    exec "$REAL_DATE" -u -d "@$((CLOCK_EPOCH + now))" +%Y-%m-%dT%H:%M:%SZ
+    ;;
+  *) exec "$REAL_DATE" "$@" ;;
+esac
+EOF
+  cat >"$tmp/ca7-bin/sleep" <<'EOF'
+#!/usr/bin/env bash
+now=$(<"$FAKE_DIR/clock")
+printf '%s\n' "$((now + $1))" >"$FAKE_DIR/clock"
+EOF
+  chmod +x "$tmp/ca7-bin/date" "$tmp/ca7-bin/sleep"
+
+  check_slice_case A 0 3 '0 2 3'
+  check_slice_case B 2 2 '1 3'
+}
+
+if [[ ${1-} == --ca7-slice ]]; then
+  check_slice_cases || exit 1
+  summary
+  exit $?
+fi
 
 # --- CA1: verde ---
 scenario
@@ -227,11 +303,7 @@ answer 10 "$(line ci completed success)"
 run "${fast[@]}" -- "$repo" "$sha" "$(ago 0)"
 check CA7 "uma consulta certa zera a contagem" ends 0 verde
 
-scenario
-fail_on 1
-run FABRICA_CI_WAIT_INTERVAL=2 FABRICA_CI_WAIT_SLICE=3 -- "$repo" "$sha" "$(ago 0)"
-check CA7 "fatia acaba com menos de 5 falhas: continua" ends 6 continua
-check CA7 "consulta também no fim da fatia" test "$(calls)" = 3
+check_slice_cases || exit 1
 
 scenario
 fail_on 1
@@ -266,6 +338,4 @@ check CA8 "nenhuma chamada ao gh" test "$(calls)" = 0
 # --- CA12: duração ---
 check CA12 "a suíte roda em menos de 30 s (${SECONDS} s)" test "$SECONDS" -lt 30
 
-echo
-echo "$((total - failures))/$total verificações passaram."
-((failures == 0))
+summary

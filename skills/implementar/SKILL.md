@@ -68,7 +68,7 @@ Pare e explique o motivo (no chat e, quando indicado, na issue) se algum destes 
 
   | Saída do `--check` | O que fazer | Orientação quando há assinatura de ambiente |
   |---|---|---|
-  | `sbx` | Rode a verificação completa | "Na VM, confira o Docker; no host, veja o `sbx policy log <projeto>`", com o link da seção [Hosts da verificação de integração](../../docs/guias/isolamento-do-agente.md#hosts-da-verificação-de-integração) do guia |
+  | `sbx` | Rode a verificação completa | "Na VM, confira o Docker; no host, veja o `sbx policy log claude-<projeto>`", com o link da seção [Hosts da verificação de integração](../../docs/guias/isolamento-do-agente.md#hosts-da-verificação-de-integração) do guia |
   | `sem-sandbox` | Rode a verificação completa | "Confira se o Docker está ligado na máquina" |
   | `ausente` ou `inválido` | Rode a verificação completa, sem parar, e avise no chat, uma vez por execução: "O projeto não tem modo de isolamento gravado. Rode `/fabrica:setup`." O aviso não vai para a issue nem para o PR | As duas orientações acima |
   | O script sai com código diferente de 0 | Trate como `ausente` | Idem |

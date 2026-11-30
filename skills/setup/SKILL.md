@@ -166,6 +166,8 @@ Monte os itens conforme a linha `onde`. Item feito aparece marcado como feito, c
 | 5 | Feito se o `--check` do passo 4 imprimiu `ok`, `atualizado <versão>`, `mais-novo <versão>`, `reparado <versão>` ou `ocupado integra`, ou se os hooks foram instalados nesta execução; senão, pendente | Igual ao host |
 | 6 | Pendente | Pendente, dizendo que ele também confere os itens 1 e 3, que não dá para provar de dentro da VM |
 
+Com `onde host`, quando o item 5 estiver marcado como feito, mostre o motivo e mantenha a orientação para a VM no mesmo item: “Feito nesta máquina. A verificação dos hooks do git vale apenas para o host. Se a instalação dentro da VM ainda não foi demonstrada, instale e verifique o plugin e os hooks do git nela.”
+
 1. **No host, uma vez por máquina:** fechar a rede padrão do `sbx`, que nasce aberta. Conferir com `sbx policy ls`; se a política global liberar tudo, `sbx policy reset` e `sbx policy init deny-all`.
 2. **No host:** criar a VM do projeto, na pasta dele: `sbx create --name <vm> claude .`
 3. **No host:** liberar a rede só para a VM: `sbx policy allow network --sandbox <vm> github.com,api.github.com,codeload.github.com,uploads.github.com,*.githubusercontent.com,registry.npmjs.org,registry-1.docker.io,auth.docker.io,production.cloudflare.docker.com`

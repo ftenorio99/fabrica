@@ -1,0 +1,180 @@
+{
+  "134": {
+    "issue": 134,
+    "series": [
+      {
+        "coverage": {
+          "complete": 0,
+          "expected": 1,
+          "gaps": [
+            {
+              "reason": "missing",
+              "ref": "ocorrencia~5"
+            }
+          ],
+          "inventory_complete": false,
+          "partial": 0,
+          "rate": null,
+          "unavailable": 1,
+          "unit": "occurrence"
+        },
+        "known_sum": null,
+        "scope": "session",
+        "series": "session_total",
+        "total": null
+      },
+      {
+        "coverage": {
+          "complete": 0,
+          "expected": 4,
+          "gaps": [
+            {
+              "reason": "partial_measurement",
+              "ref": "ocorrencia~1"
+            },
+            {
+              "reason": "partial_measurement",
+              "ref": "ocorrencia~2"
+            },
+            {
+              "reason": "partial_measurement",
+              "ref": "ocorrencia~3"
+            },
+            {
+              "reason": "partial_measurement",
+              "ref": "ocorrencia~4"
+            }
+          ],
+          "inventory_complete": false,
+          "partial": 4,
+          "rate": null,
+          "unavailable": 0,
+          "unit": "occurrence"
+        },
+        "known_sum": 577667,
+        "scope": "review_judge",
+        "series": "subagent_tokens",
+        "total": null
+      }
+    ],
+    "snapshots": [],
+    "stages": [
+      "revisar"
+    ],
+    "whole_issue_tokens": null
+  },
+  "253": {
+    "issue": 253,
+    "series": [
+      {
+        "coverage": {
+          "complete": 0,
+          "expected": 2,
+          "gaps": [
+            {
+              "reason": "missing",
+              "ref": "ocorrencia~2"
+            },
+            {
+              "reason": "missing",
+              "ref": "ocorrencia~1"
+            }
+          ],
+          "inventory_complete": false,
+          "partial": 0,
+          "rate": null,
+          "unavailable": 2,
+          "unit": "occurrence"
+        },
+        "known_sum": null,
+        "scope": "stage_window",
+        "series": "legacy_token_sum",
+        "total": null
+      },
+      {
+        "coverage": {
+          "complete": 2,
+          "expected": 2,
+          "gaps": [],
+          "inventory_complete": false,
+          "partial": 0,
+          "rate": null,
+          "unavailable": 0,
+          "unit": "occurrence"
+        },
+        "known_sum": 496000,
+        "scope": "stage_window",
+        "series": "legacy_window",
+        "total": null
+      }
+    ],
+    "snapshots": [
+      {
+        "delta": [
+          {
+            "cache_write": null,
+            "cached_input": null,
+            "input": null,
+            "output": null,
+            "reasoning": null,
+            "reported_total": null
+          }
+        ],
+        "native_counters": {
+          "cache_write_input_tokens": null,
+          "cached_input_tokens": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "reasoning_output_tokens": null,
+          "total_tokens": 3919126
+        },
+        "observed_at": "2026-11-29T20:19:01Z",
+        "scope_total": null
+      }
+    ],
+    "stages": [
+      "triagem",
+      "spec"
+    ],
+    "whole_issue_tokens": null
+  },
+  "cobertura": {
+    "issue": 253,
+    "series": [
+      {
+        "coverage": {
+          "complete": 3,
+          "expected": 5,
+          "gaps": [
+            {
+              "reason": "missing_record",
+              "ref": "ocorrencia~1"
+            },
+            {
+              "reason": "missing_record",
+              "ref": "ocorrencia~2"
+            }
+          ],
+          "inventory_complete": true,
+          "partial": 0,
+          "rate": "0.600000",
+          "unavailable": 2,
+          "unit": "occurrence"
+        },
+        "known_sum": 60,
+        "scope": "stage_window",
+        "series": "reported_total",
+        "total": null
+      }
+    ],
+    "snapshots": [],
+    "stages": [
+      "triagem",
+      "spec",
+      "implementar",
+      "revisar",
+      "etapa~1"
+    ],
+    "whole_issue_tokens": null
+  }
+}

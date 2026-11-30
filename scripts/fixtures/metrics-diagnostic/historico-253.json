@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "issues": [
+    {
+      "project": {
+        "repo": "ftenorio99/fabrica"
+      },
+      "issue": 253,
+      "workflow": "in_progress",
+      "collection": {
+        "issue_comments": "complete",
+        "artifacts": "complete"
+      },
+      "issue_comments": [
+        {
+          "id": 1,
+          "body": "<!-- fabrica:triagem -->\n\n<!-- fabrica:custo etapa=triagem inicio=2026-11-29T18:06:27Z fim=2026-11-29T18:08:24Z tokens=nao-medido -->"
+        },
+        {
+          "id": 2,
+          "body": "<!-- fabrica:spec -->\n\n<!-- fabrica:custo etapa=spec inicio=2026-11-29T18:08:26Z fim=2026-11-29T18:14:45Z tokens=nao-medido -->"
+        }
+      ],
+      "artifacts": [
+        {
+          "kind": "session_snapshot",
+          "ref": "relato-operador-253-1",
+          "payload": {
+            "source_profile": "codex-cli-total_token_usage",
+            "session_id": "fixture-253",
+            "generation": "fixture-original",
+            "snapshot_id": "s1",
+            "sequence": 1,
+            "observed_at": "2026-11-29T18:14:08Z",
+            "tokens": {
+              "total_tokens": 1536929,
+              "input_tokens": 1516218,
+              "cached_input_tokens": 1409024,
+              "output_tokens": 20711,
+              "reasoning_output_tokens": 1787
+            }
+          },
+          "link": {
+            "runtime": {
+              "observed": {
+                "value": "codex",
+                "source": "harness_report"
+              }
+            }
+          }
+        },
+        {
+          "kind": "session_snapshot",
+          "ref": "relato-operador-253-2",
+          "payload": {
+            "source_profile": "codex-cli-total_token_usage",
+            "session_id": "fixture-253",
+            "generation": "fixture-original",
+            "snapshot_id": "s2",
+            "sequence": 2,
+            "observed_at": "2026-11-29T20:19:01Z",
+            "tokens": {
+              "total_tokens": 3919126
+            }
+          },
+          "link": {
+            "runtime": {
+              "observed": {
+                "value": "codex",
+                "source": "harness_report"
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

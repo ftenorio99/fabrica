@@ -63,7 +63,44 @@ def overlap(intervals, begin, end):
     )
 
 
+def subtract_intervals(begin, end, excluded):
+    """Devolve as partes de um intervalo que não cruzam períodos excluídos."""
+    cursor = begin
+    for left, right in sorted(excluded):
+        if right <= cursor or left >= end:
+            continue
+        if cursor < left:
+            yield cursor, min(left, end)
+        cursor = max(cursor, right)
+    if cursor < end:
+        yield cursor, end
+
+
+def agent_intervals(events, paused, start, closed):
+    labels = set()
+    cursor = start
+    intervals = []
+    for event in events + [None]:
+        moment = closed if event is None else min(parse(event["created_at"]), closed)
+        if moment > cursor:
+            if not waiting_for_user(labels):
+                intervals.extend(subtract_intervals(cursor, moment, paused))
+            cursor = moment
+        if event is None or moment >= closed:
+            break
+        name = event["label"]["name"]
+        if event["event"] == "labeled":
+            labels.add(name)
+        else:
+            labels.discard(name)
+    return [
+        {"start": left.isoformat().replace("+00:00", "Z"), "end": right.isoformat().replace("+00:00", "Z")}
+        for left, right in intervals
+    ]
+
+
 def main():
+    diagnostic = len(sys.argv) == 5 and sys.argv[4] == "--diagnostic"
     created, closed = parse(sys.argv[1]), parse(sys.argv[2])
     with open(sys.argv[3]) as f:
         data = json.load(f)
@@ -96,6 +133,8 @@ def main():
         "reaberta": bool(paused),
     }
     if not agent_marks:
+        if diagnostic:
+            result["agent_intervals"] = None
         print(json.dumps(result))
         return
 
@@ -125,6 +164,8 @@ def main():
     result["antes_do_fluxo"] = round(before / 60)
     result["esperando_voce"] = round(waiting_seconds / 60)
     result["com_o_agente"] = round((in_flow - waiting_seconds) / 60)
+    if diagnostic:
+        result["agent_intervals"] = agent_intervals(events, paused, start, closed)
     print(json.dumps(result))
 
 
