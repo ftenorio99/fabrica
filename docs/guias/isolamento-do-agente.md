@@ -40,7 +40,7 @@ O `sbx` é o comando do Docker Sandboxes. A fábrica não o instala nem roda: a 
 **Nome da VM:** `claude-<projeto>`, com `<projeto>` sendo o nome da pasta do repositório. É o nome padrão do `sbx` (`<agente>-<pasta>`), o mesmo que um `sbx run claude .` sem `--name` daria, e o checklist o passa explícito no `sbx create`. O setup já mostra os comandos com o nome do projeto. Se a VM do projeto tem outro nome, por exemplo porque foi criada com um `--name` diferente, confira na coluna SANDBOX do `sbx ls`, no host, e use esse nome nos comandos.
 
 **Setup no host ou dentro da VM:** o checklist muda conforme o lugar onde o setup roda. O script `scripts/sbx-context.sh` descobre isso pelos sinais que o `sbx` deixa na VM: o arquivo `/etc/sandbox-persistent.sh` ou a variável `PROXY_CA_CERT_B64`.
-- **No host:** todos os itens aparecem pendentes, menos o 5 quando os hooks do git já estão instalados.
+- **No host:** quando o item 5 aparece como “feito nesta máquina”, a verificação dos hooks vale apenas para o host. Se a instalação na VM ainda não foi demonstrada, siga o item 5 dentro dela para instalar e verificar o plugin e os hooks do git. Os demais itens exibidos aparecem pendentes.
 - **Dentro da VM:** os itens 1, 2 e a rede base do 3 aparecem feitos, porque a VM só existe depois deles, e o setup não manda criá-la de novo. O item 4 aparece feito quando o `GH_TOKEN` da VM é o marcador do proxy, e não um token real. Ficam pendentes a linha do Playwright, quando o projeto tem `make e2e`, e o item 6, que confere no host o que não dá para provar de dentro da VM: a política global e a regra base de rede.
 
 Nos dois casos, a linha do Playwright só aparece quando o `Makefile` do projeto tem o alvo `e2e:`.
