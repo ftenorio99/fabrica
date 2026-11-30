@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -31,6 +32,8 @@ ENV = p.isolated_env()
 WHEN = "2026-11-30T10:00:00Z"
 LATER = "2026-11-30T10:01:00Z"
 LATEST = "2026-11-30T10:02:00Z"
+FIXTURE_BASE_VERSION = "2.9.9"
+FIXTURE_BUMP_VERSION = "2.10.0"
 
 
 def deny_network():
@@ -59,6 +62,12 @@ def deny_network():
 def git(cwd, *args):
     result = subprocess.run(["git", *args], cwd=cwd, env=ENV, capture_output=True, check=True)
     return result.stdout.decode("utf-8").strip()
+
+
+def edit_manifest(path, **fields):
+    value = json.loads(path.read_bytes())
+    value.update(fields)
+    path.write_text(json.dumps(value) + "\n")
 
 
 def ref(branch, oid):
@@ -93,7 +102,7 @@ class OfflineTools(p.Tools):
 
 
 class PreflightTest(unittest.TestCase):
-    def setUp(self):
+    def setUp(self, *, manifest_root=ROOT):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.temp = Path(self.temp.name)
@@ -115,7 +124,10 @@ class PreflightTest(unittest.TestCase):
         for name in paths:
             target = self.clone / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / name, target)
+            source = manifest_root if name in p.MANIFESTS else ROOT
+            shutil.copy2(source / name, target)
+        for name in p.MANIFESTS:
+            edit_manifest(self.clone / name, version=FIXTURE_BASE_VERSION)
         (self.clone / ".gitignore").write_text(".worktrees/\nignored.txt\n")
         git(self.clone, "add", ".")
         git(self.clone, "commit", "-m", "baseline")
@@ -139,12 +151,20 @@ class PreflightTest(unittest.TestCase):
         self.args = SimpleNamespace(worktree=self.worktree, issue=42, branch=BRANCH, checkpoint=TAG,
                                     baseline=self.base, candidate=self.head, head=self.head,
                                     remote_head="absent", approval_comment=11,
-                                    expected_version="0.70.0", version_policy="same")
+                                    expected_version=FIXTURE_BASE_VERSION, version_policy="same")
 
     def commit(self):
         git(self.worktree, "add", "-A")
         git(self.worktree, "commit", "-m", "candidato")
         self.head = git(self.worktree, "rev-parse", "HEAD")
+
+    def prepare_version_bump(self):
+        for name in p.MANIFESTS:
+            edit_manifest(self.worktree / name, version=FIXTURE_BUMP_VERSION)
+        self.commit()
+        self.args.head = self.head
+        self.args.expected_version = FIXTURE_BUMP_VERSION
+        self.args.version_policy = "bump"
 
     def anchor(self):
         git(self.worktree, "tag", "-f", "-a", TAG.removeprefix("refs/tags/"), self.head, "-m", "candidato")
@@ -184,7 +204,7 @@ class PreflightTest(unittest.TestCase):
         obs = self.run_preflight()
         self.assertEqual(obs.identity["spec"]["blob"], p.sha_of_blob(self.spec.read_bytes()))
         self.assertEqual(obs.identity["checkpoint"]["target"], self.head)
-        self.assertEqual(obs.identity["version"]["generated_marker"], "0.70.0")
+        self.assertEqual(obs.identity["version"]["generated_marker"], FIXTURE_BASE_VERSION)
         self.assertEqual(snapshot, self.snapshot())
         self.assertEqual(sum(endpoint == ISSUE for endpoint, _ in obs.tools.calls), 2)
 
@@ -203,16 +223,10 @@ class PreflightTest(unittest.TestCase):
         self.assert_outcome("mismatch", "spec_curta_divergente")
 
     def test_ca1_publication_commit_only_changes_versions(self):
-        for manifest in p.MANIFESTS:
-            path = self.worktree / manifest
-            value = json.loads(path.read_bytes())
-            value["version"] = "0.70.1"
-            path.write_text(json.dumps(value) + "\n")
-        self.commit()
-        self.args.head, self.args.expected_version, self.args.version_policy = self.head, "0.70.1", "bump"
+        self.prepare_version_bump()
         obs = self.run_preflight()
         self.assertEqual(obs.identity["checkpoint"]["target"], self.args.candidate)
-        self.assertEqual(obs.identity["version"]["generated_marker"], "0.70.1")
+        self.assertEqual(obs.identity["version"]["generated_marker"], FIXTURE_BUMP_VERSION)
         (self.worktree / "feature.txt").write_text("mudança de escopo\n")
         self.commit()
         self.args.head = self.head
@@ -367,39 +381,38 @@ class PreflightTest(unittest.TestCase):
 
     def test_r1_i2_candidate_pair_and_json_types_are_verified_independently(self):
         claude, codex = [self.worktree / name for name in p.MANIFESTS]
+        candidate_version = "2.10.1"
+        published_version = "2.10.2"
 
-        def edit(path, **fields):
-            value = json.loads(path.read_bytes())
-            value.update(fields)
-            path.write_text(json.dumps(value) + "\n")
-
-        edit(claude, version="0.70.2", author={"name": "Pessoa", "optional": False})
+        edit_manifest(claude, version=candidate_version, author={"name": "Pessoa", "optional": False})
         self.commit()
         self.anchor()
         self.args.candidate = self.head
-        edit(claude, version="0.70.1", author={"name": "Pessoa", "optional": 0})
-        edit(codex, version="0.70.1")
+        edit_manifest(claude, version=FIXTURE_BUMP_VERSION, author={"name": "Pessoa", "optional": 0})
+        edit_manifest(codex, version=FIXTURE_BUMP_VERSION)
         self.commit()
-        self.args.head, self.args.expected_version, self.args.version_policy = self.head, "0.70.1", "bump"
+        self.args.head = self.head
+        self.args.expected_version = FIXTURE_BUMP_VERSION
+        self.args.version_policy = "bump"
         self.assert_outcome("mismatch", "manifestos_divergentes")
 
         git(self.worktree, "reset", "--hard", self.args.candidate)
-        edit(codex, version="0.70.2")
+        edit_manifest(codex, version=candidate_version)
         self.commit()
         self.anchor()
         self.args.candidate = self.head
-        edit(claude, version="0.70.3", author={"name": "Pessoa", "optional": 0})
-        edit(codex, version="0.70.3")
+        edit_manifest(claude, version=published_version, author={"name": "Pessoa", "optional": 0})
+        edit_manifest(codex, version=published_version)
         self.commit()
-        self.args.head, self.args.expected_version = self.head, "0.70.3"
+        self.args.head, self.args.expected_version = self.head, published_version
         self.assert_outcome("mismatch", "delta_publicacao_divergente")
 
         git(self.worktree, "reset", "--hard", self.args.candidate)
-        edit(claude, version="0.70.3")
-        edit(codex, version="0.70.3")
+        edit_manifest(claude, version=published_version)
+        edit_manifest(codex, version=published_version)
         self.commit()
         self.args.head = self.head
-        self.assertEqual(self.run_preflight().identity["version"]["generated_marker"], "0.70.3")
+        self.assertEqual(self.run_preflight().identity["version"]["generated_marker"], published_version)
 
     def prepare_change(self, path, content):
         (self.worktree / path).write_text(content)
@@ -410,7 +423,10 @@ class PreflightTest(unittest.TestCase):
     def test_ca4_invalid_manifest_marketplace_and_inventory(self):
         path = self.worktree / p.MANIFESTS[0]
         original = path.read_text()
-        self.prepare_change(p.MANIFESTS[0], original.replace("0.70.0", "0.70.1"))
+        edit_manifest(path, version=FIXTURE_BUMP_VERSION)
+        self.commit()
+        self.anchor()
+        self.args.head = self.args.candidate = self.head
         self.assert_outcome("mismatch", "manifestos_divergentes")
         self.prepare_change(p.MANIFESTS[0], original)
         self.args.version_policy = "bump"
@@ -859,11 +875,13 @@ class IntegrationTest(unittest.TestCase):
         }})
 
     def preflight_argv(self, pre, path):
-        return ["preflight", "--repo", p.REPO, "--issue", "42", "--worktree", str(pre.worktree),
-                "--baseline", pre.base, "--candidate", pre.head, "--head", pre.head,
-                "--checkpoint", TAG, "--branch", BRANCH, "--remote-head", "absent",
-                "--expected-version", "0.70.0", "--version-policy", "same",
-                "--approval-comment", "11", "--receipts-root", str(self.output), "--receipt", str(path)]
+        args = pre.args
+        return ["preflight", "--repo", p.REPO, "--issue", str(args.issue), "--worktree", str(args.worktree),
+                "--baseline", args.baseline, "--candidate", args.candidate, "--head", args.head,
+                "--checkpoint", args.checkpoint, "--branch", args.branch, "--remote-head", args.remote_head,
+                "--expected-version", args.expected_version, "--version-policy", args.version_policy,
+                "--approval-comment", str(args.approval_comment), "--receipts-root", str(self.output),
+                "--receipt", str(path)]
 
     def stored(self, path, expected):
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
@@ -876,6 +894,33 @@ class IntegrationTest(unittest.TestCase):
         ids = [check["id"] for check in result["checks"]]
         self.assertEqual(ids, sorted(set(ids), key=p.PHASES.index))
         return result
+
+    def test_preflight_versions_are_independent_of_source_manifests(self):
+        for source_version in ("4.8.2", "11.1.0"):
+            with self.subTest(source_version=source_version), ExitStack() as cleanup:
+                manifest_root = self.temp / source_version
+                for name in p.MANIFESTS:
+                    path = manifest_root / name
+                    path.parent.mkdir(parents=True)
+                    shutil.copy2(ROOT / name, path)
+                    edit_manifest(path, version=source_version)
+
+                pre = PreflightTest()
+                cleanup.callback(pre.doCleanups)
+                pre.setUp(manifest_root=manifest_root)
+                self.configure(pre.responses)
+                for policy, expected in (("same", FIXTURE_BASE_VERSION), ("bump", FIXTURE_BUMP_VERSION)):
+                    with self.subTest(policy=policy):
+                        if policy == "bump":
+                            pre.prepare_version_bump()
+                        path = self.output / f"{source_version}-{policy}.json"
+                        code, report, _ = self.invoke(self.preflight_argv(pre, path))
+                        self.assertEqual(code, 0, report)
+                        self.assertIn("persistencia=confirmada", report)
+                        self.assertEqual(self.stored(path, 0)["identity"]["version"], {
+                            "policy": policy, "expected": expected, "baseline": FIXTURE_BASE_VERSION,
+                            "claude": expected, "codex": expected, "generated_marker": expected,
+                        })
 
     def test_ca1_ca5_ca8_ca9_end_to_end_two_modes_with_handoff_and_get_only(self):
         pre = PreflightTest()
@@ -1111,7 +1156,8 @@ class IntegrationTest(unittest.TestCase):
             ("wrong remote state", lambda row: row["identity"]["remote_branch"].update(state="present")),
             ("wrong checkpoint", lambda row: row["identity"]["checkpoint"].update(target="e" * 40)),
             ("wrong approval type", lambda row: row["identity"]["spec"].update(approval_comment=True)),
-            ("wrong generated version", lambda row: row["identity"]["version"].update(generated_marker="0.70.1")),
+            ("wrong generated version", lambda row: row["identity"]["version"].update(
+                generated_marker=FIXTURE_BUMP_VERSION)),
             ("missing evidence", lambda row: row["checks"][3].update(evidence={})),
             ("unknown identity field", lambda row: row["identity"].update(extra=SENTINEL)),
         ):
