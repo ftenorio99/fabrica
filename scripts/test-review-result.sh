@@ -1685,6 +1685,35 @@ check CA15 "L1: motivo da custódia editado depois do snapshot: 4" "4" "$(rc rsn
 check CA15 "L1: uso: --snapshot sem --custodia, --corpo sem --snapshot e --snapshot com um resultado sem envelope: 2" "2 2 2" \
   "$(rc rr render "$(env_de "$sA" 2 1)" --snapshot "$sA") $(rc rr render "$(env_de "$sA" 2 1)" --corpo "$tmp/l1-corpo.md") $(rc rr render "$fx/adr-0024-r2.json" --snapshot "$sA" --custodia "$cA")"
 
+echo "== SPEC-262 L2: put --reserva no remoto bare local exige a política resolvida; a falha preserva a reserva (D13, D17)"
+# Só remotos bare locais e identidades sintéticas. A reserva não é publicada (D30, D41): só o envelope.
+nrev() { git --git-dir "$1" rev-list --count fabrica-revisoes 2>/dev/null || echo 0; }
+nloc() { find "$1/fabrica/revisoes" -path '*/origem-*' -name 'r001-*.json' 2>/dev/null | wc -l | tr -d ' '; }
+cP="$(nova_custodia)"; oP="$tmp/l2-origem.git"; git init -q --bare "$oP"
+eP="$tmp/l2-e1.json"; jm "$tmp/ge1.json" ".tentativa=null|.nonce=\"$(nn 60)\"" "$eP"
+rs "$cP" --entrada "$eP" --remoto "$oP" >/dev/null; rsm "$cP" 60 --marcar lancada >/dev/null; rsm "$cP" 60 --marcar concluida --bruto "$tmp/g1.json" >/dev/null
+check CA18 "L2: put --reserva --remoto sem --politica: 11, a reserva fica concluida e nada vai ao remoto nem ao registro local" "11 concluida 0 0" \
+  "$(rc putr "$cP" 60 "$eP" --remoto "$oP") $(estado_res "$cP" 60) $(nrev "$oP") $(nloc "$cP")"
+check CA18 "L2: política que não permite publicar (publicar false): 11, sem efeito" "11 concluida 0" \
+  "$(rc putr "$cP" 60 "$eP" --remoto "$oP" --politica "$tmp/pol-nao.json") $(estado_res "$cP" 60) $(nrev "$oP")"
+check CA18 "L2: política incompatível (visibilidade public) ou ilegível: 11, sem efeito" "11 11 concluida 0" \
+  "$(rc putr "$cP" 60 "$eP" --remoto "$oP" --politica "$tmp/pol-public.json") $(printf '{publicar' >"$tmp/l2-pol-quebrada.json"; rc putr "$cP" 60 "$eP" --remoto "$oP" --politica "$tmp/l2-pol-quebrada.json") $(estado_res "$cP" 60) $(nrev "$oP")"
+cp -r "$oP" "$tmp/l2-origem-hook.git"; oH2="$tmp/l2-origem-hook.git"
+printf '#!/bin/sh\nwhile read o n r; do [ "$r" = refs/heads/fabrica-revisoes ] && { echo recusado >&2; exit 1; }; done\nexit 0\n' >"$oH2/hooks/pre-receive"; chmod +x "$oH2/hooks/pre-receive"
+cH="$(nova_custodia)"
+rs "$cH" --entrada "$eP" --remoto "$oH2" >/dev/null; rsm "$cH" 60 --marcar lancada >/dev/null; rsm "$cH" 60 --marcar concluida --bruto "$tmp/g1.json" >/dev/null
+check CA18 "L2: falha da publicação (push recusado): 6, a reserva fica persistindo e o envelope não é gravado no clone" "6 persistindo 0 0" \
+  "$(rc putr "$cH" 60 "$eP" --remoto "$oH2" --politica "$pol") $(estado_res "$cH" 60) $(nrev "$oH2") $(nloc "$cH")"
+check CA14 "L2: com a reserva persistindo, o snapshot remoto seguinte sai pendente (12)" "12 pendente" \
+  "$(snap "$cH" "$oH2" >/dev/null; cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out")"
+rm -f "$oH2/hooks/pre-receive"
+check CA14 "L2: retomada: repetir o mesmo put --reserva com a política resolvida publica, grava e fecha (0)" "0 true fechada 1 1" \
+  "$(rc putr "$cH" 60 "$eP" --remoto "$oH2" --politica "$pol") $(jq -r .publicado "$tmp/out") $(estado_res "$cH" 60) $(nrev "$oH2") $(nloc "$cH")"
+check CA18 "L2: o remoto recebe só o envelope: nenhuma reserva, motivo, bruto nem classificação" "1 sim nao" \
+  "$(git --git-dir "$oH2" ls-tree -r --name-only fabrica-revisoes | wc -l | tr -d ' ') $(git --git-dir "$oH2" ls-tree -r --name-only fabrica-revisoes | grep -qE '^issue-900/serie-[^/]+/r001/t001-[0-9a-f]{40}\.json$' && echo sim) $(git --git-dir "$oH2" cat-file -e "$(git hash-object "$tmp/g1.json")" 2>/dev/null && echo sim || echo nao)"
+check CA18 "L2: retomada com a política válida no remoto sem hook: 0, publicado e reserva fechada" "0 true fechada 1" \
+  "$(rc putr "$cP" 60 "$eP" --remoto "$oP" --politica "$pol") $(jq -r .publicado "$tmp/out") $(estado_res "$cP" 60) $(nrev "$oP")"
+
 echo "== SPEC-262.2-A: segredo no bruto da reserva (D17)"
 cS="$(cadeia)"; eS="$(rent 2 null 50)"
 rs "$cS" --entrada "$eS" >/dev/null; rsm "$cS" 50 --marcar lancada >/dev/null

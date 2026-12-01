@@ -23,17 +23,27 @@ O núcleo usa a mesma chamada do revisor do passo 3 do `SKILL.md`; a ordem do le
 cd "<worktree da issue>"
 ISSUE=<nº da issue>; PR=<nº do PR>; REPO=<dono>/<repo>
 MOTIVO=<vazio na primeira rodada da série; senão correcao, ci-pendente, base, repeticao-invalido ou repeticao-teto>
-REMOTO=<url do origin quando a política publica; senão vazio>
 REGRA=<pronto se a regra atual do SKILL.md aplicaria pronto-revisao; senão nao>
 ```
 
-**Preparação** (custódia do clone, pasta temporária da sessão e modo):
+**Preparação** (custódia do clone, pasta temporária da sessão, modo e transporte). O `REMOTO` não é preenchido à mão: ele é o `origin` só quando a configuração do projeto em `origin/main` (`.fabrica/revisoes.json`, nunca a da branch do PR) pede a publicação. Essa configuração é só o pedido: quem autoriza é a política resolvida, no passo 3. O único transporte suportado é o remoto bare local (`file:///…` ou caminho absoluto). Com o pedido e um `origin` `https`, ou com a configuração presente mas fora do formato, a preparação sai com 11 e nada segue: o núcleo não troca a publicação pedida pelo registro local em silêncio.
 ```bash
 SERIE="$(git rev-parse --abbrev-ref HEAD)"
 CUSTODIA="$(git rev-parse --path-format=absolute --git-common-dir)"
 T="$(mktemp -d)"
 python3 <diretório base desta skill>/../../scripts/review-input.py modo >"$T/modo"
 MODO="$(cat "$T/modo")"
+PEDIDO=nao
+if git cat-file -e origin/main:.fabrica/revisoes.json 2>/dev/null; then
+  PEDIDO="$(git show origin/main:.fabrica/revisoes.json | jq -r 'if type == "object" and (.publicar | type) == "boolean" then (if .publicar then "sim" else "nao" end) else "invalido" end' 2>/dev/null || echo invalido)"
+fi
+REMOTO=""
+if [ "$PEDIDO" = sim ]; then REMOTO="$(git remote get-url origin 2>/dev/null || true)"; fi
+case "$PEDIDO:$REMOTO" in
+  nao:|sim:file:///*|sim:/*) ;;
+  sim:*) echo "a main pede publicação, mas o origin não é um remoto bare local: o transporte https não publica nesta versão; nada segue (11)" >&2; (exit 11) ;;
+  *) echo "a configuração de publicação em origin/main está fora do formato: nada segue (11)" >&2; (exit 11) ;;
+esac
 ```
 
 1. **Snapshot** (o estado diferente de `ok`, `ok-sem-ancora-previa` e `ausente-comprovado` sai com código diferente de 0) e o Review Result anterior válido, que o revisor lê do snapshot (vazio na primeira rodada):
@@ -48,11 +58,19 @@ MODO="$(cat "$T/modo")"
    python3 <diretório base desta skill>/../../scripts/review-input.py build --issue "$ISSUE" --wt "$PWD" --repo "$REPO" --pr "$PR" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} \
      ${MOTIVO:+--motivo-rodada "$MOTIVO"} --saida "$T/i0.json"
    ```
-3. **Reserva** (o `arquivo` da saída é o caminho da reserva que o `extract` lê) e, logo antes de chamar o revisor, o lançamento:
+3. **Política e reserva.** A política resolvida é a `politica_publicacao` da entrada (o `publicar` de `origin/main` com a visibilidade lida do `gh`, ou `null`). Ela precisa concordar com o `REMOTO` antes de qualquer reserva: com o remoto, ela autoriza a publicação (`publicar: true` e `visibilidade: private`); sem o remoto, ela não pede publicação. Se não concordar, o passo sai com 11 e nada é reservado nem publicado. Depois, a reserva (o `arquivo` da saída é o caminho da reserva que o `extract` lê) e, logo antes de chamar o revisor, o lançamento:
    ```bash
-   python3 <diretório base desta skill>/../../scripts/review-result.py store reserve --entrada "$T/i0.json" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} >"$T/res.json"
-   NONCE="$(jq -r .nonce "$T/res.json")"; RESERVA="$(jq -r .arquivo "$T/res.json")"
-   python3 <diretório base desta skill>/../../scripts/review-result.py store reserve --marcar lancada --issue "$ISSUE" --serie "$SERIE" --nonce "$NONCE" --custodia "$CUSTODIA"
+   jq '.politica_publicacao' "$T/i0.json" >"$T/politica0.json"
+   PUBLICA="$(jq -r 'if type == "object" and .publicar == true and .visibilidade == "private" then "sim" else "nao" end' "$T/politica0.json")"
+   if [ -n "$REMOTO" ] && [ "$PUBLICA" != sim ]; then
+     echo "a política resolvida da entrada não autoriza publicar no remoto: nada é reservado (11)" >&2; (exit 11)
+   elif [ -z "$REMOTO" ] && [ "$PUBLICA" = sim ]; then
+     echo "a política resolvida pede publicação, mas não há transporte suportado: nada é reservado (11)" >&2; (exit 11)
+   else
+     python3 <diretório base desta skill>/../../scripts/review-result.py store reserve --entrada "$T/i0.json" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} >"$T/res.json"
+     NONCE="$(jq -r .nonce "$T/res.json")"; RESERVA="$(jq -r .arquivo "$T/res.json")"
+     python3 <diretório base desta skill>/../../scripts/review-result.py store reserve --marcar lancada --issue "$ISSUE" --serie "$SERIE" --nonce "$NONCE" --custodia "$CUSTODIA"
+   fi
    ```
 4. **Revisor:** passe a ele o caminho `$T/i0.json`, o caminho do esquema (`<diretório base desta skill>/review-result-v1.md`), o Review Result anterior válido em `$ANTERIOR` (só leitura, para manter os IDs; vazio na primeira rodada) e o `$NONCE` no prompt. A rodada é sempre completa.
 5. **Execução, entrada atualizada, classificação e conclusão.** No Claude Code, o `extract` lê a sessão pelo `CLAUDE_CODE_SESSION_ID`, com a natureza `nativa-observada`. No OpenCode e no Antigravity, troque `--harness claude-code` por `--harness opencode` ou `--harness antigravity`, e `--dir "${PAI%.jsonl}" --natureza nativa-observada` por `--transcricao "<artefato nativo da chamada>" --natureza sintetica`; para eles, a conclusão sem bruto (D43) não se aplica e sai com 12. No Codex, o `extract` recusa o harness (D15), e o passo segue a tabela abaixo. O suporte continua `nao-comprovado` nos três harnesses.
@@ -74,9 +92,10 @@ MODO="$(cat "$T/modo")"
    fi
    ```
    Sem bruto, a conclusão só passa com todas as condições da D43 (tentativa inválida registrada como `malformado`, motivo `execucao-sem-bruto`). Faltando alguma, ela sai com 12 sem efeito, a reserva fica `lancada` e só a reconciliação humana a fecha. Em nenhum caso chame o revisor de novo por causa do núcleo.
-6. **Persistência** (o bruto vem da custódia da reserva; a publicação remota só acontece pela política):
+6. **Persistência** (o bruto vem da custódia da reserva; a publicação remota só acontece pela política). Com o remoto, o `--politica` é a `politica_publicacao` da mesma `$T/in.json` que o `put` recebe, nunca um arquivo montado à parte: se ela mudou desde o passo 3 e não autoriza mais, o `put` sai com 11 sem publicar. Com o remoto, o envelope só é gravado no clone depois do push conferido: se o push falha (6), nada fica no registro local, a reserva fica `persistindo` e a série fica `pendente`. Resolvida a causa, repetir este mesmo comando é idempotente e fecha a reserva:
    ```bash
-   python3 <diretório base desta skill>/../../scripts/review-result.py store put --reserva "$NONCE" --entrada "$T/in.json" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} --repo "$PWD" >"$T/put.json"
+   jq '.politica_publicacao' "$T/in.json" >"$T/politica.json"
+   python3 <diretório base desta skill>/../../scripts/review-result.py store put --reserva "$NONCE" --entrada "$T/in.json" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO" --politica "$T/politica.json"} --repo "$PWD" >"$T/put.json"
    ```
 7. **Gate**, sobre um snapshot novo. O gate registra o `entrada_sha256` da entrada que avaliou:
    ```bash
@@ -96,6 +115,7 @@ Um passo que sai com código diferente de 0 interrompe os seguintes. A decisão 
 
 | Passo que falhou | Decisão |
 |---|---|
+| Preparação, 1 ou 3 com 11 (publicação pedida sem transporte suportado, remoto recusado pelo snapshot, ou política resolvida que não concorda com o `REMOTO`), antes de qualquer reserva | `python3 <diretório base desta skill>/../../scripts/review-input.py decide --modo "$MODO" --gate "$T/gate.json" --regra-atual "$REGRA" --put-saida 11 --politica indeterminada`. Nada foi reservado nem publicado; ponha também no comentário a mensagem do passo, que diz qual limitação apareceu |
 | 1 ou 7, snapshot com código diferente de 0 (`pendente`, `desatualizado`, `sem-ancora`, `corrompido`, `reescrito`, `ambiguo`, `lacuna` ou `inacessivel`) | `python3 <diretório base desta skill>/../../scripts/review-input.py decide --modo "$MODO" --gate "$T/gate.json" --regra-atual "$REGRA" --put-saida 0 --snapshot-estado "$(jq -r .estado "$T/snap0.json")"` (no passo 7, `snap1.json`) |
 | 2, 3 ou 5, antes da conclusão (`build`, `reserve`, `extract`, `store get`, `classify`), ou a conclusão que sai com 12 (sem as condições da D43) | `python3 <diretório base desta skill>/../../scripts/review-input.py decide --modo "$MODO" --gate "$T/gate.json" --regra-atual "$REGRA" --put-saida <código do passo>`. A reserva aberta deixa o próximo snapshot `pendente` até a reconciliação |
 | 6, `store put` (3, 5, 6, 7, 8, 10 ou 11) | `python3 <diretório base desta skill>/../../scripts/review-input.py decide --modo "$MODO" --gate "$T/gate.json" --regra-atual "$REGRA" --put-saida <código>`, com `--put-registrado "$(jq -r 'if .registrado then "sim" else "nao" end' "$T/put.json")"` na saída 5 |

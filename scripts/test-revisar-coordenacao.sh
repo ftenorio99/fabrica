@@ -305,7 +305,7 @@ check C262-03 "o gate traz --snapshot, --custodia, --resultado, --entrada e --re
   "$(tr -d '\\\n' <"$blocos/fluxo-07.sh" | grep -oE ' gate .*' | { read -r l; for o in --snapshot --custodia --resultado --entrada --repo; do grep -q -- "$o" <<<"$l" || echo "falta $o"; done; })"
 check C262-03 "o classify lê o histórico exportado pelo store get (não a pasta do snapshot)" sim \
   "$(grep -q 'store get .*--destino "$T/hist"' "$blocos/fluxo-05.sh" && grep -q 'classify --entrada "$T/in.json" --historico "$T/hist"' "$blocos/fluxo-05.sh" && echo sim)"
-check C262-03 "a tabela de falhas: cada decide traz --modo, --gate, --regra-atual e --put-saida" "4 0" \
+check C262-03 "a tabela de falhas: cada decide traz --modo, --gate, --regra-atual e --put-saida" "5 0" \
   "$(grep -c ' decide ' "$blocos/inline.txt") $(grep ' decide ' "$blocos/inline.txt" | while read -r l; do for o in --modo --gate --regra-atual --put-saida; do grep -q -- "$o" <<<"$l" || echo "falta $o"; done; done | wc -l | tr -d ' ')"
 
 # --- execução dos blocos ---------------------------------------------------------------------------------
@@ -353,9 +353,9 @@ roda_doc() { # roda_doc <rótulo> <MOTIVO> <agente> <variante>: os blocos do doc
   local d="$tmp/doc-$1" b; mkdir -m 700 "$d"
   {
     printf 'set -e; export TMPDIR=%q\n' "$tmp"
-    printf 'trap %q EXIT\n' "declare -p T NONCE RESERVA SERIE CUSTODIA MODO PAI ISSUE PR REPO REGRA ANTERIOR 2>/dev/null >$d/vars"
+    printf 'trap %q EXIT\n' "declare -p T NONCE RESERVA SERIE CUSTODIA MODO PAI ISSUE PR REPO REGRA ANTERIOR REMOTO PUBLICA 2>/dev/null >$d/vars || :"
     printf 'cd %q || exit 90\n' "$p"
-    printf 'ISSUE=900; PR=77; REPO=exemplo/projeto; MOTIVO=%q; REMOTO=; REGRA=pronto\n' "$2"
+    printf 'ISSUE=900; PR=77; REPO=exemplo/projeto; MOTIVO=%q; REGRA=pronto\n' "$2"
     for b in "$blocos"/fluxo-0[1-9].sh; do
       grep -q 'extract --harness' "$b" && printf 'revisor_sintetico "$NONCE" %q %q || exit 91\n' "$3" "$4"
       base_real "$b"
@@ -370,6 +370,8 @@ check C262-03 "R1 (primeira rodada): todos os blocos do documento saem com 0" 0 
 check C262-03 "R1: extract real succeeded, put válido na r1/t1, snapshot ok e gate pronto, decide em sombra só registra" \
   '"succeeded" valido 1 1 ok [true,[]] [] false' \
   "$(dv r1 'echo "$(jq -c .status "$T/exec.json") $(jq -r .estado "$T/put.json") $(jq -r "[.rodada,.tentativa]|map(tostring)|join(\" \")" "$T/res.json") $(jq -r .estado "$T/snap1.json") $(jq -c "[.pronto_revisao,.bloqueios]" "$T/gate.json") $(jq -c .efeitos_legado "$T/dec.json") $(jq -c .autoriza "$T/dec.json")"')"
+check CA18 "L2: R1, sem configuração de publicação em origin/main: REMOTO vazio, put local e nada na fabrica-revisoes do origin" "'' false 0" \
+  "'$(dv r1 'echo "$REMOTO"')' $(dv r1 'jq -r .publicado "$T/put.json"') $(git --git-dir "$origem" rev-list --count fabrica-revisoes 2>/dev/null || echo 0)"
 check C262-03 "R1: o arquivo da saída do reserve é a reserva na custódia do clone, e ANTERIOR fica vazio" "sim ''" \
   "$(dv r1 '[[ "$RESERVA" == "$CUSTODIA"/fabrica/revisoes/issue-900/*/reservas/"$NONCE".json && -f "$RESERVA" ]] && echo sim') '$(dv r1 'echo "$ANTERIOR"')'"
 check C262-03 "R2 (segunda rodada, ci-pendente): todos os blocos saem com 0" 0 "$(roda_doc r2 ci-pendente a2 feliz)"
@@ -419,6 +421,86 @@ check CA15 "L1: a reconciliação não muda o gate nem dá efeito em sombra (R5 
   "$(dv r5 'echo "$(jq -c .efeitos_legado "$T/dec.json") $(jq -c .autoriza "$T/dec.json")"')"
 check C262-03 "nenhuma rodada do documento usou --custodia diferente da do clone (custódia única da série)" "1" \
   "$(for r in r1 r2 r3 r4 r5; do dv "$r" 'echo "$CUSTODIA"'; done | sort -u | wc -l | tr -d ' ')"
+
+echo "== L2 (D17, CA18): o transporte e a política de publicação na coordenação, pelos blocos do coordenacao.md"
+# Um projeto e um origin bare local descartáveis por cenário, com a configuração de publicação em origin/main
+# (ou sem ela) e o gh falso. Nenhum https real: o origin https só é configurado, nunca contatado.
+p_doc="$p"; H1_doc="$H1"; H2_doc="$H2"; SPEC_BLOB_doc="$SPEC_BLOB"; corpo_spec_doc="$corpo_spec"
+projeto_l2() { # projeto_l2 <nome> <conteúdo do .fabrica/revisoes.json, ou vazio>: projeto, origin e gh falso do cenário
+  local nome="$1" pol="$2"
+  oL="$tmp/$nome-origem.git"; git init -q --bare -b main "$oL"
+  p="$tmp/$nome"; git init -q -b main "$p"
+  (
+    cd "$p" || exit 1
+    mkdir -p scripts specs .github/workflows .fabrica
+    seq 1 50 >scripts/issue-state.py
+    printf 'sbx\n' >.fabrica/isolamento.txt
+    [[ -n "$pol" ]] && printf '%s\n' "$pol" >.fabrica/revisoes.json
+    printf '# README\n' >README.md
+    printf '# SPEC-900\n\n## Critérios de aceite\n| ID | Critério | Verificação |\n|---|---|---|\n| CA1 | primeiro | unitário |\n| CA2 | segundo | unitário |\n| CA3 | terceiro | unitário |\n' >specs/SPEC-900.md
+    printf 'on:\n  pull_request:\njobs: {}\n' >.github/workflows/ci.yml
+    git add -A && git commit -qm "base $nome" && git remote add origin "$oL" && git push -q origin main
+    git checkout -qb "$serie" && echo v1 >>scripts/issue-state.py && git commit -qam h1
+  ) >/dev/null 2>&1
+  H1="$(git -C "$p" rev-parse main)"; H2="$(git -C "$p" rev-parse "$serie")"
+  SPEC_BLOB="$(git -C "$p" rev-parse "$H2:specs/SPEC-900.md")"
+  corpo_spec="<!-- fabrica:spec -->
+**Commit:** \`$H1\`
+**Blob:** \`$SPEC_BLOB\`"
+  r1_do_projeto
+  base_gh
+}
+r1_do_projeto() { sed -e "s/2\{40\}/$H2/g" -e "s/1\{40\}/$H2/g" -e "s/a\{40\}/$H1/g" -e "s/b\{40\}/$H1/g" "$fx/adr-0024-r1.json" >"$tmp/r1.json"; }
+nrevs() { git --git-dir "$1" rev-list --count fabrica-revisoes 2>/dev/null || echo 0; }
+nres() { find "$p/.git/fabrica/revisoes" -path '*/reservas/*.json' 2>/dev/null | wc -l | tr -d ' '; }
+lin11="$(grep -- '--put-saida 11 --politica indeterminada' "$blocos/inline.txt")"
+POL_SIM='{"publicar": true, "entradas_nao_sensiveis": []}'
+
+projeto_l2 l2a "$POL_SIM"
+check CA18 "L2: remoto bare local suportado, com a política resolvida que publica: todos os blocos saem com 0" 0 "$(roda_doc l2a '' b1 feliz)"
+check CA18 "L2: REMOTO é o origin, o put publica pela política da própria entrada, e a reserva fecha" "sim igual true fechada 1" \
+  "$(dv l2a '[[ "$REMOTO" == "$(git remote get-url origin)" ]] && echo sim') $(dv l2a 'cmp -s <(jq -S . "$T/politica.json") <(jq -S .politica_publicacao "$T/in.json") && echo igual') $(dv l2a 'jq -r .publicado "$T/put.json"') $(dv l2a 'jq -r .estado "$RESERVA"') $(nrevs "$oL")"
+check CA18 "L2: o snapshot e o gate leem o espelho do remoto, e o gate fica pronto" "sim [true,[]]" \
+  "$(dv l2a 'jq -r .local "$T/put.json"' | grep -qE '^origem-[0-9a-f]{16}/r001-t001-' && echo sim) $(dv l2a 'jq -c "[.pronto_revisao,.bloqueios]" "$T/gate.json"')"
+check CA18 "L2: confidencialidade: o remoto recebe só o envelope da tentativa (sem reserva, motivo nem bruto)" "1 sim nao" \
+  "$(git --git-dir "$oL" ls-tree -r --name-only fabrica-revisoes | wc -l | tr -d ' ') $(git --git-dir "$oL" ls-tree -r --name-only fabrica-revisoes | grep -qE '^issue-900/serie-[^/]+/r001/t001-[0-9a-f]{40}\.json$' && echo sim) $(dv l2a 'git --git-dir "$(git remote get-url origin)" cat-file -e "$(git hash-object "$T/bruto")" 2>/dev/null && echo sim || echo nao')"
+gh_set "$R" '{"id":123456,"full_name":"exemplo/projeto","visibility":"public","private":false}'
+check CA18 "L2: repositório que ficou público (política incompatível): o passo 3 sai com 11, sem reserva nova nem publicação" "11 1 1" \
+  "$(roda_doc l2a2 ci-pendente b2 feliz) $(nres) $(nrevs "$oL")"
+check CA18 "L2: a linha da tabela de falhas (11) registra indisponível por política, sem efeito em sombra" "registrar-indisponivel politica-indeterminada []" \
+  "$(dv l2a2 "$lin11 | jq -r '\"\(.acao) \(.motivo) \(.efeitos_legado|tojson)\"'")"
+
+projeto_l2 l2b '{"publicar": true, "entradas_nao_sensiveis": [1]}'
+check CA18 "L2: pedido de publicação sem política resolvida (entrada fora do formato dá null): 11 antes de reservar, nada publicado" "11 0 0 sim" \
+  "$(roda_doc l2b '' b3 feliz) $(nres) $(nrevs "$oL") $(grep -q 'não autoriza publicar no remoto' "$tmp/doc-l2b/err" && echo sim)"
+
+projeto_l2 l2c '{"publicar": false, "entradas_nao_sensiveis": []}'
+check CA18 "L2: configuração que não pede publicação: caminho local, todos os blocos com 0, gate pronto e nada na fabrica-revisoes" "0 '' false valido [true,[]] 0" \
+  "$(roda_doc l2c '' b4 feliz) '$(dv l2c 'echo "$REMOTO"')' $(dv l2c 'jq -r .publicado "$T/put.json"') $(dv l2c 'jq -r .estado "$T/put.json"') $(dv l2c 'jq -c "[.pronto_revisao,.bloqueios]" "$T/gate.json"') $(nrevs "$oL")"
+
+projeto_l2 l2d '{publicar: true'
+check CA18 "L2: configuração presente e ilegível: a preparação sai com 11, sem fallback local, sem reserva nem publicação" "11 0 0 sim" \
+  "$(roda_doc l2d '' b5 feliz) $(nres) $(nrevs "$oL") $(grep -q 'fora do formato' "$tmp/doc-l2d/err" && echo sim)"
+
+projeto_l2 l2e "$POL_SIM"; git -C "$p" remote set-url origin https://github.com/exemplo/projeto.git
+check CA18 "L2: transporte https indisponível: com o pedido, a preparação sai com 11 e registra a limitação; nada reservado nem publicado" "11 0 0 sim" \
+  "$(roda_doc l2e '' b6 feliz) $(nres) $(nrevs "$oL") $(grep -q 'https não publica nesta versão' "$tmp/doc-l2e/err" && echo sim)"
+
+projeto_l2 l2f "$POL_SIM"; cp -r "$oL" "$tmp/l2f-o%41.git"; git -C "$p" remote set-url origin "file://$tmp/l2f-o%41.git"
+check CA18 "L2: destino não autorizado (origin com % no caminho): o snapshot recusa com 11, nada reservado nem publicado" "11 0 0 0" \
+  "$(roda_doc l2f '' b7 feliz) $(nres) $(nrevs "$oL") $(nrevs "$tmp/l2f-o%41.git")"
+
+projeto_l2 l2g "$POL_SIM"
+printf '#!/bin/sh\nwhile read o n r; do [ "$r" = refs/heads/fabrica-revisoes ] && { echo recusado >&2; exit 1; }; done\nexit 0\n' >"$oL/hooks/pre-receive"; chmod +x "$oL/hooks/pre-receive"
+check CA18 "L2: falha de publicação (push recusado pelo origin): o passo 6 sai com 6" 6 "$(roda_doc l2g '' b8 feliz)"
+check CA14 "L2: a reserva fica persistindo, nada no registro local nem no remoto, e o snapshot seguinte sai pendente" "persistindo 0 0 pendente" \
+  "$(dv l2g 'jq -r .estado "$RESERVA"') $(find "$p/.git/fabrica/revisoes" -name 'r001-*.json' | wc -l | tr -d ' ') $(nrevs "$oL") $(dv l2g 'python3 <diretório base desta skill>/../../scripts/review-result.py store snapshot --issue "$ISSUE" --serie "$SERIE" --custodia "$CUSTODIA" --remoto "$REMOTO" --saida "$T/snap-pend" | jq -r .estado')"
+rm -f "$oL/hooks/pre-receive"
+check CA14 "L2: retomada: o mesmo bloco do passo 6, repetido depois de resolver a causa, publica e fecha a reserva" "0 true fechada 1" \
+  "$(dv l2g "$(cat "$blocos/fluxo-06.sh"); echo \$?" | tail -1) $(dv l2g 'jq -r .publicado "$T/put.json"') $(dv l2g 'jq -r .estado "$RESERVA"') $(nrevs "$oL")"
+check CA14 "L2: depois da retomada, o bloco do passo 7 sai com 0 e o snapshot volta a ok" "0 ok" \
+  "$(dv l2g "$(cat "$blocos/fluxo-07.sh"); echo \$?" | tail -1) $(dv l2g 'jq -r .estado "$T/snap1.json"')"
+p="$p_doc"; H1="$H1_doc"; H2="$H2_doc"; SPEC_BLOB="$SPEC_BLOB_doc"; corpo_spec="$corpo_spec_doc"; r1_do_projeto; base_gh
 
 echo "== CA21: segunda rodada completa com os mesmos IDs (fixture de duas rodadas, offline)"
 # As duas rodadas da fixture do ADR 0024, como o julgador as devolve (campos da coordenação em null).

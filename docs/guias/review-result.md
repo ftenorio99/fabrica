@@ -48,19 +48,30 @@ No runner descartável do dispatcher, a custódia some no fim do job.
 O destino é a branch órfã `fabrica-revisoes` do `origin`. Um commit por tentativa, com um único arquivo `issue-<nº>/serie-<branch>/r<NNN>/t<NNN>-<head>.json` e o SHA-256 dele na mensagem. A branch não muda o head do PR e não entra na `main`. Ela serve para outro clone, outra máquina ou o dispatcher acharem o histórico e para detectar reescrita.
 
 A publicação exige tudo isto ao mesmo tempo:
-- **política do projeto:** `.fabrica/revisoes.json` em `origin/main`, com `"publicar": true`. A política da branch do PR é ignorada, para o próprio PR não liberar a publicação;
+- **pedido e autorização:** a configuração `.fabrica/revisoes.json` em `origin/main` pede `"publicar": true`, e a política resolvida da entrada autoriza (abaixo). A configuração da branch do PR é ignorada, para o próprio PR não liberar a publicação;
 - **repositório `private`:** a visibilidade e o `id` vêm do `gh api repos/<dono>/<repo>` no momento do push e precisam bater com os da entrada. Erro de leitura não vale como `private`;
 - **destino:** o `origin` é `https://github.com/<dono>/<repo>` (com ou sem `.git`), sem renomeação nem redirecionamento, e o push vai só para `refs/heads/fabrica-revisoes`, sem force e sem tags;
 - **git controlado:** sem configuração global nem de sistema, sem hooks e só com o credential helper do `gh` para o `github.com`;
 - **confirmação:** depois do push, o `git ls-remote` precisa mostrar o commit no ref. Sem isso, a falha é `publicacao-nao-confirmada` (saída 6).
 
-Qualquer condição que falta deixa a publicação de fora (saída 11 ou 6), sem afetar o registro local. O `review-input.py build` monta a `politica_publicacao` da entrada com o arquivo de `origin/main` e a visibilidade lida do `gh`. Arquivo ausente, ilegível ou sem o `publicar` booleano dá `null`, e o núcleo não publica. O formato do arquivo, com valores de exemplo:
+Qualquer condição que falta deixa a publicação de fora (saída 11 ou 6) e não altera o que já está no registro local. O formato do arquivo de configuração, com valores de exemplo:
 
 ```json
 {"publicar": true, "entradas_nao_sensiveis": ["<glob de uma entrada ignorada que pode ter hash>"]}
 ```
 
-Na linha de comando, o `store put --remoto` exige também `--politica <arquivo>` com `publicar: true` e `visibilidade: private`. Sem ele, sai com 11 e nada é publicado.
+#### Configuração, política resolvida e evidência do destino
+São três coisas diferentes:
+- **configuração do projeto:** o arquivo `.fabrica/revisoes.json` em `origin/main`. É o pedido: diz se o projeto quer publicar e quais entradas ignoradas não são sensíveis. A coordenação o lê só para escolher o transporte. Com `"publicar": true`, o remoto é o `origin`; sem o arquivo ou com `false`, o caminho é local; com o arquivo presente e fora do formato, a rodada para com 11, sem cair no registro local;
+- **política resolvida:** a `politica_publicacao` da entrada, montada pelo `review-input.py build` com o `publicar` desse arquivo, a visibilidade lida do `gh` e as entradas não sensíveis. Arquivo ausente, ilegível, sem o `publicar` booleano ou com entradas fora do formato dá `null`. É ela que autoriza, só com `publicar: true` e `visibilidade: private`;
+- **evidência do destino:** a identidade (`id` e `full_name`) e a visibilidade do repositório lidas no instante do push. Só o destino `https` as confere, e ele ainda não é operacional ("O que ainda não está comprovado", abaixo).
+
+Antes de reservar, a coordenação confere que a política resolvida concorda com o remoto escolhido: com o remoto, ela precisa autorizar; sem ele, ela não pode pedir publicação. Sem concordância, a rodada para com 11, sem reserva e sem publicação. No `store put`, o `--politica` é a `politica_publicacao` da própria entrada que o `put` recebe, nunca um arquivo montado à parte. Na linha de comando, o `store put --remoto` sem `--politica`, ou com uma que não autoriza, sai com 11 e nada é publicado.
+
+#### Ordem da persistência quando a publicação falha
+Com o remoto, o `store put` confere a política antes de tudo: se ela não autoriza, sai com 11 sem mexer na reserva, que continua `concluida`. Depois, ele guarda o bruto na custódia, passa a reserva para `persistindo` (com o SHA-256 do envelope), publica e confere o push. Só então grava o envelope no clone, atualiza a âncora e fecha a reserva.
+
+Se o push falha ou não se confirma (6), nada fica no registro local nem no remoto, a reserva fica `persistindo` e a série fica `pendente`. Resolvida a causa, repetir o mesmo `store put --reserva` é idempotente: publica, grava e fecha. A reserva em si nunca vai para o remoto.
 
 ### O que a projeção pode mostrar
 A projeção do Review Result, no comentário e no corpo do PR, sai só pelo `render` sanitizado. O núcleo nunca publica o bruto nem o Markdown do revisor.
@@ -77,7 +88,7 @@ A diferença está no que existe hoje: o envelope tem caminho de publicação no
 
 ### O que ainda não está comprovado
 - A linha de comando só aceita como `--remoto` um repositório bare local (`file://` ou caminho absoluto). O transporte `https` real é recusado com 11 até uma prova operacional autorizada: o destino controlado acima existe só como contrato offline, com transporte simulado.
-- Por isso, num projeto com `origin` no GitHub, o ponteiro sai hoje sempre `local`, e a recuperação entre sessões funciona só na mesma máquina.
+- Por isso, num projeto com `origin` no GitHub, sem pedido de publicação, o ponteiro sai sempre `local`, e a recuperação entre sessões funciona só na mesma máquina. Com `"publicar": true`, a coordenação para com 11 na preparação: o comentário traz `**Núcleo (sombra):** indisponível — politica-indeterminada` e a mensagem da limitação, e o núcleo não troca a publicação pedida pelo registro local.
 - A publicação das reservas está pendente, como acima.
 
 ## Reserva aberta e reconciliação
