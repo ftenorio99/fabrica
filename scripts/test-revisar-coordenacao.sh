@@ -305,7 +305,7 @@ check C262-03 "o gate traz --snapshot, --custodia, --resultado, --entrada e --re
   "$(tr -d '\\\n' <"$blocos/fluxo-07.sh" | grep -oE ' gate .*' | { read -r l; for o in --snapshot --custodia --resultado --entrada --repo; do grep -q -- "$o" <<<"$l" || echo "falta $o"; done; })"
 check C262-03 "o classify lê o histórico exportado pelo store get (não a pasta do snapshot)" sim \
   "$(grep -q 'store get .*--destino "$T/hist"' "$blocos/fluxo-05.sh" && grep -q 'classify --entrada "$T/in.json" --historico "$T/hist"' "$blocos/fluxo-05.sh" && echo sim)"
-check C262-03 "a tabela de falhas: cada decide traz --modo, --gate, --regra-atual e --put-saida" "5 0" \
+check C262-03 "a tabela de falhas: cada decide traz --modo, --gate, --regra-atual e --put-saida" "6 0" \
   "$(grep -c ' decide ' "$blocos/inline.txt") $(grep ' decide ' "$blocos/inline.txt" | while read -r l; do for o in --modo --gate --regra-atual --put-saida; do grep -q -- "$o" <<<"$l" || echo "falta $o"; done; done | wc -l | tr -d ' ')"
 
 # --- execução dos blocos ---------------------------------------------------------------------------------
@@ -325,7 +325,7 @@ julgado_seguinte() { # julgado_seguinte <entrada> <envelope anterior> <julgament
 revisor_sintetico() { # revisor_sintetico <nonce> <agente> <variante: feliz|sem-bloco|sem-pai>: grava a chamada do revisor na sessão
   julgado "$T/i0.json" "$T/julgado.json"
   if [[ -n "$ANTERIOR" ]]; then
-    python3 -I "$nucleo" store get --issue "$ISSUE" --serie "$SERIE" --custodia "$CUSTODIA" --destino "$T/hist-revisor" >/dev/null
+    python3 -I "$nucleo" store get --issue "$ISSUE" --serie "$SERIE" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} --destino "$T/hist-revisor" >/dev/null
     python3 -I "$nucleo" classify --entrada "$T/i0.json" --historico "$T/hist-revisor" --repo "$PWD" >"$T/class-revisor.json"
     julgado_seguinte "$T/i0.json" "$ANTERIOR" "$T/julgado.json" "$T/class-revisor.json" "$T/julgado2.json" && mv "$T/julgado2.json" "$T/julgado.json"
   fi
@@ -353,7 +353,7 @@ roda_doc() { # roda_doc <rótulo> <MOTIVO> <agente> <variante>: os blocos do doc
   local d="$tmp/doc-$1" b; mkdir -m 700 "$d"
   {
     printf 'set -e; export TMPDIR=%q\n' "$tmp"
-    printf 'trap %q EXIT\n' "declare -p T NONCE RESERVA SERIE CUSTODIA MODO PAI ISSUE PR REPO REGRA ANTERIOR REMOTO ORIGEM TRANSPORTE NASCEU POLITICA PUBLICACAO AUTORIZA AUTORIZA6 DECISAO DECISAO6 2>/dev/null >$d/vars || :"
+    printf 'trap %q EXIT\n' "declare -p T NONCE RESERVA SERIE CUSTODIA MODO PAI ISSUE PR REPO REGRA ANTERIOR REMOTO ORIGEM POLITICA PUBLICACAO 2>/dev/null >$d/vars || :"
     printf 'cd %q || exit 90\n' "$p"
     printf 'ISSUE=900; PR=77; REPO=exemplo/projeto; MOTIVO=%q; REGRA=pronto\n' "$2"
     for b in "$blocos"/fluxo-0[1-9].sh; do
@@ -564,6 +564,98 @@ check CA14 "L2 falha do push: o snapshot seguinte sai pendente, e a linha da tab
 rm -f "$oL/hooks/pre-receive"
 check CA14 "L2 recuperação: o mesmo bloco do passo 6, repetido, publica e fecha a reserva; o passo 7 volta a ok" "0 true 0|1 fechada 1 0 ok" \
   "$(dv l2s14 "$(cat "$blocos/fluxo-06.sh"); echo \$?" | tail -1) $(dv l2s14 'jq -r .publicado "$T/put.json"') $(nloc)|$(nesp) $(dv l2s14 'jq -r .estado "$RESERVA"') $(nrevs "$oL") $(dv l2s14 "$(cat "$blocos/fluxo-07.sh"); echo \$?" | tail -1) $(dv l2s14 'jq -r .estado "$T/snap1.json"')"
+echo "== L2: destino da série (store destino) pelos blocos do coordenacao.md: série local, série sem envelope, remoto inacessível, conflito e custódia"
+# O origin inacessível é a URL configurada apontando para um caminho que não existe; o insteadOf mantém o fetch
+# do build (a main efetiva) no bare do cenário. O núcleo usa a URL configurada e não consegue ler o remoto.
+origin_inacessivel() { git -C "$p" remote set-url origin "file://$tmp/$1-sumiu.git"; git -C "$p" config url."file://$oL".insteadOf "file://$tmp/$1-sumiu.git"; }
+origem_de() { dv "$1" 'jq -r "[.origem,.fatos.remoto.situacao]|join(\" \")" "$T/destino0.json"'; }
+linD="$(grep -- '.decisao.estado <saída do passo>' "$blocos/inline.txt" | sed 's|<saída do passo>|"$T/destino0.json"|')"
+linD3="$(grep -- '.decisao.estado <saída do passo>' "$blocos/inline.txt" | sed 's|<saída do passo>|"$T/destino.json"|')"
+check CA18 "L2 destino: a preparação, o passo 3 e o passo 6 decidem pelo store destino, sem decisão de destino montada no shell" "1 1 1 0" \
+  "$(grep -c 'store destino --issue' "$blocos/fluxo-01.sh") $(grep -c 'store destino --fatos "\$T/destino0.json"' "$blocos/fluxo-04.sh") $(grep -c 'store destino --fatos "\$T/destino.json"' "$blocos/fluxo-06.sh") $(cat "$blocos"/fluxo-0[1-9].sh | grep -cE 'NASCEU|AUTORIZA|politica\.jq|cat-file -e origin/main')"
+
+projeto_l2 d1 "$POL_NAO"
+check CA18 "L2 série local com remoto inacessível: a R1 fica no registro local" "0 1|0 fechada 0 - ok" "$(registro d1 "$(roda_doc d1 '' d1 feliz)")"
+origin_inacessivel d1
+check CA18 "L2 série local com remoto inacessível: a R2 continua no registro local, sem depender do remoto e sem diagnóstico de política" "0 2|0 fechada 0 - ok local inacessivel" \
+  "$(registro d1r2 "$(roda_doc d1r2 ci-pendente d2 feliz)") $(origem_de d1r2)"
+mudar_politica "$oL" "$POL_SIM"
+check CA18 "L2 série local com remoto inacessível e a política que passou a pedir publicação: continua local e registra a obrigação não cumprida" "0 3|0 fechada 0 serie-iniciada-no-registro-local ok local inacessivel" \
+  "$(registro d1r3 "$(roda_doc d1r3 ci-pendente d3 feliz)") $(origem_de d1r3)"
+check CA18 "L2 série local com remoto inacessível: a R3 chega à persistência e ao gate pelo registro local, com o ponteiro local e sombra sem efeitos" "local ok [[],false,true]" \
+  "$(dv d1r3 'jq -r "if .publicado then \"publicado\" else \"local\" end" "$T/put.json"') $(dv d1r3 'jq -r .estado "$T/snap1.json"') $(dv d1r3 'jq -c "[.efeitos_legado,.autoriza,.publicar]" "$T/dec.json"')"
+
+projeto_l2 d2 "$POL_NAO"
+check CA18 "L2 série local sem envelope: a R1 reserva r1/t1 no registro local e para sem envelope (12)" "12 0|0 lancada 0" \
+  "$(c="$(roda_doc d2 '' d4 sem-pai)"; printf '%s %s|%s %s %s' "$c" "$(nloc)" "$(nesp)" "$(dv d2 'jq -r .estado "$RESERVA"')" "$(nrevs "$oL")")"
+N2="$(dv d2 'echo "$NONCE"')"
+dv d2 'python3 <diretório base desta skill>/../../scripts/review-result.py store reconcile --issue "$ISSUE" --serie "$SERIE" --nonce "$NONCE" --custodia "$CUSTODIA" --motivo "tentativa sem retorno"' >/dev/null 2>&1
+mudar_politica "$oL" "$POL_SIM"
+check CA18 "L2 série local sem envelope (reserva abandonada, política true, bare vazio): a R2 continua no registro local, na r1/t2, sem publicar" "0 1|0 fechada 0 serie-iniciada-no-registro-local ok 1 2 local-sem-envelope ausente 0" \
+  "$(registro d2r2 "$(roda_doc d2r2 '' d5 feliz)") $(dv d2r2 'jq -r "[.rodada,.tentativa]|map(tostring)|join(\" \")" "$T/res.json"') $(origem_de d2r2) $(git --git-dir "$oL" ls-tree -r --name-only fabrica-revisoes 2>/dev/null | wc -l | tr -d ' ')"
+check CA15 "L2 série local sem envelope: a tentativa local depois da reconciliação projeta a linha 'reconciliada' da L1" "sim 1" \
+  "$(dv d2r2 "$proj" >"$tmp/d2-proj.md"; grep -qx "\- reconciliada: \` $N2 \`, tentativa sem retorno" "$tmp/d2-proj.md" && echo sim) $(grep -c '^- reconciliada: ' "$tmp/d2-proj.md" | tr -d ' ')"
+
+projeto_l2 d3 "$POL_NAO"
+check CA18 "L2 série só com reserva aberta: a R1 para sem envelope e deixa a reserva lancada" "12 lancada" "$(roda_doc d3 '' d6 sem-pai) $(dv d3 'jq -r .estado "$RESERVA"')"
+check CA18 "L2 série só com reserva aberta: a R2 para na preparação (12), sem reserva nova nem registro, e a linha da tabela só registra" "12 1 0|0 0 pendente reserva-aberta registrar-indisponivel []" \
+  "$(c="$(roda_doc d3r2 ci-pendente d7 feliz)"; printf '%s %s %s|%s %s' "$c" "$(nres)" "$(nloc)" "$(nesp)" "$(nrevs "$oL")") $(dv d3r2 'jq -r "[.origem,.decisao.diagnostico]|join(\" \")" "$T/destino0.json"') $(dv d3r2 "$linD | jq -r '\"\(.acao) \(.efeitos_legado|tojson)\"'")"
+dv d3 'python3 <diretório base desta skill>/../../scripts/review-result.py store reconcile --issue "$ISSUE" --serie "$SERIE" --nonce "$NONCE" --custodia "$CUSTODIA" --motivo "sem retorno"' >/dev/null 2>&1
+check CA18 "L2 série só com reserva aberta: depois da reconciliação (a recuperação existente), a R3 continua local na r1/t2" "0 1|0 fechada 0 - ok 1 2" \
+  "$(registro d3r3 "$(roda_doc d3r3 '' d8 feliz)") $(dv d3r3 'jq -r "[.rodada,.tentativa]|map(tostring)|join(\" \")" "$T/res.json"')"
+
+projeto_l2 d4 "$POL_NAO"; origin_inacessivel d4
+check CA18 "L2 série nova explicitamente local (publicar false) com remoto inacessível: começa local, com o diagnóstico do remoto e sem política indeterminada" "0 1|0 fechada 0 remoto-inacessivel ok indeterminada inacessivel" \
+  "$(registro d4 "$(roda_doc d4 '' d9 feliz)") $(origem_de d4)"
+check CA18 "L2 série nova local com remoto inacessível: sem autoridade nova, e a janela da concordância bloqueia sem escrita (continuidade incerta)" '[[],false,true] ["escalonar",false] bloqueado sem-escrita' \
+  "$(autoridade d4) $(janela_conc d4)"
+projeto_l2 d4b ""; origin_inacessivel d4b
+check CA18 "L2 série nova sem configuração com remoto inacessível: também começa local" "0 1|0 fechada 0 remoto-inacessivel ok" "$(registro d4b "$(roda_doc d4b '' e1 feliz)")"
+
+projeto_l2 d5 "$POL_NAO"
+check CA18 "L2 série local cuja política passa a pedir publicação durante a rodada: a R1 fica local" "0 1|0 fechada 0 - ok" "$(registro d5 "$(roda_doc d5 '' e2 feliz)")"
+check CA18 "L2 série local cuja política passa a pedir publicação durante a rodada: a R2 continua local, e o diagnóstico registra a obrigação não cumprida" "0 2|0 fechada 0 serie-iniciada-no-registro-local ok" \
+  "$(GANCHO_REVISOR="mudar_politica '$oL' '$POL_SIM'"; registro d5r2 "$(roda_doc d5r2 ci-pendente e3 feliz)")"
+
+projeto_l2 d6 "$POL_SIM"
+check CA18 "L2 série remota espelhada: a R1 é publicada" "0 0|1 fechada 1 - ok" "$(registro d6 "$(roda_doc d6 '' e4 feliz)")"
+check CA18 "L2 série remota espelhada: a R2 continua no remoto (pelo espelho e pelo origin), sem registro local" "0 0|2 fechada 2 - ok remoto presente 1" \
+  "$(registro d6r2 "$(roda_doc d6r2 ci-pendente e5 feliz)") $(origem_de d6r2) $(dv d6r2 'jq -r .fatos.espelho.atual "$T/destino0.json"')"
+mv "$oL" "$oL.fora"
+check CA18 "L2 série remota com o origin inacessível: não migra para o registro local; o snapshot do passo 1 sai inacessível (7), sem reserva" "7 0|2 2 remoto inacessivel" \
+  "$(c="$(roda_doc d6r3 ci-pendente e6 feliz)"; printf '%s %s|%s %s' "$c" "$(nloc)" "$(nesp)" "$(nres)") $(origem_de d6r3)"
+mv "$oL.fora" "$oL"
+origin_inacessivel d6x
+check CA18 "L2 série remota e o origin trocado por outra URL: destino incompatível (10), sem reserva nem registro, e nada é publicado" "10 0|2 2 2 destino-incompativel" \
+  "$(c="$(roda_doc d6r4 ci-pendente e7 feliz)"; printf '%s %s|%s %s %s' "$c" "$(nloc)" "$(nesp)" "$(nres)" "$(nrevs "$oL")") $(dv d6r4 'jq -r .decisao.diagnostico "$T/destino0.json"')"
+
+projeto_l2 d7 "$POL_SIM"; origin_inacessivel d7
+check CA18 "L2 sem prova de origem local e remoto inacessível com a política que autoriza: o passo 3 sai com 7, sem reserva nem publicação, e não diz política indeterminada" "7 0 0|0 0 remoto-inacessivel inacessivel ok" \
+  "$(c="$(roda_doc d7 '' e8 feliz)"; printf '%s %s %s|%s %s' "$c" "$(nres)" "$(nloc)" "$(nesp)" "$(nrevs "$oL")") $(dv d7 'jq -r "[.decisao.diagnostico,.decisao.estado,.decisao.politica]|join(\" \")" "$T/destino.json"')"
+check CA18 "L2 sem prova de origem local: a linha da tabela (store destino) registra o estado inacessível, sem efeito em sombra" "registrar-indisponivel [] false" \
+  "$(dv d7 "$linD3 | jq -r '\"\(.acao) \(.efeitos_legado|tojson) \(.autoriza)\"'")"
+projeto_l2 d7b "$POL_NAO"
+roda_doc d7b '' e9 sem-pai >/dev/null
+dv d7b 'python3 <diretório base desta skill>/../../scripts/review-result.py store reconcile --issue "$ISSUE" --serie "$SERIE" --nonce "$NONCE" --custodia "$CUSTODIA" --motivo "sem retorno"' >/dev/null 2>&1
+mudar_politica "$oL" "$POL_SIM"; origin_inacessivel d7b
+check CA18 "L2 só reserva fechada e remoto inacessível com a política que autoriza: a reserva não prova a origem; sai com 7, sem reserva nova" "7 1 0|0 indeterminada inacessivel" \
+  "$(c="$(roda_doc d7br2 '' f1 feliz)"; printf '%s %s %s|%s' "$c" "$(nres)" "$(nloc)" "$(nesp)") $(origem_de d7br2)"
+
+projeto_l2 d8 "$POL_NAO"
+check CA18 "L2 históricos conflitantes: a R1 fica no registro local deste clone" "0 1|0 fechada 0 - ok" "$(registro d8 "$(roda_doc d8 '' f2 feliz)")"
+p1="$p"; p="$tmp/d8-outro"
+git clone -q "$oL" "$p" 2>/dev/null; git -C "$p" fetch -q "$p1" "$serie:$serie" 2>/dev/null; git -C "$p" checkout -q "$serie" 2>/dev/null
+mudar_politica "$oL" "$POL_SIM"
+check CA18 "L2 históricos conflitantes: outro clone publica a mesma série no origin" "0 0|1 fechada 1 - ok" "$(registro d8o "$(roda_doc d8o '' f3 feliz)")"
+p="$p1"
+check CA18 "L2 históricos conflitantes: a R2 deste clone para (10) sem escolher destino; os dois registros ficam como estão" "10 1 1|0 1 conflito presente conflito-de-historico" \
+  "$(c="$(roda_doc d8r2 ci-pendente f4 feliz)"; printf '%s %s %s|%s %s' "$c" "$(nres)" "$(nloc)" "$(nesp)" "$(nrevs "$oL")") $(origem_de d8r2) $(dv d8r2 'jq -r .decisao.diagnostico "$T/destino0.json"')"
+
+projeto_l2 d9 "$POL_NAO"
+check CA18 "L2 custódia inválida: a R1 fica local" "0 1|0 fechada 0 - ok" "$(registro d9 "$(roda_doc d9 '' f5 feliz)")"
+rm -f "$p"/.git/fabrica/revisoes/ancora-900-*.json
+check CA18 "L2 custódia inválida (âncora local apagada): a R2 para na preparação com sem-ancora (14), sem reserva nova" "14 1 1 invalida custodia-invalida sem-ancora" \
+  "$(c="$(roda_doc d9r2 ci-pendente f6 feliz)"; printf '%s %s %s' "$c" "$(nres)" "$(nloc)") $(dv d9r2 'jq -r "[.origem,.decisao.diagnostico,.decisao.estado]|join(\" \")" "$T/destino0.json"')"
 p="$p_doc"; H1="$H1_doc"; H2="$H2_doc"; SPEC_BLOB="$SPEC_BLOB_doc"; corpo_spec="$corpo_spec_doc"; r1_do_projeto; base_gh
 
 echo "== CA21: segunda rodada completa com os mesmos IDs (fixture de duas rodadas, offline)"

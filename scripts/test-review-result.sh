@@ -2815,6 +2815,121 @@ check CA28 "envelope: malformado, execucao-sem-bruto antes do motivo, sem result
 check CA28 "envelope: o caminho da D43 recusa bruto não vazio (3)" "falha 3" "$(d43 cheio)"
 check CA28 "envelope: bruto vazio fora da D43 continua json-malformado (o motivo novo só vem da D43)" '["malformado",["json-malformado"]]' "$(d43 fora)"
 
+echo "== SPEC-262 L2: destino da série (store destino), pela função pura e pela leitura"
+destino_py='
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("m", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+def F(loc=0, cod=None, esp=0, outros=0, res=0, abertas=0, rem="ausente", rcod=None):
+    return {"local": {"envelopes": loc, "codigo": cod}, "espelho": {"atual": esp, "outros": outros},
+            "reservas": {"total": res, "abertas": abertas}, "remoto": {"situacao": rem, "codigo": rcod}}
+caso = sys.argv[2]
+U = "/o.git"
+if caso == "origem":
+    linhas = [
+        ("ausente comprovado + remoto ausente", F()),
+        ("ausente comprovado + https", F(rem="transporte-indisponivel")),
+        ("ausente comprovado + recusado", F(rem="recusado")),
+        ("ausente comprovado + remoto presente", F(rem="presente")),
+        ("ausente comprovado + inacessível", F(rem="inacessivel", rcod=7)),
+        ("ausente comprovado + remoto inválido", F(rem="invalido", rcod=4)),
+        ("série local + remoto ausente", F(loc=2)),
+        ("série local + inacessível", F(loc=2, rem="inacessivel", rcod=7)),
+        ("série local + https", F(loc=2, rem="transporte-indisponivel")),
+        ("série local + remoto inválido", F(loc=2, rem="invalido", rcod=8)),
+        ("série local + remoto presente", F(loc=2, rem="presente")),
+        ("série local + espelho", F(loc=1, esp=1, rem="presente")),
+        ("espelho atual + remoto presente", F(esp=2, res=2, rem="presente")),
+        ("espelho atual + inacessível", F(esp=2, res=2, rem="inacessivel", rcod=7)),
+        ("espelho atual + remoto ausente", F(esp=2, rem="ausente")),
+        ("espelho de outro origin", F(outros=1, rem="ausente")),
+        ("espelho de outro origin + https", F(outros=1, rem="transporte-indisponivel")),
+        ("só reservas fechadas + remoto ausente", F(res=1)),
+        ("só reservas fechadas + https", F(res=1, rem="transporte-indisponivel")),
+        ("só reservas fechadas + inacessível", F(res=1, rem="inacessivel", rcod=7)),
+        ("só reservas fechadas + remoto presente", F(res=1, rem="presente")),
+        ("reserva aberta sem envelope", F(res=1, abertas=1, rem="inacessivel", rcod=7)),
+        ("custódia inválida", F(loc=0, cod=14, rem="presente")),
+    ]
+    print("|".join(f"{d}={m.origem_da_serie(f)}" for d, f in linhas))
+elif caso == "politica":
+    pols = [({"publicar": False}, True), ({"publicar": True, "visibilidade": "private"}, True),
+            ({"publicar": True, "visibilidade": "public"}, True), ({"publicar": True, "visibilidade": "desconhecida"}, True),
+            (None, True), (None, False)]
+    print(" ".join("/".join(str(x) for x in m.classificar_politica(p, e)) for p, e in pols))
+elif caso == "decisao":
+    C = {"nao": ("nao-pedida", None), "aut": ("autorizada", None), "inc": ("incompativel", "visibilidade-incompativel"),
+         "ind": ("indeterminada", "configuracao-ilegivel")}
+    combos = [("nova", F(), k) for k in C] + [("nova", F(rem="transporte-indisponivel"), "aut"), ("nova", F(rem="recusado"), "aut")] \
+        + [("local", F(loc=1, rem="inacessivel", rcod=7), k) for k in C] \
+        + [("local-sem-envelope", F(res=1), k) for k in ("nao", "aut")] \
+        + [("remoto", F(esp=1, rem="presente"), k) for k in C] \
+        + [("indeterminada", F(rem="inacessivel", rcod=7), k) for k in C] \
+        + [("indeterminada", F(res=1, rem="invalido", rcod=13), k) for k in ("nao", "aut")] \
+        + [("conflito", F(loc=1, rem="presente"), "aut"), ("destino-incompativel", F(outros=1), "nao"),
+           ("pendente", F(res=1, abertas=1), "nao"), ("invalida", F(cod=14), "aut")]
+    out = []
+    for origem, f, k in combos:
+        assert m.origem_da_serie(f) == origem, (origem, f)
+        d = m.decidir_destino(origem, f, U, *C[k])
+        sit = f["remoto"]["situacao"]
+        out.append(f"{origem}/{sit}/{k}=" + ",".join(str(d[x]) for x in ("destino", "remoto", "politica", "diagnostico", "estado", "saida")))
+    print("|".join(out))
+elif caso == "historico":
+    out = []
+    for origem, f in [("remoto", F(esp=1, rem="presente")), ("local", F(loc=1, rem="inacessivel", rcod=7)),
+                      ("nova", F()), ("indeterminada", F(rem="inacessivel", rcod=7)), ("conflito", F(loc=1, esp=1, rem="presente"))]:
+        d = m.decidir_destino(origem, f, U)
+        out.append(f"{origem}=" + ",".join(str(d[x]) for x in ("destino", "remoto", "estado", "saida")))
+    print("|".join(out))
+elif caso == "persistencia":
+    C = {"nao": ("nao-pedida", None), "aut": ("autorizada", None), "ind": ("indeterminada", "configuracao-ilegivel")}
+    out = []
+    for origem, f, k3, k6 in [("nova", F(), "aut", "nao"), ("nova", F(), "aut", "aut"), ("nova", F(), "nao", "aut"),
+                              ("local", F(loc=1), "nao", "aut"), ("local-sem-envelope", F(res=1), "nao", "aut"),
+                              ("local", F(loc=1), "aut", "aut"), ("remoto", F(esp=1, rem="presente"), "aut", "nao"),
+                              ("nova", F(), "nao", "ind"), ("nova", F(), "aut", "ind"), ("local", F(loc=1), "ind", "aut"),
+                              ("nova", F(rem="transporte-indisponivel"), "aut", "nao"),
+                              ("indeterminada", F(rem="inacessivel", rcod=7), "nao", "aut")]:
+        a = m.decidir_destino(origem, f, U, *C[k3])
+        d = m.decidir_destino(origem, f, U, *C[k6], anterior=a)
+        out.append(f"{origem}/{k3}>{k6}=" + ",".join(str(d[x]) for x in ("destino", "politica", "diagnostico")))
+    print("|".join(out))
+'
+dpy() { python3 -I -c "$destino_py" "$script" "$1" 2>"$tmp/err"; }
+check CA18 "destino: a origem da série sai só das provas (envelope prova destino; reserva prova histórico; falha de leitura não prova nada)" \
+  "ausente comprovado + remoto ausente=nova|ausente comprovado + https=nova|ausente comprovado + recusado=nova|ausente comprovado + remoto presente=remoto|ausente comprovado + inacessível=indeterminada|ausente comprovado + remoto inválido=indeterminada|série local + remoto ausente=local|série local + inacessível=local|série local + https=local|série local + remoto inválido=local|série local + remoto presente=conflito|série local + espelho=conflito|espelho atual + remoto presente=remoto|espelho atual + inacessível=remoto|espelho atual + remoto ausente=conflito|espelho de outro origin=destino-incompativel|espelho de outro origin + https=destino-incompativel|só reservas fechadas + remoto ausente=local-sem-envelope|só reservas fechadas + https=local-sem-envelope|só reservas fechadas + inacessível=indeterminada|só reservas fechadas + remoto presente=conflito|reserva aberta sem envelope=pendente|custódia inválida=invalida" \
+  "$(dpy origem)"
+check CA18 "destino: a política resolvida em quatro classes (não pedida, autorizada, incompatível, indeterminada só com configuração presente ou visibilidade desconhecida)" \
+  "nao-pedida/None autorizada/None incompativel/visibilidade-incompativel indeterminada/visibilidade-desconhecida indeterminada/configuracao-ilegivel nao-pedida/None" "$(dpy politica)"
+check CA18 "destino: a decisão do passo 3 por origem, situação do remoto e política (remoto inacessível nunca vira política indeterminada; a série não troca de destino)" \
+  "nova/ausente/nao=local,None,ok,None,None,0|nova/ausente/aut=remoto,/o.git,ok,None,None,0|nova/ausente/inc=local,None,ok,visibilidade-incompativel,None,0|nova/ausente/ind=local,None,indeterminada,configuracao-ilegivel,None,0|nova/transporte-indisponivel/aut=local,None,ok,transporte-indisponivel,None,0|nova/recusado/aut=local,None,ok,destino-recusado,None,0|local/inacessivel/nao=local,None,ok,None,None,0|local/inacessivel/aut=local,None,ok,serie-iniciada-no-registro-local,None,0|local/inacessivel/inc=local,None,ok,visibilidade-incompativel,None,0|local/inacessivel/ind=local,None,indeterminada,configuracao-ilegivel,None,0|local-sem-envelope/ausente/nao=local,None,ok,None,None,0|local-sem-envelope/ausente/aut=local,None,ok,serie-iniciada-no-registro-local,None,0|remoto/presente/nao=interromper,None,ok,serie-publicada-sem-autorizacao,None,11|remoto/presente/aut=remoto,/o.git,ok,None,None,0|remoto/presente/inc=interromper,None,ok,serie-publicada-sem-autorizacao,None,11|remoto/presente/ind=interromper,None,indeterminada,serie-publicada-sem-autorizacao,None,11|indeterminada/inacessivel/nao=local,None,ok,remoto-inacessivel,None,0|indeterminada/inacessivel/aut=interromper,None,ok,remoto-inacessivel,inacessivel,7|indeterminada/inacessivel/inc=local,None,ok,visibilidade-incompativel,None,0|indeterminada/inacessivel/ind=local,None,indeterminada,configuracao-ilegivel,None,0|indeterminada/invalido/nao=local,None,ok,remoto-invalido,None,0|indeterminada/invalido/aut=interromper,None,ok,remoto-invalido,desatualizado,13|conflito/presente/aut=interromper,None,ok,conflito-de-historico,ambiguo,10|destino-incompativel/ausente/nao=interromper,None,ok,destino-incompativel,ambiguo,10|pendente/ausente/nao=interromper,None,ok,reserva-aberta,pendente,12|invalida/ausente/aut=interromper,None,ok,custodia-invalida,sem-ancora,14" \
+  "$(dpy decisao)"
+check CA18 "destino: sem a política (preparação), só a série remota lê o remoto; o resto lê o registro local, e o conflito já interrompe" \
+  "remoto=remoto,/o.git,None,0|local=local,None,None,0|nova=local,None,None,0|indeterminada=local,None,None,0|conflito=interromper,None,ambiguo,10" "$(dpy historico)"
+check CA18 "destino: na persistência a política só restringe (revogada, autorizada na rodada, série local que passou a pedir, indeterminada até o fim)" \
+  "nova/aut>nao=local,ok,politica-revogada-na-rodada|nova/aut>aut=remoto,ok,None|nova/nao>aut=local,ok,politica-autorizada-na-rodada|local/nao>aut=local,ok,serie-iniciada-no-registro-local|local-sem-envelope/nao>aut=local,ok,serie-iniciada-no-registro-local|local/aut>aut=local,ok,serie-iniciada-no-registro-local|remoto/aut>nao=remoto,ok,None|nova/nao>ind=local,indeterminada,configuracao-ilegivel|nova/aut>ind=local,indeterminada,politica-revogada-na-rodada|local/ind>aut=local,indeterminada,serie-iniciada-no-registro-local|nova/aut>nao=local,ok,transporte-indisponivel|indeterminada/nao>aut=local,ok,politica-autorizada-na-rodada" \
+  "$(dpy persistencia)"
+
+# leitura real, numa custódia descartável (nenhuma custódia oficial)
+dd="$tmp/destino"; mkdir -m 700 "$dd"; git init -q --bare "$dd/o.git"; git init -q "$dd/w"; cd_c="$dd/w/.git"
+dsd() { rr store destino --issue 31 --serie feat/31-x --custodia "$cd_c" "$@"; }
+check CA18 "store destino (leitura): bare vazio, https, origin com %, caminho inexistente e sem origin" \
+  "0 nova ausente local|0 nova transporte-indisponivel local|0 nova recusado local|0 indeterminada inacessivel local|0 nova transporte-indisponivel local" \
+  "$(for u in "$dd/o.git" https://exemplo.invalid/o.git "file://$dd/o%41.git" "$dd/nada.git" ""; do dsd ${u:+--remoto "$u"} >"$tmp/dsd.json"; printf '%s %s %s %s|' $? "$(jq -r .origem "$tmp/dsd.json")" "$(jq -r .fatos.remoto.situacao "$tmp/dsd.json")" "$(jq -r .decisao.destino "$tmp/dsd.json")"; done | sed 's/|$//')"
+dsd --remoto "$dd/nada.git" >"$tmp/dsd-h.json"
+printf '%s\n' '{"publicar": true, "visibilidade": "private", "entradas_nao_sensiveis": []}' >"$tmp/dsd-aut.json"; echo null >"$tmp/dsd-null.json"; echo '[1]' >"$tmp/dsd-lista.json"
+check CA18 "store destino --fatos: autorizada com o remoto inacessível sai com 7 (sem prova de ausência) e diz por quê; sem configuração começa local, com diagnóstico" \
+  "7 interromper remoto-inacessivel inacessivel sim|0 local remoto-inacessivel ok" \
+  "$(rc rr store destino --fatos "$tmp/dsd-h.json" --politica "$tmp/dsd-aut.json" --custodia "$cd_c" --repo "$dd/w") $(jq -r '[.decisao.destino,.decisao.diagnostico,.decisao.estado]|join(" ")' "$tmp/out") $(grep -q 'sem prova' "$tmp/err" && echo sim)|$(rc rr store destino --fatos "$tmp/dsd-h.json" --politica "$tmp/dsd-null.json" --custodia "$cd_c" --repo "$dd/w") $(jq -r '[.decisao.destino,.decisao.diagnostico,.decisao.politica]|join(" ")' "$tmp/out")"
+jq '.origem="local"' "$tmp/dsd-h.json" >"$tmp/dsd-forjado.json"
+jq '.fase="reserva"|.decisao.destino="interromper"' "$tmp/dsd-h.json" >"$tmp/dsd-int.json"
+jq '.decisao.remoto="/outro.git"' "$tmp/dsd-h.json" >"$tmp/dsd-outro.json"
+check CA18 "store destino: uso errado sai com 2 (sem argumentos, --fatos sem --politica, origem que não bate com os fatos, decisão que interrompeu, remoto que não é o origin, política fora do formato)" \
+  "2 2 2 2 2 2" \
+  "$(rc rr store destino --custodia "$cd_c") $(rc rr store destino --fatos "$tmp/dsd-h.json" --custodia "$cd_c") $(rc rr store destino --fatos "$tmp/dsd-forjado.json" --politica "$tmp/dsd-null.json" --custodia "$cd_c") $(rc rr store destino --fatos "$tmp/dsd-int.json" --politica "$tmp/dsd-null.json" --custodia "$cd_c") $(rc rr store destino --fatos "$tmp/dsd-outro.json" --politica "$tmp/dsd-null.json" --custodia "$cd_c") $(rc rr store destino --fatos "$tmp/dsd-h.json" --politica "$tmp/dsd-lista.json" --custodia "$cd_c")"
+check CA18 "store destino só lê: nenhuma reserva, envelope ou âncora na custódia depois das leituras" "0" \
+  "$(find "$cd_c/fabrica" -name '*.json' \( -path '*/reservas/*' -o -path '*/local/*' -o -name 'ancora-*' \) 2>/dev/null | wc -l | tr -d ' ')"
+
 echo
 echo "$((total - failures))/$total verificações passaram"
 [[ $failures -eq 0 ]]

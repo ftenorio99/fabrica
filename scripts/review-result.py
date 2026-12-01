@@ -29,6 +29,9 @@ Subcomandos:
   store reserve --retomar --issue <n> --serie <branch> --nonce <n> [--artefato achado|ausente|ambiguo --bruto <arquivo>]
   store put --reserva <nonce> --entrada <review_input> [--bruto <arquivo>]   (a reserva precisa estar concluida)
   store reconcile --issue <n> --serie <branch> --nonce <n> --motivo <texto>   (só o usuário: o hook protect-main.sh a recusa ao agente)
+  store destino --issue <n> --serie <branch> [--remoto <url do origin>] [--custodia <dir>]   (só lê: onde a série nasceu)
+  store destino --fatos <saída anterior> --politica <politica_publicacao> [--repo <wt>] [--custodia <dir>]
+                (decide o destino da tentativa; com a saída do passo 3, refaz a decisão na persistência)
 
 Sem --remoto, o store usa só o registro local da custódia (<git common dir>/fabrica).
 Com --remoto, nesta subentrega, só aceita um repositório bare local (file:// ou caminho). A publicação
@@ -4803,6 +4806,265 @@ def _historico_store(raiz, a):
     return envs, None
 
 
+# ---------------------------------------------------------------------------
+# Destino da série (D11, D17 da SPEC-262): onde a série nasceu e onde a tentativa vai
+#
+# Uma série continua no destino em que nasceu: o registro local (`local`) ou o remoto
+# (o espelho `origem-<hex>` guarda a numeração dele). As provas são só as que a custódia
+# já guarda: envelopes do registro local (conferidos contra a âncora), envelopes do
+# espelho, reservas e a leitura do remoto. Uma reserva não diz o destino (ela é da série);
+# a ausência de envelope não é ausência de histórico; a falha de leitura do remoto não
+# prova nada, nem presença nem ausência. A decisão não dá autoridade nem posse: ela só
+# escolhe onde a tentativa deste clone é registrada, e a dúvida interrompe ou restringe.
+# ---------------------------------------------------------------------------
+
+ORIGENS_SERIE = ("nova", "local", "local-sem-envelope", "remoto", "indeterminada", "conflito",
+                 "destino-incompativel", "pendente", "invalida")
+SITUACOES_REMOTO = ("ausente", "presente", "inacessivel", "invalido", "transporte-indisponivel", "recusado")
+FASES_DESTINO = ("historico", "reserva", "persistencia")
+RE_ESPELHO = re.compile(r"^origem-[0-9a-f]{16}$")
+
+
+def _estado_do_codigo(codigo):
+    return {EXIT_CORROMPIDO: "corrompido", EXIT_REESCRITO: "reescrito", EXIT_DESATUALIZADO: "desatualizado",
+            EXIT_SEM_ANCORA: "sem-ancora"}.get(codigo, "inacessivel")
+
+
+def _espelhos_da_serie(raiz, issue, serie):
+    """{destino: envelopes} de cada espelho `origem-<hex>` da série no registro local."""
+    fd = _abrir_dir_seguro(raiz, ["fabrica", "revisoes", f"issue-{issue}", f"serie-{codificar_serie(serie)}"])
+    try:
+        nomes = sorted(n for n in os.listdir(fd) if RE_ESPELHO.match(n))
+    finally:
+        os.close(fd)
+    return {n: ler_locais(raiz, issue, serie, n) for n in nomes}
+
+
+def ler_fatos_destino(raiz, issue, serie, url):
+    """Os fatos que decidem o destino, só por leitura (dentro da trava da série)."""
+    fatos = {"local": {"envelopes": 0, "codigo": None}, "espelho": {"atual": 0, "outros": 0},
+             "reservas": {"total": 0, "abertas": 0}, "remoto": {"situacao": None, "codigo": None}}
+    with trava_serie(raiz, issue, serie):
+        real, envs_remoto = None, []
+        if not url or not (url.startswith("file://") or url.startswith("/")):
+            fatos["remoto"]["situacao"] = "transporte-indisponivel"
+        else:
+            try:
+                real = validar_remoto(url)
+                _, _, tip, arquivos = abrir_remoto(raiz, url)
+                envs_remoto = envelopes_da_serie(arquivos, issue, serie)
+                conferir_historico_ancorado(raiz, issue, serie, destino_local(real), envs_remoto, tip, True)
+                fatos["remoto"]["situacao"] = "presente" if envs_remoto else "ausente"
+            except Falha as f:
+                sit = {EXIT_NAO_AUTORIZADO: "recusado", EXIT_INACESSIVEL: "inacessivel",
+                       EXIT_GIT: "inacessivel"}.get(f.codigo, "invalido")
+                fatos["remoto"] = {"situacao": sit, "codigo": f.codigo}
+                if real is None and sit != "recusado":
+                    # o espelho deste origin tem a mesma chave do validar_remoto, mesmo sem acesso a ele
+                    real = os.path.realpath(url[len("file://"):] if url.startswith("file://") else url)
+        try:
+            locais = ler_locais(raiz, issue, serie)
+            conferir_historico_ancorado(raiz, issue, serie, "local", locais)
+            espelhos = _espelhos_da_serie(raiz, issue, serie)
+            reservas = ler_reservas(raiz, issue, serie)
+        except Falha as f:
+            fatos["local"]["codigo"] = f.codigo
+            return fatos
+        atual = destino_local(real) if real else None
+        fatos["local"]["envelopes"] = len(locais)
+        fatos["espelho"]["atual"] = len(espelhos.get(atual, []))
+        fatos["espelho"]["outros"] = sum(len(v) for k, v in espelhos.items() if k != atual)
+        fatos["reservas"]["total"] = len(reservas)
+        fatos["reservas"]["abertas"] = sum(1 for r in reservas if r["estado"] in RESERVA_ABERTA)
+        # reserva fechada com envelope declarado: o envelope precisa estar no registro local ou num espelho
+        guardados = {sha256_hex(canonico(e)) for e in locais + [e for v in espelhos.values() for e in v]}
+        if any(r["estado"] == "fechada" and r["envelope_sha256"] and r["envelope_sha256"] not in guardados
+               for r in reservas):
+            fatos["local"]["codigo"] = EXIT_CORROMPIDO
+    return fatos
+
+
+def origem_da_serie(fatos):
+    """Função pura: de onde a série é, pelos fatos. Só envelope prova destino; a reserva
+    sozinha prova histórico (a numeração continua) e não o destino."""
+    loc, esp, res, rem = fatos["local"], fatos["espelho"], fatos["reservas"], fatos["remoto"]["situacao"]
+    if loc["codigo"] is not None:
+        return "invalida"
+    if loc["envelopes"] and (esp["atual"] or esp["outros"] or rem == "presente"):
+        return "conflito"
+    if loc["envelopes"]:
+        return "local"
+    if esp["outros"]:
+        return "destino-incompativel"
+    if esp["atual"]:
+        # o remoto que perdeu a série que o espelho guarda não concorda com ele; sem leitura, vale o espelho
+        return "conflito" if rem == "ausente" else "remoto"
+    if res["abertas"]:
+        return "pendente"
+    if res["total"]:
+        if rem == "presente":
+            return "conflito"
+        return "indeterminada" if rem in ("inacessivel", "invalido") else "local-sem-envelope"
+    if rem == "presente":
+        return "remoto"
+    return "indeterminada" if rem in ("inacessivel", "invalido") else "nova"
+
+
+def classificar_politica(pol, config_existe):
+    """(classe, causa) da politica_publicacao resolvida: `nao-pedida`, `autorizada`,
+    `incompativel` ou `indeterminada` (D11: configuração presente e fora do formato, ou
+    visibilidade que o gh não informou)."""
+    if isinstance(pol, dict):
+        if pol.get("publicar") is not True:
+            return "nao-pedida", None
+        vis = pol.get("visibilidade")
+        if vis == "private":
+            return "autorizada", None
+        if vis == "desconhecida":
+            return "indeterminada", "visibilidade-desconhecida"
+        return "incompativel", "visibilidade-incompativel"
+    if config_existe:
+        return "indeterminada", "configuracao-ilegivel"
+    return "nao-pedida", None
+
+
+def _decisao(destino, remoto, politica, autoriza, diagnostico, estado=None, saida=EXIT_OK):
+    return {"destino": destino, "remoto": remoto, "politica": politica, "autoriza": autoriza,
+            "diagnostico": diagnostico, "estado": estado, "saida": saida}
+
+
+def decidir_destino(origem, fatos, url, classe=None, causa=None, anterior=None):
+    """Função pura. Sem política (preparação): o destino da leitura dos passos 1 e 2.
+    Com política (passo 3): o destino da tentativa. Com a decisão do passo 3 (`anterior`,
+    persistência): a mesma tentativa, que só pode trocar o remoto pelo registro local."""
+    rem = fatos["remoto"]["situacao"]
+    politica = "indeterminada" if classe == "indeterminada" else "ok"
+    autoriza = classe == "autorizada"
+    if origem in ("invalida", "conflito", "destino-incompativel", "pendente"):
+        estado, diag = {"invalida": (_estado_do_codigo(fatos["local"]["codigo"]), "custodia-invalida"),
+                        "conflito": ("ambiguo", "conflito-de-historico"),
+                        "destino-incompativel": ("ambiguo", "destino-incompativel"),
+                        "pendente": ("pendente", "reserva-aberta")}[origem]
+        return _decisao("interromper", None, politica, autoriza, diag, estado, SAIDA_DO_ESTADO[estado])
+    if classe is None:
+        return _decisao("remoto", url, politica, False, None) if origem == "remoto" \
+            else _decisao("local", None, politica, False, None)
+    if anterior is not None:
+        return _decidir_na_persistencia(origem, url, politica, autoriza, causa, anterior)
+    if origem == "remoto":
+        if autoriza:
+            return _decisao("remoto", url, politica, True, None)
+        return _decisao("interromper", None, politica, False, "serie-publicada-sem-autorizacao",
+                        None, EXIT_NAO_AUTORIZADO)
+    if origem in ("local", "local-sem-envelope"):
+        return _decisao("local", None, politica, autoriza, "serie-iniciada-no-registro-local" if autoriza else causa)
+    if origem == "nova":
+        if not autoriza:
+            return _decisao("local", None, politica, False, causa)
+        if rem == "ausente":
+            return _decisao("remoto", url, politica, True, None)
+        return _decisao("local", None, politica, True,
+                        "destino-recusado" if rem == "recusado" else "transporte-indisponivel")
+    # indeterminada: nem o registro local nem o remoto provam a origem
+    diag_remoto = "remoto-inacessivel" if rem == "inacessivel" else "remoto-invalido"
+    if autoriza:
+        codigo = fatos["remoto"]["codigo"]
+        estado = "inacessivel" if rem == "inacessivel" else _estado_do_codigo(codigo)
+        return _decisao("interromper", None, politica, True, diag_remoto, estado, SAIDA_DO_ESTADO[estado])
+    return _decisao("local", None, politica, False, causa or diag_remoto)
+
+
+def _decidir_na_persistencia(origem, url, politica, autoriza, causa, ant):
+    """A política da entrada do `put` só restringe: o remoto da tentativa vira registro
+    local quando a autorização caiu (série nova), a autorização nova não publica esta
+    tentativa, e a política indeterminada vale para o resto da rodada."""
+    diag, transicao = ant["diagnostico"], None
+    destino, remoto = ant["destino"], ant["remoto"]
+    if destino == "remoto" and origem != "remoto" and not autoriza:
+        destino, remoto, transicao = "local", None, "politica-revogada-na-rodada"
+    elif destino == "local" and autoriza and not ant["autoriza"]:
+        transicao = "politica-autorizada-na-rodada" if origem in ("nova", "indeterminada") \
+            else "serie-iniciada-no-registro-local"
+    if ant["politica"] == "indeterminada":
+        politica = "indeterminada"
+    elif politica == "indeterminada":
+        diag = causa
+    return _decisao(destino, remoto, politica, autoriza, transicao or diag)
+
+
+def _config_publicacao_existe(repo):
+    proc = subprocess.run(["git", "-C", repo, "cat-file", "-e", "origin/main:.fabrica/revisoes.json"],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env_git())
+    return proc.returncode == 0
+
+
+def _ler_saida_destino(caminho):
+    """A saída anterior do `store destino` (arquivo da sessão). Fora do formato: uso."""
+    try:
+        d = carregar_arquivo(caminho, MAX_OBJETO)
+    except ErroJson as e:
+        raise Falha(EXIT_USO, f"--fatos: {e.codigo}")
+    try:
+        fat, dec = d["fatos"], d["decisao"]
+        ok = (d["kind"] == "review_destino" and d["version"] == 1 and d["fase"] in ("historico", "reserva")
+              and isinstance(d["issue"], int) and isinstance(d["serie"], str)
+              and (d["origem_url"] is None or isinstance(d["origem_url"], str))
+              and d["origem"] in ORIGENS_SERIE and d["origem"] == origem_da_serie(fat)
+              and fat["remoto"]["situacao"] in SITUACOES_REMOTO
+              and dec["destino"] in ("local", "remoto", "interromper") and dec["politica"] in ("ok", "indeterminada")
+              and isinstance(dec["autoriza"], bool) and (dec["remoto"] is None or dec["remoto"] == d["origem_url"]))
+    except (KeyError, TypeError):
+        ok = False
+    if not ok:
+        raise Falha(EXIT_USO, "--fatos não é uma saída do store destino")
+    if dec["destino"] == "interromper":
+        raise Falha(EXIT_USO, "--fatos: a decisão anterior interrompeu a rodada")
+    return d
+
+
+def _store_destino(a, raiz):
+    if a.fatos:
+        if not a.politica:
+            raise Falha(EXIT_USO, "store destino --fatos pede --politica")
+        ant = _ler_saida_destino(a.fatos)
+        try:
+            pol = carregar_bytes(open(a.politica, "rb").read(MAX_OBJETO + 1), MAX_OBJETO)
+        except (OSError, ErroJson):
+            raise Falha(EXIT_USO, "--politica ilegível")
+        if pol is not None and not isinstance(pol, dict):
+            raise Falha(EXIT_USO, "--politica deve ser a politica_publicacao (objeto ou null)")
+        classe, causa = classificar_politica(pol, _config_publicacao_existe(a.repo))
+        issue, serie, url, fatos, origem = ant["issue"], ant["serie"], ant["origem_url"], ant["fatos"], ant["origem"]
+        fase = "reserva" if ant["fase"] == "historico" else "persistencia"
+        dec = decidir_destino(origem, fatos, url, classe, causa, ant["decisao"] if fase == "persistencia" else None)
+    else:
+        if a.issue is None or not a.serie:
+            raise Falha(EXIT_USO, "store destino pede --issue e --serie (ou --fatos)")
+        issue, serie, url, fase = a.issue, a.serie, a.remoto or None, "historico"
+        fatos = ler_fatos_destino(raiz, issue, serie, url)
+        origem = origem_da_serie(fatos)
+        dec = decidir_destino(origem, fatos, url)
+    print(json.dumps({"kind": "review_destino", "version": 1, "fase": fase, "issue": issue, "serie": serie,
+                      "origem_url": url, "origem": origem, "fatos": fatos, "decisao": dec},
+                     ensure_ascii=False, indent=2))
+    if dec["destino"] == "interromper":
+        print({"serie-publicada-sem-autorizacao": "a série já foi publicada no origin e a política resolvida não "
+               "autoriza publicar: o registro local não continua a série sem misturar as numerações; nada é "
+               "reservado nem publicado (11)",
+               "conflito-de-historico": "a série tem histórico em mais de um destino: nada escolhe um deles; os "
+               "registros ficam como estão",
+               "destino-incompativel": "a série foi publicada num remoto que não é o origin configurado: nada "
+               "continua a série em outro destino",
+               "reserva-aberta": "a série tem reserva aberta: só a recuperação da reserva ou a reconciliação "
+               "humana a fecha",
+               "custodia-invalida": "a custódia da série não passou na conferência",
+               "remoto-inacessivel": "a política autoriza publicar, mas o remoto não pôde ser lido: sem prova de "
+               "que a série não existe nele, nada é reservado",
+               "remoto-invalido": "a política autoriza publicar, mas o histórico do remoto não passou na "
+               "conferência: nada é reservado"}[dec["diagnostico"]], file=sys.stderr)
+    return dec["saida"]
+
+
 def _guardar_recusado(raiz, entrada, remoto, real, lacuna, tentativa=None, inicio=None):
     """Guarda só o registro mínimo (D12) e sai com 5. Sem identidades seguras,
     ou com lacuna, ou se a escrita falhar, nada é fabricado: o avanço fica
@@ -5094,6 +5356,8 @@ def cmd_store(a):
         return _store_put(a, raiz)
     if a.acao in ("reserve", "reconcile"):
         return _store_reserva(a, raiz)
+    if a.acao == "destino":
+        return _store_destino(a, raiz)
     if a.acao == "snapshot":
         man = produzir_snapshot(raiz, a.issue, a.serie, a.remoto, a.saida)
         print(json.dumps({"estado": man["estado"], "motivos": man["motivos"], "marca_dagua": man["marca_dagua"],
@@ -5175,7 +5439,9 @@ def main(argv=None):
     s.add_argument("--tokens", type=int)
     s.add_argument("--fonte-tokens")
     st = sub.add_parser("store")
-    st.add_argument("acao", choices=("put", "get", "latest", "list", "snapshot", "reserve", "reconcile"))
+    st.add_argument("acao", choices=("put", "get", "latest", "list", "snapshot", "reserve", "reconcile",
+                                       "destino"))
+    st.add_argument("--fatos")
     st.add_argument("--entrada")
     st.add_argument("--bruto")
     st.add_argument("--parcial", action="store_true")
@@ -5215,7 +5481,10 @@ def main(argv=None):
             elif not a.entrada:
                 say("store reserve exige --entrada (ou --retomar/--marcar com --nonce)")
                 return EXIT_USO
-        if a.acao not in ("put", "reserve", "reconcile") and not (a.issue and a.serie):
+        if a.acao == "destino" and not ((a.fatos and a.politica) or (a.issue and a.serie and not a.fatos)):
+            say("store destino exige --issue e --serie, ou --fatos e --politica")
+            return EXIT_USO
+        if a.acao not in ("put", "reserve", "reconcile", "destino") and not (a.issue and a.serie):
             say("store latest|get|list|snapshot exigem --issue e --serie")
             return EXIT_USO
         if a.acao == "snapshot" and not a.saida:

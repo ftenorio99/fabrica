@@ -70,7 +70,17 @@ São três coisas diferentes:
 No `store put`, o `--politica` é a `politica_publicacao` da própria entrada que o `put` recebe, nunca um arquivo montado à parte. Na linha de comando, o `store put --remoto` sem `--politica`, ou com uma que não autoriza, sai com 11 e nada é publicado.
 
 #### Registro local e publicação
-O registro local não depende da publicação (D11 e D17 da SPEC-262). A coordenação decide a publicação no passo 3, pela política resolvida, e a refaz no passo 6 com a entrada que o `put` recebe:
+O registro local não depende da publicação (D11 e D17 da SPEC-262). Um comando só decide o destino, o `store destino` do núcleo. Na preparação, ele só lê e diz onde a série nasceu. No passo 3, junta essa origem com a política resolvida. No passo 6, refaz a decisão com a entrada que o `put` recebe.
+
+Só um envelope prova o destino de uma série. Os envelopes do registro local, conferidos contra a âncora, provam que ela é local; os do espelho do `origin`, ou do próprio `origin`, provam que é remota. Uma reserva prova que a série já começou, e a numeração continua a partir dela, mas não diz o destino. Uma falha ao ler o `origin` não prova nada, nem que a série está lá nem que não está. Com isso, a origem da série é uma destas:
+- **série local:** continua local, mesmo com o `origin` inacessível ou `https`, e mesmo que a política passe a pedir publicação;
+- **série local sem envelope:** só reservas fechadas (por exemplo, uma tentativa que você reconciliou) e um `origin` que não pode ter a série. Continua local, na tentativa seguinte;
+- **série remota:** continua no remoto. Se o `origin` estiver inacessível, a rodada do núcleo para no snapshot e não muda para o registro local;
+- **série nova:** sem nada no clone, e com um `origin` que não pode ter a série. A política decide entre o remoto e o registro local;
+- **origem indeterminada:** nada no clone prova a origem, e o `origin` está inacessível ou tem histórico inválido. Sem a política que autoriza, a operação fica restrita ao registro local, com o diagnóstico `remoto-inacessivel` ou `remoto-invalido`; esse registro não prova que outro clone não tenha a série no remoto. Com a política que autoriza, a rodada do núcleo para sem reserva;
+- **conflito, destino incompatível, reserva aberta ou custódia inválida:** a rodada do núcleo para na preparação, com o estado equivalente do snapshot (`ambiguo`, `pendente` ou o da conferência). Os registros ficam como estão, e nenhum destino é escolhido por preferência. A resolução de um conflito entre clones está fora desta versão.
+
+A publicação, por situação:
 
 | Situação | Registro local | Publicação | Diagnóstico |
 |---|---|---|---|
@@ -81,6 +91,9 @@ O registro local não depende da publicação (D11 e D17 da SPEC-262). A coorden
 | A política autoriza, e o `origin` é `https` | sim | não: a obrigação não foi cumprida | `transporte-indisponivel` |
 | A política autoriza, e o núcleo recusa o `origin` (por exemplo, `%` no caminho) | sim | não: a obrigação não foi cumprida | `destino-recusado` |
 | A política autoriza, numa série que nasceu no registro local | sim | não: a obrigação não foi cumprida | `serie-iniciada-no-registro-local` |
+| Numa série local, a política passou a autorizar durante a rodada | sim | não, nesta tentativa | `serie-iniciada-no-registro-local` |
+| Origem indeterminada, sem a política que autoriza | sim | não | `remoto-inacessivel` ou `remoto-invalido` (ou a causa da política) |
+| Origem indeterminada, com a política que autoriza | não | não | a rodada do núcleo para com o estado do remoto (por exemplo, `inacessivel`), sem reserva |
 | A política autoriza, numa série nova, com o `origin` bare local | no espelho do remoto, depois do push | sim | nenhum |
 | Numa série nova, a política deixou de autorizar durante a rodada | sim | não; nunca com a autorização velha | `politica-revogada-na-rodada` |
 | Numa série nova, a política passou a autorizar durante a rodada | sim | não, nesta tentativa | `politica-autorizada-na-rodada` |
@@ -111,7 +124,7 @@ A diferença está no que existe hoje: o envelope tem caminho de publicação no
 ### O que ainda não está comprovado
 - A linha de comando só aceita como `--remoto` um repositório bare local (`file://` ou caminho absoluto). O transporte `https` real é recusado com 11 até uma prova operacional autorizada: o destino controlado acima existe só como contrato offline, com transporte simulado.
 - Por isso, num projeto com `origin` no GitHub, o ponteiro sai sempre `local`, e a recuperação entre sessões funciona só na mesma máquina. Com `"publicar": true`, a rodada fica no registro local e o comentário diz `transporte-indisponivel`: a obrigação de publicação não foi cumprida, e isso nunca aparece como publicado.
-- Uma série não troca de destino: a que nasceu local continua local mesmo quando a política passa a autorizar, e a que nasceu publicada para o núcleo se a política deixa de autorizar. Migrar uma série entre os dois destinos não existe nesta versão.
+- Uma série não troca de destino: a que nasceu local continua local mesmo quando a política passa a autorizar, e a que nasceu publicada para o núcleo se a política deixa de autorizar. Migrar uma série entre os dois destinos não existe nesta versão. Também não há sincronização nem reconciliação entre destinos: um conflito de histórico só para a rodada do núcleo e fica para você resolver.
 - A publicação das reservas está pendente, como acima.
 
 ## Reserva aberta e reconciliação
