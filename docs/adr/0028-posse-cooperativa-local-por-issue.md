@@ -8,12 +8,13 @@ O [ADR 0014](0014-uma-worktree-por-issue.md) separa worktrees por issue e permit
 
 ## Decisão
 
-Representar a posse local por diretório comum canônico do Git e issue, com persistência transacional em SQLite e geração nova a cada aquisição ou transferência. A expiração retira a autorização de escrita e mantém a reserva. A transferência exige reconciliação explícita do mantenedor e comparação da geração anterior. Um registro indisponível ou incompatível impede nova mutação.
+Derivar uma única autoridade do diretório comum canônico do Git e consumir a autorização de inicialização sem substituir uma ativação existente. Nessa autoridade, representar a posse por issue, com persistência transacional em SQLite e geração nova a cada aquisição ou transferência. A expiração no mesmo boot retira a autorização de escrita e mantém a reserva para uma eventual transferência após reconciliação. Registro ou referência temporal indeterminados impedem mutações.
 
 ## Alternativas consideradas
 
 | Alternativa | Limitação |
 |---|---|
+| Raiz de estado escolhida a cada chamada | Permite que bases independentes concedam posse para a mesma issue no mesmo diretório comum. |
 | Aquisição após expiração ou fim do processo | Permite trocar de escritor antes de reconciliar a geração e o trabalho local. |
 | Arquivo de estado com trava exclusiva | Exige um protocolo próprio de gravação, validação e retomada para as mesmas garantias. |
 | Coordenador obrigatório para todas as escritas | Altera a arquitetura dos fluxos nativos e excede a prova local. |
@@ -22,4 +23,5 @@ Representar a posse local por diretório comum canônico do Git e issue, com per
 
 - A entrega A prova o protocolo em fixtures descartáveis. A entrega B exercita o mesmo contrato sob falhas de persistência e relógio, além da continuidade experimental.
 - A implementação é interna e opt-in. A decisão sobre uso operacional, contenção técnica ou efeitos remotos fica em um portão posterior.
+- Quando a confirmação transacional faltar, o helper encerra a operação e permite consulta independente. O chamador cooperativo suspende suas mutações até reconciliar o resultado.
 - Os pontos de entrada nativos e a worktree definida pelo ADR 0014 continuam sendo o ponto de operação de cada etapa. O contrato de posse só arbitra participantes que o consultam e o respeitam.
