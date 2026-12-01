@@ -22,7 +22,7 @@ Em `sombra` e `concordancia`, o comentário `<!-- fabrica:revisar -->` traz linh
 - **`**Gate (sombra):** …`:** o que o gate decidiria, e se isso diverge da regra de antes. Em `sombra`, a divergência é só informação, mas é ela que mostra se a `concordancia` está pronta.
 - **`**Núcleo (sombra):** indisponível — …`:** o núcleo falhou nesta rodada. A revisão segue como antes.
 
-Quando o revisor termina mas o bloco JSON não pode ser extraído da transcrição (formato não reconhecido, bloco ausente ou repetido), o núcleo registra a tentativa como inválida (`malformado`, motivo `execucao-sem-bruto`), desde que a execução esteja comprovada: a sessão, a rodada e o encerramento da chamada. Essa tentativa não autoriza nada e não chama o revisor de novo. Sem a comprovação, a rodada fica pendente e o núcleo fica indisponível na série até a reconciliação, que só você pode fazer (`review-result.py store reconcile`; o agente é barrado).
+Quando o revisor termina mas o bloco JSON não pode ser extraído da transcrição (formato não reconhecido, bloco ausente ou repetido), o núcleo registra a tentativa como inválida (`malformado`, motivo `execucao-sem-bruto`), desde que a execução esteja comprovada: a sessão, a rodada e o encerramento da chamada. Essa tentativa não autoriza nada e não chama o revisor de novo. Sem a comprovação, a rodada fica pendente e o núcleo fica indisponível na série até a reconciliação, que só você pode fazer (seção "Reserva aberta e reconciliação", abaixo).
 
 O corpo do PR mostra os achados com ID, estado e SHA, pela projeção sanitizada do Review Result. Os IDs se mantêm entre rodadas: o `A2` da rodada 1 é o mesmo `A2` da rodada 2, agora `resolvido` ou ainda `aberto`.
 
@@ -31,7 +31,152 @@ Antes de aplicar `pronto-revisao`, a revisão relê o que pode ter mudado depois
 
 Uma mudança feita nos segundos entre essas duas leituras pode conviver com a label até a próxima execução. Confira o `/fabrica:status` antes do merge, como sempre ([Revisar um PR](revisar-pr.md#antes-do-merge)).
 
-## Limites
-- Os três harnesses (Claude Code, OpenCode e Antigravity) continuam com o suporte da evidência de execução `nao-comprovado`: as provas nativas autenticadas ainda não foram feitas.
-- As reservas de rodada ficam só no clone local. A publicação delas, que deixaria outro clone ver uma rodada em andamento, está pendente.
-- A `concordancia` não está ligada em nenhum projeto.
+## Onde a rodada fica: custódia local e publicação
+Cada tentativa vira um envelope `review_attempt`, o registro estruturado e sanitizado da rodada. Ele sempre fica no seu clone e só sai dele quando todas as condições da política valem juntas. Na dúvida, nada é publicado, e o registro local continua valendo.
+
+### O que fica sempre local
+A custódia fica em `<git common dir>/fabrica/`, com permissão 0700 nas pastas e 0600 nos arquivos. Os brutos vão para `revisoes-brutos/`; os envelopes, as reservas, a âncora de cada série e os arquivos laterais de cada reserva, para `revisoes/`. Nunca saem do clone:
+- a saída bruta do revisor e a cópia da transcrição da sessão (`<nonce>.artefato`);
+- a classificação e a evidência de execução custodiadas (`<nonce>.classificacao` e `<nonce>.execucao`);
+- o motivo de uma reconciliação (`<nonce>.motivo`);
+- a âncora da série (a marca d'água do histórico);
+- variáveis de ambiente e o conteúdo, o hash ou o tamanho de entradas ignoradas sensíveis, como o `.env`.
+
+No runner descartável do dispatcher, a custódia some no fim do job.
+
+### Quando o envelope pode ser publicado
+O destino é a branch órfã `fabrica-revisoes` do `origin`. Um commit por tentativa, com um único arquivo `issue-<nº>/serie-<branch>/r<NNN>/t<NNN>-<head>.json` e o SHA-256 dele na mensagem. A branch não muda o head do PR e não entra na `main`. Ela serve para outro clone, outra máquina ou o dispatcher acharem o histórico e para detectar reescrita.
+
+A publicação exige tudo isto ao mesmo tempo:
+- **política do projeto:** `.fabrica/revisoes.json` em `origin/main`, com `"publicar": true`. A política da branch do PR é ignorada, para o próprio PR não liberar a publicação;
+- **repositório `private`:** a visibilidade e o `id` vêm do `gh api repos/<dono>/<repo>` no momento do push e precisam bater com os da entrada. Erro de leitura não vale como `private`;
+- **destino:** o `origin` é `https://github.com/<dono>/<repo>` (com ou sem `.git`), sem renomeação nem redirecionamento, e o push vai só para `refs/heads/fabrica-revisoes`, sem force e sem tags;
+- **git controlado:** sem configuração global nem de sistema, sem hooks e só com o credential helper do `gh` para o `github.com`;
+- **confirmação:** depois do push, o `git ls-remote` precisa mostrar o commit no ref. Sem isso, a falha é `publicacao-nao-confirmada` (saída 6).
+
+Qualquer condição que falta deixa a publicação de fora (saída 11 ou 6), sem afetar o registro local. O `review-input.py build` monta a `politica_publicacao` da entrada com o arquivo de `origin/main` e a visibilidade lida do `gh`. Arquivo ausente, ilegível ou sem o `publicar` booleano dá `null`, e o núcleo não publica. O formato do arquivo, com valores de exemplo:
+
+```json
+{"publicar": true, "entradas_nao_sensiveis": ["<glob de uma entrada ignorada que pode ter hash>"]}
+```
+
+Na linha de comando, o `store put --remoto` exige também `--politica <arquivo>` com `publicar: true` e `visibilidade: private`. Sem ele, sai com 11 e nada é publicado.
+
+### O que a projeção pode mostrar
+A projeção do Review Result, no comentário e no corpo do PR, sai só pelo `render` sanitizado. O núcleo nunca publica o bruto nem o Markdown do revisor.
+- IDs, estados, severidades, categorias, SHAs, códigos, contagens e caminhos do repositório saem sempre.
+- O texto livre sai redigido (e-mail, IP, URL fora do repositório e caminho absoluto). Um padrão de segredo recusa a tentativa, que vira só o registro mínimo `recusado-confidencialidade`.
+- Fora de um repositório `private` com política, o texto dos achados `seguranca` vira `<restrito>`, e a saída de comando vira só o código, o tamanho e o SHA-256.
+
+A coordenação chama o `render` sem `--politica`, então a projeção no PR sai sempre pelo lado restritivo, mesmo num repositório privado. Em `sombra`, o Markdown do revisor continua indo para o PR pelo fluxo de antes, com o risco de sempre.
+
+### Envelopes e reservas
+A reserva é o registro de que uma tentativa começou. Ela só tem identidades: issue, série, rodada, tentativa, nonce, estado, o instante do lançamento e o SHA-256 do envelope que a fechou. Pelo contrato, ela segue a mesma política dos envelopes, e o motivo da reconciliação nunca entra no formato publicado.
+
+A diferença está no que existe hoje: o envelope tem caminho de publicação no `store put`; a reserva, não. A publicação das reservas está pendente (D41 da SPEC-262). Ela existe só como contrato testado offline, e nenhum comando a executa. Então outro clone não vê uma tentativa em andamento, e a continuidade entre clones não está comprovada.
+
+### O que ainda não está comprovado
+- A linha de comando só aceita como `--remoto` um repositório bare local (`file://` ou caminho absoluto). O transporte `https` real é recusado com 11 até uma prova operacional autorizada: o destino controlado acima existe só como contrato offline, com transporte simulado.
+- Por isso, num projeto com `origin` no GitHub, o ponteiro sai hoje sempre `local`, e a recuperação entre sessões funciona só na mesma máquina.
+- A publicação das reservas está pendente, como acima.
+
+## Reserva aberta e reconciliação
+A reserva é gravada antes de chamar o revisor e passa por `reservada`, `lancada`, `concluida`, `persistindo`, `persistida` e `fechada`. Uma interrupção deixa a reserva no último estado gravado, e enquanto ela estiver aberta a série não avança: o `store snapshot` sai com 12 (`pendente`), e um novo `store reserve` recusa com 12.
+
+### Quando a reserva fica aberta
+A própria coordenação retoma o que tem artefato: `reservada` e `lancada` com o artefato achado, pelo `store reserve --retomar`; `concluida` e `persistindo`, pelo `store put --reserva`, sem chamar o revisor de novo; e `persistida`, que só fecha. Você não precisa fazer nada nesses casos.
+
+A reserva fica aberta, à espera da sua decisão, quando:
+- o revisor terminou, mas o bloco JSON não foi extraído e falta alguma condição da tentativa inválida sem bruto: artefato ausente, ambíguo, truncado ou ainda ativo; subagente sem retorno à sessão; leitura que falha; sessão, reserva ou atribuição divergentes. No OpenCode e no Antigravity essa conclusão não se aplica, e a reserva sempre fica aberta;
+- o `store put` saiu com 3, 6, 7, 8, 10 ou 11, ou com 5 sem o registro mínimo.
+
+### Como saber que é com você
+- Em `sombra`, a rodada em que a reserva ficou aberta traz `**Núcleo (sombra):** store put saiu com <código>` no comentário da revisão. A linha cita o `store put` mesmo quando o passo que falhou foi outro, como a conclusão que sai com 12. Nas rodadas seguintes da série, ela vira `**Núcleo (sombra):** indisponível — pendente`, até a reconciliação. O legado segue sem mudança.
+- Em `concordancia`, a issue fica `escalonado`, e nenhuma rodada nova começa até a reconciliação.
+
+O nonce está na mensagem de recusa do `store reserve` (`reserva aberta (<nonce>)`) e no nome do arquivo da reserva. Para ler sem mudar nada, liste a pasta das reservas da série. Nos caminhos, a branch aparece codificada: o que não é `a-z`, `0-9`, `-` ou `.` vira `_` mais o código hexadecimal, como `_2f` para `/`. Com valores fictícios (issue 42, branch `feat/42-exemplo`):
+
+```bash
+ls "$(git rev-parse --path-format=absolute --git-common-dir)/fabrica/revisoes/issue-42/serie-feat_2f42-exemplo/reservas/"
+jq . "$(git rev-parse --path-format=absolute --git-common-dir)/fabrica/revisoes/issue-42/serie-feat_2f42-exemplo/reservas/0123456789abcdef0123456789abcdef.json"
+```
+
+Uma reserva com `estado` diferente de `fechada` e de `abandonada` está aberta.
+
+### Como reconciliar
+A reconciliação é decisão sua. O hook `protect-main.sh` recusa o comando vindo do agente, então rode-o você mesmo, no clone ou na worktree do projeto. No Claude Code, use o prefixo `!`. Os valores abaixo são fictícios; troque cada `<…>` e cada exemplo pelos da sua série:
+
+```bash
+! python3 <diretório do plugin>/scripts/review-result.py store reconcile --issue 42 --serie feat/42-exemplo --nonce 0123456789abcdef0123456789abcdef --motivo "<por que a tentativa é abandonada>"
+```
+
+- `--issue`, `--serie` e `--nonce` (32 hexadecimais minúsculos) identificam a reserva. Sem `--custodia`, a custódia é a do clone em que você está.
+- `--motivo` é obrigatório: de 1 a 500 caracteres, sem caracteres de controle. Um padrão de segredo recusa com 5. O motivo fica só no clone, mas não escreva nele dados sensíveis.
+- Com sucesso, a saída é 0 e um JSON com o nonce, `"estado": "abandonada"`, a rodada e a tentativa. Um nonce que não existe na série sai com 2; uma reserva já `fechada`, com 3. Repetir com o mesmo motivo não muda nada; com outro motivo, sai com 3.
+
+### O que `abandonada` quer dizer
+`abandonada` é um estado final. A reconciliação só fecha a reserva:
+- **não cria resultado:** nenhum envelope, nenhum gate e nenhuma autorização. A âncora e os envelopes não mudam. O registro é a própria reserva, mais o motivo local, e entra nas transições da contagem;
+- **não restaura nada:** nenhuma tentativa anterior da série volta a ser autorizável. Uma tentativa posterior na mesma rodada dá `tentativa-superada` à anterior, uma rodada posterior dá `rodada-superada`, e outra reserva aberta dá `tentativa-pendente`. Só uma rodada nova e completa pode ser autorizada;
+- **não mexe no orçamento:** o total de correções da issue, o ciclo e as rodadas do legado continuam como estavam.
+
+O snapshot seguinte deixa de sair `pendente` por essa reserva e lista a tentativa em `abandonadas` e em `reconciliadas`, com o nonce e o motivo. A tentativa abandonada preenche a continuidade da rodada, e a próxima reserva da mesma rodada recebe o número seguinte: a numeração nunca reaproveita a abandonada.
+
+## Proteção da branch `fabrica-revisoes`
+A fábrica não promete imutabilidade da `fabrica-revisoes`. Ela detecta a reescrita e a corrupção, e cabe a você evitar que elas aconteçam.
+
+| Camada | O que existe |
+|---|---|
+| Exigido pela decisão (ADR 0027 e D17 da SPEC-262) | Push sem force, num único refspec, sem tags, conferido depois; um caminho existente com conteúdo diferente é conflito e nunca é sobrescrito; a recomendação de proteger a branch contra force push |
+| Implementado no `review-result.py` | Tudo da linha acima, testado só com `origin` bare local e `gh` simulado. A custódia guarda o último tip visto do remoto, e o snapshot o compara com o tip atual |
+| Depende do seu ambiente | Uma regra de proteção ou um ruleset no GitHub que barre force push e exclusão da `fabrica-revisoes`. A fábrica não a cria nem confere se existe, e a disponibilidade depende do plano e das permissões da conta |
+
+Os hooks do git da fábrica (`githooks/`) só protegem a `main` e a `master`. Nada no clone impede um `git push --force` manual para a `fabrica-revisoes` por quem tem escrita.
+
+### Diante de divergência ou falta de evidência
+O snapshot para sem decidir e diz o que viu:
+- **`reescrito` (saída 8):** o tip remoto sumiu depois de visto, ou não descende do tip anterior;
+- **`desatualizado` (13):** o tip remoto voltou para um ancestral do tip já visto;
+- **`corrompido` (4):** envelope adulterado, identidade divergente do caminho, tentativa ancorada que falta ou ponteiro publicado sem envelope;
+- **`inacessivel` (7):** o `fetch` falhou. A falta de leitura não vale como histórico vazio;
+- **`sem-ancora` (14):** há ponteiros ou envelopes conhecidos, mas não há âncora local. A perda da custódia nunca vira primeira rodada.
+
+Em `sombra`, isso aparece como `**Núcleo (sombra):** indisponível — <estado>`. Em `concordancia`, a issue fica `escalonado`, sem julgamento.
+
+### O que fica com você
+- Proteger a `fabrica-revisoes` contra force push e exclusão antes de ligar `publicar: true` num projeto.
+- Não reescrever nem apagar a branch, e não apagar a âncora ou a custódia para destravar uma série: isso não volta à primeira rodada, só troca o estado por `sem-ancora` ou `corrompido`.
+- Diante de `reescrito`, `corrompido` ou `desatualizado`, investigar a causa antes de decidir. O núcleo não decide por você.
+
+Hoje nenhum projeto publica na `fabrica-revisoes` (veja "O que ainda não está comprovado", acima), então essa proteção ainda não está em uso real.
+
+## Limites de confiança
+O núcleo é uma camada de verificação, não de isolamento. Ele protege contra erro, acidente e corrida, não contra quem controla a sua conta.
+- **Custódia local:** as permissões 0700 e 0600 e a abertura sem seguir links barram outros usuários da máquina, a corrupção, o truncamento acidental e uma coordenação que erra. Não barram um processo do mesmo usuário.
+- **Mesmo UID e mesma conta do GitHub:** você e o agente rodam com o mesmo usuário do sistema e a mesma credencial do `gh`. Um processo com eles pode reescrever, de forma coordenada, a custódia, a âncora e os comentários, e escrever um comentário que parece seu. A fábrica não distingue tecnicamente você do agente.
+- **Credencial do `gh`:** é a da sessão, e a fábrica não consegue limitá-la à `fabrica-revisoes`.
+- **Defesas, não isolamento:** a recusa do `store reconcile` pelo `protect-main.sh`, o push sem force e as permissões da custódia reduzem o erro e o atalho. Nenhuma delas impede um processo com o seu usuário e a sua credencial de agir por fora delas.
+- **O que a fábrica detecta:** envelope adulterado ou truncado, tentativa removida do histórico, ponteiro publicado sem envelope, reescrita ou recuo do remoto, reserva aberta, rodada ou tentativa superada, identidade divergente e spec divergente ou revogada.
+- **O que ela não garante:** a autenticidade diante de uma adulteração coordenada da custódia, da âncora e dos comentários; a autoria de um comentário da mesma conta; a ausência de force push sem a proteção do GitHub; e a detecção de uma tentativa cuja existência nunca chegou ao núcleo.
+- **Harnesses:** os três (Claude Code, OpenCode e Antigravity) continuam com o suporte da evidência de execução `nao-comprovado`, porque as provas nativas autenticadas ainda não foram feitas. O formato da transcrição do Claude Code não é contrato público: uma mudança nele deixa o núcleo indisponível, sem autorizar nada.
+- **Reservas:** ficam só no clone local, e a publicação delas está pendente, como acima.
+- **Sem autoridade em `sombra`:** nada do núcleo muda label, rodadas, orçamento ou `escalonado`. Um `**Gate (sombra):** pronto` é observação, não autorização. A `concordancia` não está ligada em nenhum projeto e só chega por um PR de ativação separado.
+
+## A identidade da spec aprovada
+O comentário `<!-- fabrica:spec -->` traz três linhas geradas pelo `review-input.py identidade-spec`, logo depois do push da spec ([`/fabrica:spec`](../../skills/spec/SKILL.md)). Com valores fictícios:
+
+```text
+**Commit:** `<commit completo, 40 hexadecimais>`
+**Blob:** `<blob completo da spec nesse commit>`
+**Permalink:** https://github.com/<dono>/<repo>/blob/<commit completo>/specs/SPEC-<nº>.md
+```
+
+- **Commit:** o commit da branch, já enviado ao remoto, em que a spec foi publicada. O script recusa uma spec com mudança sem commit ou um commit que ainda não foi enviado.
+- **Blob:** o objeto do git com o conteúdo exato da spec nesse commit. É ele que a revisão compara: o blob julgado e o blob da spec no head precisam ser iguais ao aprovado, ou o gate dá `spec-diverge`.
+- **Permalink:** o link fixo para a spec naquele commit, para você ler exatamente o texto que vai aprovar.
+
+**Relação com a sua aprovação:** o comentário é o pedido, não a aprovação. A aprovação é você aplicar `spec-aprovada`, um evento da timeline da issue feito por alguém com permissão `admin`, `maintain` ou `write`. A revisão liga o evento ao último comentário `fabrica:spec` criado antes dele, que não pode ter sido editado depois do evento. Remover a label, ou um `fabrica:spec` novo depois dela, dá `spec-nao-aprovada`. A seção de aprovação dentro da própria spec não conta: a branch não atesta a própria aprovação.
+
+**Identidades que não fecham:** um comentário só com o permalink tem o commit tirado do permalink e o blob tirado da spec nesse commit. Um commit e um permalink que apontam para commits diferentes, ou um blob que não é o da spec no commit citado, deixam o registro insuficiente. Nada é escolhido entre eles.
+
+**Comentários históricos insuficientes:** um `fabrica:spec` sem essas linhas (anterior a esta entrega, ou com link para a branch em vez do commit) não é completado depois. A revisão não deduz a identidade pelo horário nem pelo link da branch, e o gate dá `spec-indeterminada`. Em `sombra`, isso só aparece no `**Gate (sombra):**`. Para ter a identidade registrada, siga o caminho normal de ajuste da spec: remova `spec-aprovada`, rode `/fabrica:spec <nº> <ajuste>` e aprove de novo.
