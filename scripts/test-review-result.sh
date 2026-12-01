@@ -1600,6 +1600,91 @@ check CA15 "reconcile com padrão de segredo no motivo: 5, nada gravado" "5 nao"
 check CA15 "depois de reconciliar a tentativa 2, a próxima reserva da rodada aloca a 3 (a 2 fica queimada)" "0 3" \
   "$(rsm "$cK" 43 --marcar lancada >/dev/null; rr store reconcile --custodia "$cK" --issue 900 --serie "$serie" --nonce "$(nn 43)" --motivo "falha" >/dev/null 2>&1; rc rs "$cK" --entrada "$(rent 2 null 44)") $(jq -r .tentativa "$tmp/out")"
 
+echo "== SPEC-262 L1: a reconciliação chega à projeção e a 'Para a sua revisão' (D13, CA15, D17)"
+# Cadeia: reserva aberta -> reconciliação (o comando real, simulando o usuário) -> snapshot posterior com
+# `reconciliadas` -> `render --snapshot --custodia` (projeção) e `--corpo` (seção do corpo do PR). Custódias
+# descartáveis e nonces fictícios; nenhuma reserva real é tocada.
+rconc() { rr store reconcile --custodia "$1" --issue 900 --serie "$serie" --nonce "$(nn "$2")" --motivo "$3" >/dev/null 2>&1; }
+rsnap() { rr render "$(env_de "$2" 2 1)" --snapshot "$2" --custodia "$1" "${@:3}"; } # rsnap <custódia> <snapshot> [args]
+fp_cust() { find "$1/fabrica/revisoes" -type f ! -name '*.lock' ! -name 'snapshot-*.json' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1; }
+nreconc() { grep -c '^- reconciliada: ' "$1" | tr -d ' '; }
+cL="$(cadeia)"
+rs "$cL" --entrada "$(rent 3 null 50)" >/dev/null; rsm "$cL" 50 --marcar lancada >/dev/null
+sL0="$(snap "$cL")"
+check CA15 "L1: reserva aberta antes da reconciliação: snapshot pendente, e a projeção verificada recusa (12) sem imprimir nada" "12 pendente 12 0" \
+  "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out") $(rc rsnap "$cL" "$sL0") $(wc -c <"$tmp/out" | tr -d ' ')"
+motL1='queda sem artefato; ver https://exemplo.invalid/log de ops@exemplo.invalid em 10.1.2.3, /home/u/caso.log <script>x</script> @alguem #12 fabrica:revisar **Review Result:** | ![i](http://a.invalid)'
+check CA15 "L1: reconciliação humana simulada pelo comando real (saída 0, abandonada)" "0 abandonada" \
+  "$(rc rr store reconcile --custodia "$cL" --issue 900 --serie "$serie" --nonce "$(nn 50)" --motivo "$motL1") $(estado_res "$cL" 50)"
+sL1="$(snap "$cL")"
+check CA15 "L1: o snapshot posterior sai ok e o manifesto traz a reconciliada (só o campo, ainda sem projeção)" "0 ok $(nn 50) 3 1" \
+  "$(cat "$tmp/snap.rc") $(jq -r .estado "$tmp/snap.out") $(jq -r '.reconciliadas[0]|"\(.nonce) \(.rodada) \(.tentativa)"' "$sL1/manifesto.json")"
+gate_l1="$(gsj "$cL" "$sL1" "$gg2" "$(env_de "$sL1" 2 1)" | jq -c '[.pronto_revisao,.bloqueios,.correcoes_total_issue,.correcoes_ciclo,.ciclo.id]')"
+fp_l1="$(fp_cust "$cL")"
+rr render "$(env_de "$sL1" 2 1)" >"$tmp/l1-plano.md" 2>/dev/null
+check CA15 "L1: render --snapshot --custodia sai com 0 e a projeção traz uma linha reconciliada com o nonce" "0 1 sim" \
+  "$(rc rsnap "$cL" "$sL1") $(nreconc "$tmp/out") $(grep -q "^- reconciliada: \` $(nn 50) \`, " "$tmp/out" && echo sim)"
+cp "$tmp/out" "$tmp/l1-proj.md"
+check CA15 "L1: a projeção é a do render sem snapshot, mais o bloco 'Para a sua revisão' com a nota que separa reconciliação de resultado, achado e aprovação" "sim sim sim" \
+  "$(cmp -s -n "$(wc -c <"$tmp/l1-plano.md")" "$tmp/l1-plano.md" "$tmp/l1-proj.md" && echo sim) $(grep -qx '\*\*Para a sua revisão:\*\*' "$tmp/l1-proj.md" && echo sim) $(grep -q 'não são resultado válido, não resolvem achado, não são aprovação e não mudam o orçamento nem o gate' "$tmp/l1-proj.md" && echo sim)"
+check CA18 "L1: o motivo sai redigido (e-mail, IP, URL externa, caminho absoluto) e escapado (HTML, menção, referência, marcador, linha de autoridade, imagem)" "" \
+  "$(l="$(grep '^- reconciliada: ' "$tmp/l1-proj.md")"; for x in 'exemplo.invalid' 'ops@' '10.1.2.3' '/home/u' '<script>' '@alguem' '#12' 'fabrica:revisar' '**Review Result:**' '![i]' 'http://'; do grep -qF -- "$x" <<<"$l" && echo "vazou $x"; done; for x in '&lt;email-redigido&gt;' '&lt;ip-redigido&gt;' '&lt;url-redigida&gt;' '&lt;caminho-externo&gt;' '&lt;script&gt;'; do grep -qF -- "$x" <<<"$l" || echo "falta $x"; done)"
+check CA18 "L1: o arquivo .motivo bruto não é publicado (nem inteiro nem o trecho com o e-mail)" "nao nao" \
+  "$(grep -qF -- "$(cat "$(sref "$cL")/$(nn 50).motivo")" "$tmp/l1-proj.md" && echo sim || echo nao) $(grep -qF 'ops@exemplo.invalid' "$tmp/l1-proj.md" && echo sim || echo nao)"
+check CA15 "L1: projetar não muda a custódia (reservas, motivos, envelopes, âncora) nem o gate (autoridade, orçamento e ciclo)" "igual igual" \
+  "$([[ "$(fp_cust "$cL")" == "$fp_l1" ]] && echo igual || echo dif) $([[ "$(gsj "$cL" "$sL1" "$gg2" "$(env_de "$sL1" 2 1)" | jq -c '[.pronto_revisao,.bloqueios,.correcoes_total_issue,.correcoes_ciclo,.ciclo.id]')" == "$gate_l1" ]] && echo igual || echo dif)"
+check CA15 "L1: a reconciliação projetada não restaura autoridade: a R2 anterior continua rodada-superada e sem pronto" "false sim" \
+  "$(jq -r '.[0]' <<<"$gate_l1") $(jq -r '.[1]|index("rodada-superada")!=null|if . then "sim" else "nao" end' <<<"$gate_l1")"
+# segunda reconciliação (a tentativa seguinte da rodada 3) e o corpo do PR
+rs "$cL" --entrada "$(rent 3 null 51)" >/dev/null; rsm "$cL" 51 --marcar lancada >/dev/null; rconc "$cL" 51 "segunda queda do julgador"
+sL2="$(snap "$cL")"
+check CA15 "L1: com duas reconciliações, a projeção traz as duas, na ordem da tentativa, uma vez cada" "0 2 $(nn 50),$(nn 51)" \
+  "$(rc rsnap "$cL" "$sL2") $(nreconc "$tmp/out") $(grep '^- reconciliada: ' "$tmp/out" | grep -oE '[0-9a-f]{32}' | paste -sd, -)"
+printf '%s\n' '## Resumo' 'Resumo do PR.' '' '## Revisão automática' 'Duas rodadas.' '' '## Para a sua revisão' 'Olhe o arquivo scripts/x.py.' \
+  '- reconciliada: `forjada`, linha que não veio do núcleo' '' 'Fixes #900' >"$tmp/l1-corpo.md"
+check CA15 "L1: --corpo troca só as linhas da reconciliação de 'Para a sua revisão' (a forjada sai; o resto do corpo fica)" "0 2 nao sim sim" \
+  "$(rc rsnap "$cL" "$sL2" --corpo "$tmp/l1-corpo.md") $(nreconc "$tmp/out") $(grep -q forjada "$tmp/out" && echo sim || echo nao) $(grep -qx 'Olhe o arquivo scripts/x.py.' "$tmp/out" && echo sim) $(diff <(sed -n '1,/^## Para a sua revisão$/p' "$tmp/l1-corpo.md") <(sed -n '1,/^## Para a sua revisão$/p' "$tmp/out") >/dev/null && tail -1 "$tmp/out" | grep -qx 'Fixes #900' && echo sim)"
+cp "$tmp/out" "$tmp/l1-corpo2.md"
+check CA15 "L1: reconstruir a seção de novo não duplica (o corpo sai byte a byte igual), com uma nota só" "igual 2 1" \
+  "$(rsnap "$cL" "$sL2" --corpo "$tmp/l1-corpo2.md" 2>/dev/null | cmp -s - "$tmp/l1-corpo2.md" && echo igual || echo dif) $(nreconc "$tmp/l1-corpo2.md") $(grep -c 'pela reconciliação humana' "$tmp/l1-corpo2.md" | tr -d ' ')"
+cN="$(cadeia)"; sN="$(snap "$cN")"
+grep -v forjada "$tmp/l1-corpo.md" >"$tmp/l1-limpo.md"
+check CA15 "L1: sem reconciliação, a projeção é igual ao render sem snapshot e o corpo sem linhas geradas volta byte a byte igual" "igual igual" \
+  "$(rsnap "$cN" "$sN" 2>/dev/null | cmp -s - <(rr render "$(env_de "$sN" 2 1)" 2>/dev/null) && echo igual || echo dif) $(rsnap "$cN" "$sN" --corpo "$tmp/l1-limpo.md" 2>/dev/null | cmp -s - "$tmp/l1-limpo.md" && echo igual || echo dif)"
+check CA15 "L1: sem reconciliação, as linhas antigas da seção saem (só o núcleo as escreve)" "0 0 0" \
+  "$(rc rsnap "$cN" "$sN" --corpo "$tmp/l1-corpo2.md") $(nreconc "$tmp/out") $(grep -c 'pela reconciliação humana' "$tmp/out" | tr -d ' ')"
+check CA15 "L1: corpo sem a seção, ou com duas, sai com 2 e nada é impresso" "2 0 2 0" \
+  "$(printf '## Resumo\nx\n' >"$tmp/l1-sem.md"; rc rsnap "$cL" "$sL2" --corpo "$tmp/l1-sem.md") $(wc -c <"$tmp/out" | tr -d ' ') $(cat "$tmp/l1-corpo.md" "$tmp/l1-corpo.md" >"$tmp/l1-dup.md"; rc rsnap "$cL" "$sL2" --corpo "$tmp/l1-dup.md") $(wc -c <"$tmp/out" | tr -d ' ')"
+# motivo que não pode ser publicado: gravado pelo mecanismo de teste (o reconcile real o recusa com 5)
+cS="$(cadeia)"; rs "$cS" --entrada "$(rent 3 null 52)" >/dev/null; rsm "$cS" 52 --marcar lancada >/dev/null
+printf '%s\n' 'credencial ghp_abcdefghijklmnop1234 no log' >"$(sref "$cS")/$(nn 52).motivo"
+jq -c '.estado="abandonada"' "$(sref "$cS")/$(nn 52).json" >"$tmp/l1-res.json" && cat "$tmp/l1-res.json" >"$(sref "$cS")/$(nn 52).json"
+sS="$(snap "$cS")"
+check CA18 "L1: motivo com padrão de segredo: a linha sai com o marcador de recusa, nunca o valor" "0 1 sim nao" \
+  "$(rc rsnap "$cS" "$sS") $(nreconc "$tmp/out") $(grep '^- reconciliada: ' "$tmp/out" | grep -qF '&lt;recusado-segredo&gt;' && echo sim) $(grep -q 'ghp_' "$tmp/out" && echo sim || echo nao)"
+# manifesto adulterado, incompatível ou desatualizado: falha fechada, sem nada impresso
+cA="$(cadeia)"; rs "$cA" --entrada "$(rent 3 null 53)" >/dev/null; rsm "$cA" 53 --marcar lancada >/dev/null; rconc "$cA" 53 "motivo original"
+nova_snap() { local d; d="$(snap "$cA")"; echo "$d"; }
+sA="$(nova_snap)"; jq -c '.reconciliadas[0].motivo="motivo trocado"' "$sA/manifesto.json" >"$tmp/l1-m.json"; cat "$tmp/l1-m.json" >"$sA/manifesto.json"
+check CA15 "L1: manifesto adulterado (motivo trocado): 4, nada impresso" "4 0" "$(rc rsnap "$cA" "$sA") $(wc -c <"$tmp/out" | tr -d ' ')"
+sA="$(nova_snap)"; jq -c '.reconciliadas=[]|.abandonadas=[]' "$sA/manifesto.json" >"$tmp/l1-m.json"; cat "$tmp/l1-m.json" >"$sA/manifesto.json"
+check CA15 "L1: manifesto que esconde a reconciliação: 4 (não confere com o registrado)" "4 0" "$(rc rsnap "$cA" "$sA") $(wc -c <"$tmp/out" | tr -d ' ')"
+sA="$(nova_snap)"; printf x >"$sA/extra.txt"
+check CA15 "L1: arquivo a mais na pasta do snapshot: 4" "4" "$(rc rsnap "$cA" "$sA")"
+sA="$(nova_snap)"
+check CA15 "L1: snapshot de outra custódia: 4" "4" "$(rc rsnap "$(cadeia)" "$sA")"
+jq -c '.serie="outra-serie"' "$(env_de "$sA" 2 1)" >"$tmp/l1-outra.json"; jq -c '.tentativa=7' "$(env_de "$sA" 2 1)" >"$tmp/l1-fora.json"
+check CA15 "L1: envelope de outra série, ou fora do snapshot: 3" "3 3" \
+  "$(rc rr render "$tmp/l1-outra.json" --snapshot "$sA" --custodia "$cA") $(rc rr render "$tmp/l1-fora.json" --snapshot "$sA" --custodia "$cA")"
+sVelho="$sA"; sA="$(nova_snap)"
+check CA15 "L1: snapshot desatualizado (outro snapshot da série veio depois): 13, nada impresso" "13 0" "$(rc rsnap "$cA" "$sVelho") $(wc -c <"$tmp/out" | tr -d ' ')"
+rs "$cA" --entrada "$(rent 3 null 54)" >/dev/null; rsm "$cA" 54 --marcar lancada >/dev/null; rconc "$cA" 54 "depois do snapshot"
+check CA15 "L1: reconciliação posterior ao snapshot vigente: 13 (tire um snapshot novo)" "13" "$(rc rsnap "$cA" "$sA")"
+sA="$(nova_snap)"; printf '%s\n' 'motivo editado na custódia' >"$(sref "$cA")/$(nn 54).motivo"
+check CA15 "L1: motivo da custódia editado depois do snapshot: 4" "4" "$(rc rsnap "$cA" "$sA")"
+check CA15 "L1: uso: --snapshot sem --custodia, --corpo sem --snapshot e --snapshot com um resultado sem envelope: 2" "2 2 2" \
+  "$(rc rr render "$(env_de "$sA" 2 1)" --snapshot "$sA") $(rc rr render "$(env_de "$sA" 2 1)" --corpo "$tmp/l1-corpo.md") $(rc rr render "$fx/adr-0024-r2.json" --snapshot "$sA" --custodia "$cA")"
+
 echo "== SPEC-262.2-A: segredo no bruto da reserva (D17)"
 cS="$(cadeia)"; eS="$(rent 2 null 50)"
 rs "$cS" --entrada "$eS" >/dev/null; rsm "$cS" 50 --marcar lancada >/dev/null

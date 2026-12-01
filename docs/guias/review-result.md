@@ -24,7 +24,7 @@ Em `sombra` e `concordancia`, o comentário `<!-- fabrica:revisar -->` traz linh
 
 Quando o revisor termina mas o bloco JSON não pode ser extraído da transcrição (formato não reconhecido, bloco ausente ou repetido), o núcleo registra a tentativa como inválida (`malformado`, motivo `execucao-sem-bruto`), desde que a execução esteja comprovada: a sessão, a rodada e o encerramento da chamada. Essa tentativa não autoriza nada e não chama o revisor de novo. Sem a comprovação, a rodada fica pendente e o núcleo fica indisponível na série até a reconciliação, que só você pode fazer (seção "Reserva aberta e reconciliação", abaixo).
 
-O corpo do PR mostra os achados com ID, estado e SHA, pela projeção sanitizada do Review Result. Os IDs se mantêm entre rodadas: o `A2` da rodada 1 é o mesmo `A2` da rodada 2, agora `resolvido` ou ainda `aberto`.
+O corpo do PR mostra os achados com ID, estado e SHA, pela projeção sanitizada do Review Result. Os IDs se mantêm entre rodadas: o `A2` da rodada 1 é o mesmo `A2` da rodada 2, agora `resolvido` ou ainda `aberto`. Uma reserva que você reconciliou aparece na projeção seguinte e em "Para a sua revisão" do corpo do PR como `reconciliada: <nonce>, <motivo>` (seção "Onde a reconciliação aparece", abaixo).
 
 ## Na `concordancia`: a janela da label
 Antes de aplicar `pronto-revisao`, a revisão relê o que pode ter mudado depois do julgamento: o head do PR, as labels, os pedidos novos, o CI, a base e a aprovação da spec. Se você remover `spec-aprovada` depois do julgamento, a label não sai. Logo depois de aplicar, ela relê de novo e remove a label se algo divergiu, com um comentário explicando o motivo.
@@ -38,7 +38,7 @@ Cada tentativa vira um envelope `review_attempt`, o registro estruturado e sanit
 A custódia fica em `<git common dir>/fabrica/`, com permissão 0700 nas pastas e 0600 nos arquivos. Os brutos vão para `revisoes-brutos/`; os envelopes, as reservas, a âncora de cada série e os arquivos laterais de cada reserva, para `revisoes/`. Nunca saem do clone:
 - a saída bruta do revisor e a cópia da transcrição da sessão (`<nonce>.artefato`);
 - a classificação e a evidência de execução custodiadas (`<nonce>.classificacao` e `<nonce>.execucao`);
-- o motivo de uma reconciliação (`<nonce>.motivo`);
+- o arquivo bruto com o motivo de uma reconciliação (`<nonce>.motivo`). No PR sai só o motivo redigido da linha `reconciliada`, nunca o arquivo;
 - a âncora da série (a marca d'água do histórico);
 - variáveis de ambiente e o conteúdo, o hash ou o tamanho de entradas ignoradas sensíveis, como o `.env`.
 
@@ -111,7 +111,7 @@ A reconciliação é decisão sua. O hook `protect-main.sh` recusa o comando vin
 ```
 
 - `--issue`, `--serie` e `--nonce` (32 hexadecimais minúsculos) identificam a reserva. Sem `--custodia`, a custódia é a do clone em que você está.
-- `--motivo` é obrigatório: de 1 a 500 caracteres, sem caracteres de controle. Um padrão de segredo recusa com 5. O motivo fica só no clone, mas não escreva nele dados sensíveis.
+- `--motivo` é obrigatório: de 1 a 500 caracteres, sem caracteres de controle. Um padrão de segredo recusa com 5. O arquivo do motivo fica só no clone, mas a versão redigida dele vai para o PR, que pode ser público: não escreva nele dados sensíveis.
 - Com sucesso, a saída é 0 e um JSON com o nonce, `"estado": "abandonada"`, a rodada e a tentativa. Um nonce que não existe na série sai com 2; uma reserva já `fechada`, com 3. Repetir com o mesmo motivo não muda nada; com outro motivo, sai com 3.
 
 ### O que `abandonada` quer dizer
@@ -120,7 +120,25 @@ A reconciliação é decisão sua. O hook `protect-main.sh` recusa o comando vin
 - **não restaura nada:** nenhuma tentativa anterior da série volta a ser autorizável. Uma tentativa posterior na mesma rodada dá `tentativa-superada` à anterior, uma rodada posterior dá `rodada-superada`, e outra reserva aberta dá `tentativa-pendente`. Só uma rodada nova e completa pode ser autorizada;
 - **não mexe no orçamento:** o total de correções da issue, o ciclo e as rodadas do legado continuam como estavam.
 
-O snapshot seguinte deixa de sair `pendente` por essa reserva e lista a tentativa em `abandonadas` e em `reconciliadas`, com o nonce e o motivo. A tentativa abandonada preenche a continuidade da rodada, e a próxima reserva da mesma rodada recebe o número seguinte: a numeração nunca reaproveita a abandonada.
+O snapshot seguinte deixa de sair `pendente` por essa reserva. O manifesto dele registra a tentativa em dois campos, com papéis diferentes:
+- `abandonadas`: só a rodada e a tentativa. É o que o gate usa nas transições da contagem e na superação das tentativas anteriores;
+- `reconciliadas`: o nonce, a rodada, a tentativa e o motivo lido do `<nonce>.motivo`. Só alimenta a projeção da reconciliação, abaixo, e nenhuma decisão o lê.
+
+O manifesto fica na pasta temporária da sessão e não é publicado. A tentativa abandonada preenche a continuidade da rodada, e a próxima reserva da mesma rodada recebe o número seguinte: a numeração nunca reaproveita a abandonada.
+
+### Onde a reconciliação aparece
+A projeção seguinte, no comentário da revisão, e o corpo do PR, na seção "Para a sua revisão", trazem uma linha `reconciliada: <nonce>, <motivo>` por reserva reconciliada da série, depois de uma nota fixa que diz o que ela não é. Quem as gera é o `render` com `--snapshot` e `--custodia` ([coordenação](../../skills/revisar/coordenacao.md#o-que-vai-no-comentário-fabricarevisar)), e só a partir de um snapshot que vale para o uso:
+- é o snapshot vigente da custódia (o último que ela registrou), com o manifesto igual ao registrado e os envelopes iguais aos do manifesto;
+- é da série do envelope projetado, e o histórico está `ok` (ou `ok-sem-ancora-previa`);
+- as `reconciliadas` conferem com as reservas `abandonada` e com os motivos que estão agora na custódia.
+
+Se algo não confere, nada é projetado: 4 (manifesto, envelopes, custódia ou motivo que não batem), 3 (envelope de outra série ou fora do snapshot), 13 (snapshot que não é o vigente, ou reconciliação feita depois dele) ou o código do estado do histórico, como 12 com reserva aberta. O comentário registra o código, e o legado segue.
+
+O motivo publicado é o redigido pela tabela de D17: e-mail, IP, URL fora do repositório, caminho absoluto e token longo viram marcadores; um padrão de segredo troca o motivo inteiro por `<recusado-segredo>`; HTML, estrutura Markdown, menções, referências e marcadores da fábrica saem escapados.
+
+No corpo, o comando troca só a nota e as linhas `- reconciliada:` dessa seção, sempre pela lista inteira da série. Reconstruir o corpo a cada rodada não duplica nada, e uma linha `- reconciliada:` escrita à mão nessa seção sai.
+
+A linha não é um resultado válido, não resolve achado, não é a sua aprovação da spec nem do PR, não restaura resultado anterior, não reinicia orçamento e não muda a decisão do gate. Nenhuma etapa a lê como autorização.
 
 ## Proteção da branch `fabrica-revisoes`
 A fábrica não promete imutabilidade da `fabrica-revisoes`. Ela detecta a reescrita e a corrupção, e cabe a você evitar que elas aconteçam.
@@ -139,7 +157,7 @@ O snapshot para sem decidir e diz o que viu:
 - **`desatualizado` (13):** o tip remoto voltou para um ancestral do tip já visto;
 - **`corrompido` (4):** envelope adulterado, identidade divergente do caminho, tentativa ancorada que falta ou ponteiro publicado sem envelope;
 - **`inacessivel` (7):** o `fetch` falhou. A falta de leitura não vale como histórico vazio;
-- **`sem-ancora` (14):** há ponteiros ou envelopes conhecidos, mas não há âncora local. A perda da custódia nunca vira primeira rodada.
+- **`sem-ancora` (14):** sem remoto, há envelopes no histórico local, mas não há âncora local (com o remoto e a política, o snapshot cria a âncora e sai `ok-sem-ancora-previa`). O `store put`, o `get` e o `latest` saem com o mesmo 14. O snapshot não lê os comentários do PR, então não vê um ponteiro publicado sem âncora: quem o detecta é o gate, que compara os `ponteiros_publicados` da entrada com o snapshot e dá `historico-sem-ancora`. Nos dois casos, a perda da custódia nunca vira primeira rodada.
 
 Em `sombra`, isso aparece como `**Núcleo (sombra):** indisponível — <estado>`. Em `concordancia`, a issue fica `escalonado`, sem julgamento.
 

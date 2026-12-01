@@ -399,8 +399,26 @@ lin1="$(grep -- 'snap0.json' "$blocos/inline.txt")"
 dv r4 'rm -rf "$T/snap0"; python3 <diretório base desta skill>/../../scripts/review-result.py store snapshot --issue "$ISSUE" --serie "$SERIE" --custodia "$CUSTODIA" --saida "$T/snap0" >"$T/snap0.json"' >/dev/null
 check C262-03 "R4: a rodada seguinte vê o snapshot pendente, e a linha do snapshot da tabela registra indisponível" \
   'pendente registrar-indisponivel []' "$(dv r4 'jq -r .estado "$T/snap0.json"') $(dv r4 "$lin1 | jq -r '\"\(.acao) \(.efeitos_legado|tojson)\"'")"
+echo "== L1 (D13, CA15): a reconciliação da R4 chega à projeção e ao corpo do PR, pelos comandos do coordenacao.md"
+# A reconciliação é a do usuário, simulada aqui pelo comando real numa custódia descartável.
+N4="$(dv r4 'echo "$NONCE"')"
+dv r4 'python3 <diretório base desta skill>/../../scripts/review-result.py store reconcile --issue "$ISSUE" --serie "$SERIE" --nonce "$NONCE" --custodia "$CUSTODIA" --motivo "julgador sem retorno; ver ops@exemplo.invalid em /home/u/log"' >/dev/null 2>&1
+check CA15 "L1: a reserva da R4 fica abandonada pela reconciliação" "abandonada" "$(dv r4 'jq -r .estado "$RESERVA"')"
+check C262-03 "R5 (depois da reconciliação, repeticao-invalido): todos os blocos saem com 0, na tentativa seguinte à queimada" "0 3 3" \
+  "$(roda_doc r5 repeticao-invalido a5 feliz) $(dv r5 'jq -r "[.rodada,.tentativa]|map(tostring)|join(\" \")" "$T/res.json"')"
+proj="$(grep ' render .*--snapshot' "$blocos/inline.txt" | grep -v -- '--corpo' | head -1)"
+corpo_cmd="$(grep ' render .*--corpo' "$blocos/inline.txt" | head -1)"
+check CA15 "L1: o documento tem o render com --snapshot no comentário e o --corpo no corpo do PR" "sim sim" \
+  "$([[ -n "$proj" ]] && echo sim) $([[ -n "$corpo_cmd" ]] && echo sim)"
+check CA15 "L1: o comando de projeção do documento traz 'reconciliada: <nonce da R4>, <motivo redigido>' em Para a sua revisão" "sim 1 nao" \
+  "$(dv r5 "$proj" >"$tmp/l1-r5.md"; grep -qx "\- reconciliada: \` $N4 \`, julgador sem retorno; ver &lt;email-redigido&gt; em &lt;caminho-externo&gt;" "$tmp/l1-r5.md" && grep -qx '\*\*Para a sua revisão:\*\*' "$tmp/l1-r5.md" && echo sim) $(grep -c '^- reconciliada: ' "$tmp/l1-r5.md" | tr -d ' ') $(grep -qF 'ops@exemplo.invalid' "$tmp/l1-r5.md" && echo sim || echo nao)"
+printf '%s\n' '## Resumo' 'Resumo.' '' '## Revisão automática' 'Rodadas.' '' '## Para a sua revisão' 'Olhe scripts/issue-state.py.' '' 'Fixes #900' >"$tmp/l1-corpo-pr.md"
+check CA15 "L1: o comando do corpo do documento põe a reconciliação na seção 'Para a sua revisão' e reconstruir não duplica" "1 sim igual" \
+  "$(dv r5 "cp '$tmp/l1-corpo-pr.md' \"\$T/corpo.md\" && $corpo_cmd && cat \"\$T/corpo-final.md\"" >"$tmp/l1-corpo-r5.md"; grep -c '^- reconciliada: ' "$tmp/l1-corpo-r5.md" | tr -d ' ') $(sed -n '/^## Para a sua revisão$/,/^Fixes #900$/p' "$tmp/l1-corpo-r5.md" | grep -q "^- reconciliada: \` $N4 \`" && echo sim) $(dv r5 "cp \"\$T/corpo-final.md\" \"\$T/corpo.md\" && $corpo_cmd && cmp -s \"\$T/corpo.md\" \"\$T/corpo-final.md\" && echo igual")"
+check CA15 "L1: a reconciliação não muda o gate nem dá efeito em sombra (R5 só registra)" "[] false" \
+  "$(dv r5 'echo "$(jq -c .efeitos_legado "$T/dec.json") $(jq -c .autoriza "$T/dec.json")"')"
 check C262-03 "nenhuma rodada do documento usou --custodia diferente da do clone (custódia única da série)" "1" \
-  "$(for r in r1 r2 r3 r4; do dv "$r" 'echo "$CUSTODIA"'; done | sort -u | wc -l | tr -d ' ')"
+  "$(for r in r1 r2 r3 r4 r5; do dv "$r" 'echo "$CUSTODIA"'; done | sort -u | wc -l | tr -d ' ')"
 
 echo "== CA21: segunda rodada completa com os mesmos IDs (fixture de duas rodadas, offline)"
 # As duas rodadas da fixture do ADR 0024, como o julgador as devolve (campos da coordenação em null).

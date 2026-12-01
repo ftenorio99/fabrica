@@ -12,6 +12,9 @@ Subcomandos:
   gate      --catalogo
   gate      --historico <pasta> --resultado <envelope> --entrada <review_input> [--repo <dir>]  (legado da #134: sempre historico-nao-verificado)
   render    <envelope|resultado> [--politica <arquivo>] [--detalhes]   (projeção sanitizada, D17)
+  render    <envelope do snapshot> --snapshot <pasta> --custodia <dir> [--corpo <corpo do PR>]
+            (com a reconciliação verificada, D13: `reconciliada: <nonce>, <motivo>`; com --corpo, devolve o corpo
+            com as linhas da reconciliação de "## Para a sua revisão" trocadas pelas atuais)
   stats     <envelope> [--historico <pasta>] [--inicio <ts>] [--fim <ts>] [--coleta <ts>] [--tokens <n> --fonte-tokens <s>]
   store put     --entrada <review_input> --bruto <arquivo> [--parcial] [--remoto <url> --politica <arquivo>] [--classificacao <saída do classify> --repo <wt>] [--custodia <dir>]
   store latest  --issue <n> --serie <branch> [--remoto <url>] [--custodia <dir>]
@@ -2524,6 +2527,161 @@ def _projetar_detalhes(rr, privado, repo, restritos):
 
 
 # ---------------------------------------------------------------------------
+# Projeção da reconciliação (D13, CA15)
+#
+# A reconciliação aparece na projeção seguinte e na seção "Para a sua revisão" do corpo do PR
+# como `reconciliada: <nonce>, <motivo>`. A lista só sai de um snapshot verificado contra a
+# custódia (o vigente, íntegro, da série do envelope projetado e com o histórico em ordem) e
+# conferido contra as reservas `abandonada` e os motivos atuais da custódia. O arquivo
+# `<nonce>.motivo` nunca é publicado: só o motivo redigido pela tabela de D17. A linha é
+# informativa: não é resultado válido, não resolve achado, não é aprovação, não muda orçamento
+# nem gate, e nenhum leitor da fábrica a usa como autorização.
+# ---------------------------------------------------------------------------
+
+TITULO_PARA_REVISAO = "## Para a sua revisão"
+PREFIXO_RECONCILIADA = "- reconciliada: "
+NOTA_RECONCILIADAS = ("Reservas fechadas como abandonadas pela reconciliação humana (D13): não são resultado "
+                      "válido, não resolvem achado, não são aprovação e não mudam o orçamento nem o gate.")
+SNAPSHOT_PROJETAVEL = ("ok", "ok-sem-ancora-previa")
+RE_FONTE_SNAPSHOT = re.compile(r"^(?:local|origem-[0-9a-f]{16})$")
+RE_FECHA_ISSUE = re.compile(r"(?i)^(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?) #[0-9]")
+MAX_CORPO = 1024 * 1024
+MAX_MOTIVO = 500
+
+
+def _inteiro(v, maximo):
+    return isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= maximo
+
+
+def reconciliadas_verificadas(pasta, custodia, dados_env, env):
+    """As reconciliações da série, só de um snapshot que vale para uso operacional. Falha
+    fechada, sem projetar nada: 4 (manifesto, arquivos, custódia ou reservas que não conferem),
+    3 (envelope de outra série ou fora do snapshot), 13 (snapshot que não é o vigente da
+    custódia, ou reconciliação posterior a ele) e o código do estado do snapshot quando o
+    histórico não está em ordem. Devolve a lista ordenada por rodada e tentativa."""
+    raiz = raiz_custodia(custodia)
+    try:
+        nomes = sorted(os.listdir(pasta))
+        with open(os.path.join(pasta, MANIFESTO), "rb") as f:
+            dados_m = f.read(MAX_OBJETO + 1)
+        man = carregar_bytes(dados_m, MAX_OBJETO)
+    except (OSError, ErroJson):
+        raise Falha(EXIT_CORROMPIDO, "snapshot sem manifesto legível: nenhuma reconciliação é projetada")
+    if not (isinstance(man, dict) and man.get("kind") == "review_snapshot" and man.get("version") == 1
+            and _inteiro(man.get("issue"), 10**9) and isinstance(man.get("serie"), str)
+            and isinstance(man.get("fonte"), str) and RE_FONTE_SNAPSHOT.match(man["fonte"])
+            and isinstance(man.get("execucao"), dict) and isinstance(man["execucao"].get("id"), str)
+            and isinstance(man.get("custodia"), dict) and isinstance(man.get("arquivos"), dict)
+            and isinstance(man.get("reconciliadas"), list) and isinstance(man.get("abandonadas"), list)):
+        raise Falha(EXIT_CORROMPIDO, "manifesto do snapshot fora do formato: nenhuma reconciliação é projetada")
+    issue, serie, destino = man["issue"], man["serie"], man["fonte"]
+    if env.get("issue") != issue or env.get("serie") != serie:
+        raise Falha(EXIT_CONFLITO, "o envelope projetado é de outra série que a do snapshot")
+    if sha256_hex(dados_env) not in man["arquivos"].values():
+        raise Falha(EXIT_CONFLITO, "o envelope projetado não está no snapshot")
+    # integridade: os envelopes da pasta são exatamente os do manifesto, sem arquivo a mais
+    hashes = {}
+    try:
+        for nome in nomes:
+            if nome == MANIFESTO:
+                continue
+            if not NOME_ARQUIVO.match(nome):
+                raise Falha(EXIT_CORROMPIDO, "arquivo a mais no snapshot: nenhuma reconciliação é projetada")
+            with open(os.path.join(pasta, nome), "rb") as f:
+                hashes[nome] = sha256_hex(f.read(MAX_ENVELOPE + 1))
+    except OSError:
+        raise Falha(EXIT_CORROMPIDO, "envelope do snapshot ilegível: nenhuma reconciliação é projetada")
+    if hashes != man["arquivos"]:
+        raise Falha(EXIT_CORROMPIDO, "os envelopes do snapshot não conferem com o manifesto")
+    with trava_serie(raiz, issue, serie):
+        # fonte e atualidade: a custódia indicada é a do snapshot, e ele é o vigente dela
+        if man["custodia"].get("sha256") != sha256_hex(os.path.realpath(raiz).encode()):
+            raise Falha(EXIT_CORROMPIDO, "o snapshot é de outra custódia")
+        fdr = _abrir_dir_seguro(raiz, ["fabrica", "revisoes"])
+        try:
+            reg = ler_relativo(fdr, _nome_registro_snapshot(issue, serie, destino), MAX_OBJETO)
+        finally:
+            os.close(fdr)
+        try:
+            reg = carregar_bytes(reg, MAX_OBJETO) if reg is not None else None
+        except ErroJson:
+            reg = None
+        if not isinstance(reg, dict) or reg.get("id") != man["execucao"]["id"]:
+            raise Falha(EXIT_DESATUALIZADO, "o snapshot não é o vigente da custódia (outra execução ou mais antigo)")
+        if reg.get("sha256_manifesto") != sha256_hex(dados_m):
+            raise Falha(EXIT_CORROMPIDO, "o manifesto difere do que a custódia registrou")
+        if man.get("estado") not in SNAPSHOT_PROJETAVEL:
+            raise Falha(SAIDA_DO_ESTADO.get(man.get("estado")) or EXIT_CORROMPIDO,
+                        f"snapshot {_f_codigo(man.get('estado'))}: nenhuma reconciliação é projetada")
+        # as reservas abandonadas e os motivos atuais da custódia
+        atuais = {}
+        for r in ler_reservas(raiz, issue, serie):
+            if r["estado"] == "abandonada":
+                atuais[r["nonce"]] = (r["rodada"], r["tentativa"],
+                                      _ler_lateral(raiz, issue, serie, f"{r['nonce']}.motivo"))
+    vistas = {}
+    for c in man["reconciliadas"]:
+        if not (isinstance(c, dict) and set(c) == {"nonce", "rodada", "tentativa", "motivo"}
+                and isinstance(c["nonce"], str) and RE_NONCE.match(c["nonce"]) and c["nonce"] not in vistas
+                and _inteiro(c["rodada"], 999) and _inteiro(c["tentativa"], 999)
+                and isinstance(c["motivo"], str) and 0 < len(c["motivo"]) <= MAX_MOTIVO):
+            raise Falha(EXIT_CORROMPIDO, "reconciliada fora do formato ou repetida no manifesto")
+        vistas[c["nonce"]] = (c["rodada"], c["tentativa"], c["motivo"])
+    if sorted([r, t] for r, t, _ in vistas.values()) != sorted(man["abandonadas"]):
+        raise Falha(EXIT_CORROMPIDO, "as reconciliadas do manifesto divergem das abandonadas")
+    for nonce, valor in vistas.items():
+        if atuais.get(nonce) != valor:
+            raise Falha(EXIT_CORROMPIDO, "uma reconciliada do manifesto não confere com a reserva abandonada da custódia")
+    if set(atuais) - set(vistas):
+        raise Falha(EXIT_DESATUALIZADO, "há reconciliação posterior ao snapshot: tire um snapshot novo")
+    return [{"nonce": n, "rodada": v[0], "tentativa": v[1], "motivo": v[2]}
+            for n, v in sorted(vistas.items(), key=lambda kv: (kv[1][0], kv[1][1], kv[0]))]
+
+
+def linhas_reconciliadas(lista, repo=None):
+    """`reconciliada: <nonce>, <motivo>`, com o motivo redigido pela tabela de D17 (sem e-mail,
+    IP, URL externa, caminho absoluto nem token; recusado com padrão de segredo) e escapado
+    para não abrir HTML, estrutura Markdown, menção, referência nem marcador da fábrica."""
+    if not lista:
+        return []
+    linhas = [NOTA_RECONCILIADAS, ""]
+    for c in lista:
+        motivo = md_texto(redigir_livre(c["motivo"], repo)) or SEM_VALOR
+        linhas.append(f"{PREFIXO_RECONCILIADA}{md_codigo(_f_id(c['nonce'], RE_NONCE.pattern))}, {motivo}")
+    return linhas
+
+
+def reescrever_para_revisao(corpo, linhas):
+    """Corpo do PR com as linhas da reconciliação de "## Para a sua revisão" trocadas pelas
+    atuais. A lista é sempre a da série inteira, então repetir não duplica. Só a nota fixa e as
+    linhas `- reconciliada: ` dessa seção mudam; sem linha a tirar nem a pôr, o corpo volta igual."""
+    final_nl = corpo.endswith("\n")
+    texto = corpo.replace("\r\n", "\n").rstrip("\n").split("\n")
+    idx = [i for i, l in enumerate(texto) if l.rstrip() == TITULO_PARA_REVISAO]
+    if len(idx) != 1:
+        raise Falha(EXIT_USO, "o corpo precisa ter exatamente uma seção '## Para a sua revisão'; nada foi alterado")
+    ini = idx[0] + 1
+    fim = next((j for j in range(ini, len(texto))
+                if re.match(r"^#{1,2} ", texto[j]) or RE_FECHA_ISSUE.match(texto[j])), len(texto))
+    gerada = lambda l: l.startswith(PREFIXO_RECONCILIADA) or l.rstrip() == NOTA_RECONCILIADAS
+    if not linhas and not any(gerada(l) for l in texto[ini:fim]):
+        return corpo
+    secao = []
+    for l in texto[ini:fim]:
+        if gerada(l) or (not l.strip() and secao and not secao[-1].strip()):
+            continue
+        secao.append(l)
+    while secao and not secao[-1].strip():
+        secao.pop()
+    if linhas:
+        secao += [""] + linhas
+    depois = texto[fim:]
+    if depois:
+        secao.append("")
+    return "\n".join(texto[:ini] + secao + depois) + ("\n" if final_nl else "")
+
+
+# ---------------------------------------------------------------------------
 # Medição (CA13)
 # ---------------------------------------------------------------------------
 
@@ -4498,6 +4656,10 @@ def cmd_gate(a):
 
 def cmd_render(a):
     privado = contexto_privado(a.politica)
+    if bool(a.snapshot) != bool(a.custodia):
+        raise Falha(EXIT_USO, "--snapshot e --custodia vão juntos")
+    if a.corpo and not a.snapshot:
+        raise Falha(EXIT_USO, "--corpo exige --snapshot e --custodia")
     try:
         with open(a.arquivo, "rb") as f:
             dados = f.read(MAX_ENVELOPE + 1)
@@ -4520,7 +4682,31 @@ def cmd_render(a):
         if not ok:
             raise Falha(EXIT_INVALIDO, "resultado fora do esquema: "
                         + ", ".join(sorted({_f_codigo(c) for c in erros.codigos()})))
-    sys.stdout.write(projetar(obj, privado, None, a.detalhes))
+    if not a.snapshot:
+        sys.stdout.write(projetar(obj, privado, None, a.detalhes))
+        return EXIT_OK
+    # D13: a reconciliação só sai de um snapshot verificado, e só para um envelope dele
+    if obj.get("kind") != "review_attempt":
+        raise Falha(EXIT_USO, "--snapshot projeta só um envelope do snapshot")
+    repo = obj["projeto"].get("repo") if isinstance(obj.get("projeto"), dict) else None
+    linhas = linhas_reconciliadas(reconciliadas_verificadas(a.snapshot, a.custodia, dados, obj), repo)
+    if a.corpo:
+        try:
+            with open(a.corpo, "rb") as f:
+                bruto_corpo = f.read(MAX_CORPO + 1)
+            if len(bruto_corpo) > MAX_CORPO:
+                raise Falha(EXIT_LIMITE, f"corpo acima de {MAX_CORPO} bytes; nada foi alterado")
+            corpo = bruto_corpo.decode("utf-8")
+        except OSError as e:
+            raise Falha(EXIT_USO, f"não consegui ler o corpo: {mensagem_segura(e.strerror)}")
+        except UnicodeDecodeError:
+            raise Falha(EXIT_USO, "o corpo não é UTF-8; nada foi alterado")
+        sys.stdout.write(reescrever_para_revisao(corpo, linhas))
+        return EXIT_OK
+    saida = projetar(obj, privado, None, a.detalhes)
+    if linhas:
+        saida += "\n**Para a sua revisão:**\n\n" + "\n".join(linhas) + "\n"
+    sys.stdout.write(saida)
     return EXIT_OK
 
 
@@ -4916,6 +5102,9 @@ def main(argv=None):
     r.add_argument("arquivo")
     r.add_argument("--politica")
     r.add_argument("--detalhes", action="store_true")
+    r.add_argument("--snapshot")
+    r.add_argument("--custodia")
+    r.add_argument("--corpo")
     s = sub.add_parser("stats")
     s.add_argument("envelope")
     s.add_argument("--historico")
