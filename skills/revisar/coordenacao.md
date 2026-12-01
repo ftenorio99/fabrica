@@ -26,7 +26,7 @@ MOTIVO=<vazio na primeira rodada da série; senão correcao, ci-pendente, base, 
 REGRA=<pronto se a regra atual do SKILL.md aplicaria pronto-revisao; senão nao>
 ```
 
-**Preparação** (custódia do clone, pasta temporária da sessão, modo e transporte). O `REMOTO` não é preenchido à mão: ele é o `origin` só quando a configuração do projeto em `origin/main` (`.fabrica/revisoes.json`, nunca a da branch do PR) pede a publicação. Essa configuração é só o pedido: quem autoriza é a política resolvida, no passo 3. O único transporte suportado é o remoto bare local (`file:///…` ou caminho absoluto). Com o pedido e um `origin` `https`, ou com a configuração presente mas fora do formato, a preparação sai com 11 e nada segue: o núcleo não troca a publicação pedida pelo registro local em silêncio.
+**Preparação** (custódia do clone, pasta temporária da sessão, modo e transporte). O `REMOTO` não é preenchido à mão: ele é o `origin` só quando a configuração do projeto em `origin/main` (`.fabrica/revisoes.json`, nunca a da branch do PR) pede a publicação. Essa configuração é só o pedido: quem autoriza é a política resolvida, no passo 3. O único transporte suportado é o remoto bare local (um caminho absoluto ou uma URL do esquema file). Com o pedido e um `origin` `https`, ou com a configuração presente mas fora do formato, a preparação sai com 11 e nada segue: o núcleo não troca a publicação pedida pelo registro local em silêncio.
 ```bash
 SERIE="$(git rev-parse --abbrev-ref HEAD)"
 CUSTODIA="$(git rev-parse --path-format=absolute --git-common-dir)"
