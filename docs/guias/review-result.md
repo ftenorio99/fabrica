@@ -147,7 +147,13 @@ Se algo não confere, nada é projetado: 4 (manifesto, envelopes, custódia ou m
 
 O motivo publicado é o redigido pela tabela de D17: e-mail, IP, URL fora do repositório, caminho absoluto e token longo viram marcadores; um padrão de segredo troca o motivo inteiro por `<recusado-segredo>`; HTML, estrutura Markdown, menções, referências e marcadores da fábrica saem escapados.
 
-No corpo, o comando troca só a nota e as linhas `- reconciliada:` dessa seção, sempre pela lista inteira da série. Reconstruir o corpo a cada rodada não duplica nada, e uma linha `- reconciliada:` escrita à mão nessa seção sai.
+No corpo, o comando mexe só no bloco gerado, entre os dois comentários HTML que marcam o início e o fim dele (`reconciliadas: início do bloco gerado…` e `reconciliadas: fim do bloco gerado…`). O interior do bloco, a nota e as linhas `- reconciliada:`, é refeito a cada vez pela lista inteira da série. Sem o bloco, o comando o insere no fim do texto direto da seção, antes da primeira subseção. Os comentários só delimitam o texto gerado: não são marcadores da fábrica e nenhuma etapa os lê como autorização.
+- **O resto do corpo fica como está:** texto e anotações suas, subseções, linhas em branco seguidas, cercas de código (de crases ou de tils) e finais de linha (inclusive CRLF). Uma linha `- reconciliada:` que você escrever fora do bloco continua lá como texto seu, sem valor de reconciliação; dentro do bloco, ela é trocada pelo que está na custódia.
+- **O que está dentro de código não é estrutura:** um título, um `Fixes #n`, um delimitador ou uma linha `- reconciliada:` dentro de uma cerca de código ou de um comentário HTML não abre nem fecha a seção e não é lido como bloco.
+- **Reconstruir não duplica:** com a mesma lista, o corpo sai byte a byte igual.
+- **Estrutura ambígua:** cerca ou comentário sem fechamento, nenhuma seção "Para a sua revisão" (ou mais de uma), ou um bloco incompleto, repetido, fora de ordem ou fora da seção. O comando sai com 2, não imprime nada e o corpo fica como estava.
+
+**Sem envelope:** se a reserva reconciliada era a única tentativa da série (o julgamento caiu antes de qualquer resultado), não há envelope a projetar. A reconciliação continua registrada na custódia e no manifesto do snapshot, e aparece na primeira projeção posterior que tiver um envelope elegível.
 
 A linha não é um resultado válido, não resolve achado, não é a sua aprovação da spec nem do PR, não restaura resultado anterior, não reinicia orçamento e não muda a decisão do gate. Nenhuma etapa a lê como autorização.
 

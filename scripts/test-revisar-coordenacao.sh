@@ -415,7 +415,7 @@ check CA15 "L1: o documento tem o render com --snapshot no comentário e o --cor
 check CA15 "L1: o comando de projeção do documento traz 'reconciliada: <nonce da R4>, <motivo redigido>' em Para a sua revisão" "sim 1 nao" \
   "$(dv r5 "$proj" >"$tmp/l1-r5.md"; grep -qx "\- reconciliada: \` $N4 \`, julgador sem retorno; ver &lt;email-redigido&gt; em &lt;caminho-externo&gt;" "$tmp/l1-r5.md" && grep -qx '\*\*Para a sua revisão:\*\*' "$tmp/l1-r5.md" && echo sim) $(grep -c '^- reconciliada: ' "$tmp/l1-r5.md" | tr -d ' ') $(grep -qF 'ops@exemplo.invalid' "$tmp/l1-r5.md" && echo sim || echo nao)"
 printf '%s\n' '## Resumo' 'Resumo.' '' '## Revisão automática' 'Rodadas.' '' '## Para a sua revisão' 'Olhe scripts/issue-state.py.' '' 'Fixes #900' >"$tmp/l1-corpo-pr.md"
-check CA15 "L1: o comando do corpo do documento põe a reconciliação na seção 'Para a sua revisão' e reconstruir não duplica" "1 sim igual" \
+check CA15 "L1: o comando do corpo do documento põe a reconciliação no bloco gerado da seção 'Para a sua revisão' e reconstruir não duplica" "1 sim igual" \
   "$(dv r5 "cp '$tmp/l1-corpo-pr.md' \"\$T/corpo.md\" && $corpo_cmd && cat \"\$T/corpo-final.md\"" >"$tmp/l1-corpo-r5.md"; grep -c '^- reconciliada: ' "$tmp/l1-corpo-r5.md" | tr -d ' ') $(sed -n '/^## Para a sua revisão$/,/^Fixes #900$/p' "$tmp/l1-corpo-r5.md" | grep -q "^- reconciliada: \` $N4 \`" && echo sim) $(dv r5 "cp \"\$T/corpo-final.md\" \"\$T/corpo.md\" && $corpo_cmd && cmp -s \"\$T/corpo.md\" \"\$T/corpo-final.md\" && echo igual")"
 check CA15 "L1: a reconciliação não muda o gate nem dá efeito em sombra (R5 só registra)" "[] false" \
   "$(dv r5 'echo "$(jq -c .efeitos_legado "$T/dec.json") $(jq -c .autoriza "$T/dec.json")"')"

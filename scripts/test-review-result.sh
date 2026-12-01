@@ -1608,6 +1608,7 @@ rconc() { rr store reconcile --custodia "$1" --issue 900 --serie "$serie" --nonc
 rsnap() { rr render "$(env_de "$2" 2 1)" --snapshot "$2" --custodia "$1" "${@:3}"; } # rsnap <custódia> <snapshot> [args]
 fp_cust() { find "$1/fabrica/revisoes" -type f ! -name '*.lock' ! -name 'snapshot-*.json' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1; }
 nreconc() { grep -c '^- reconciliada: ' "$1" | tr -d ' '; }
+nbloco() { sed -n '/^<!-- reconciliadas: início do bloco gerado/,/^<!-- reconciliadas: fim do bloco gerado/p' "$1" | grep -c '^- reconciliada: ' | tr -d ' '; }
 cL="$(cadeia)"
 rs "$cL" --entrada "$(rent 3 null 50)" >/dev/null; rsm "$cL" 50 --marcar lancada >/dev/null
 sL0="$(snap "$cL")"
@@ -1642,17 +1643,17 @@ check CA15 "L1: com duas reconciliações, a projeção traz as duas, na ordem d
   "$(rc rsnap "$cL" "$sL2") $(nreconc "$tmp/out") $(grep '^- reconciliada: ' "$tmp/out" | grep -oE '[0-9a-f]{32}' | paste -sd, -)"
 printf '%s\n' '## Resumo' 'Resumo do PR.' '' '## Revisão automática' 'Duas rodadas.' '' '## Para a sua revisão' 'Olhe o arquivo scripts/x.py.' \
   '- reconciliada: `forjada`, linha que não veio do núcleo' '' 'Fixes #900' >"$tmp/l1-corpo.md"
-check CA15 "L1: --corpo troca só as linhas da reconciliação de 'Para a sua revisão' (a forjada sai; o resto do corpo fica)" "0 2 nao sim sim" \
-  "$(rc rsnap "$cL" "$sL2" --corpo "$tmp/l1-corpo.md") $(nreconc "$tmp/out") $(grep -q forjada "$tmp/out" && echo sim || echo nao) $(grep -qx 'Olhe o arquivo scripts/x.py.' "$tmp/out" && echo sim) $(diff <(sed -n '1,/^## Para a sua revisão$/p' "$tmp/l1-corpo.md") <(sed -n '1,/^## Para a sua revisão$/p' "$tmp/out") >/dev/null && tail -1 "$tmp/out" | grep -qx 'Fixes #900' && echo sim)"
+check CA15 "L1: --corpo insere o bloco gerado em 'Para a sua revisão' com as duas reconciliações; a linha manual fica fora do bloco, como texto do mantenedor, e o resto do corpo fica" "0 2 1 sim sim" \
+  "$(rc rsnap "$cL" "$sL2" --corpo "$tmp/l1-corpo.md") $(nbloco "$tmp/out") $(grep -c forjada "$tmp/out" | tr -d ' ') $(grep -qx 'Olhe o arquivo scripts/x.py.' "$tmp/out" && echo sim) $(diff <(sed -n '1,/^## Para a sua revisão$/p' "$tmp/l1-corpo.md") <(sed -n '1,/^## Para a sua revisão$/p' "$tmp/out") >/dev/null && tail -1 "$tmp/out" | grep -qx 'Fixes #900' && echo sim)"
 cp "$tmp/out" "$tmp/l1-corpo2.md"
 check CA15 "L1: reconstruir a seção de novo não duplica (o corpo sai byte a byte igual), com uma nota só" "igual 2 1" \
-  "$(rsnap "$cL" "$sL2" --corpo "$tmp/l1-corpo2.md" 2>/dev/null | cmp -s - "$tmp/l1-corpo2.md" && echo igual || echo dif) $(nreconc "$tmp/l1-corpo2.md") $(grep -c 'pela reconciliação humana' "$tmp/l1-corpo2.md" | tr -d ' ')"
+  "$(rsnap "$cL" "$sL2" --corpo "$tmp/l1-corpo2.md" 2>/dev/null | cmp -s - "$tmp/l1-corpo2.md" && echo igual || echo dif) $(nbloco "$tmp/l1-corpo2.md") $(grep -c 'pela reconciliação humana' "$tmp/l1-corpo2.md" | tr -d ' ')"
 cN="$(cadeia)"; sN="$(snap "$cN")"
 grep -v forjada "$tmp/l1-corpo.md" >"$tmp/l1-limpo.md"
 check CA15 "L1: sem reconciliação, a projeção é igual ao render sem snapshot e o corpo sem linhas geradas volta byte a byte igual" "igual igual" \
   "$(rsnap "$cN" "$sN" 2>/dev/null | cmp -s - <(rr render "$(env_de "$sN" 2 1)" 2>/dev/null) && echo igual || echo dif) $(rsnap "$cN" "$sN" --corpo "$tmp/l1-limpo.md" 2>/dev/null | cmp -s - "$tmp/l1-limpo.md" && echo igual || echo dif)"
-check CA15 "L1: sem reconciliação, as linhas antigas da seção saem (só o núcleo as escreve)" "0 0 0" \
-  "$(rc rsnap "$cN" "$sN" --corpo "$tmp/l1-corpo2.md") $(nreconc "$tmp/out") $(grep -c 'pela reconciliação humana' "$tmp/out" | tr -d ' ')"
+check CA15 "L1: sem reconciliação, o bloco gerado fica vazio (só o núcleo o escreve), e a linha manual fora dele fica" "0 0 0 2 1" \
+  "$(rc rsnap "$cN" "$sN" --corpo "$tmp/l1-corpo2.md") $(nbloco "$tmp/out") $(grep -c 'pela reconciliação humana' "$tmp/out" | tr -d ' ') $(grep -c '^<!-- reconciliadas: ' "$tmp/out" | tr -d ' ') $(grep -c forjada "$tmp/out" | tr -d ' ')"
 check CA15 "L1: corpo sem a seção, ou com duas, sai com 2 e nada é impresso" "2 0 2 0" \
   "$(printf '## Resumo\nx\n' >"$tmp/l1-sem.md"; rc rsnap "$cL" "$sL2" --corpo "$tmp/l1-sem.md") $(wc -c <"$tmp/out" | tr -d ' ') $(cat "$tmp/l1-corpo.md" "$tmp/l1-corpo.md" >"$tmp/l1-dup.md"; rc rsnap "$cL" "$sL2" --corpo "$tmp/l1-dup.md") $(wc -c <"$tmp/out" | tr -d ' ')"
 # motivo que não pode ser publicado: gravado pelo mecanismo de teste (o reconcile real o recusa com 5)
@@ -1684,6 +1685,60 @@ sA="$(nova_snap)"; printf '%s\n' 'motivo editado na custódia' >"$(sref "$cA")/$
 check CA15 "L1: motivo da custódia editado depois do snapshot: 4" "4" "$(rc rsnap "$cA" "$sA")"
 check CA15 "L1: uso: --snapshot sem --custodia, --corpo sem --snapshot e --snapshot com um resultado sem envelope: 2" "2 2 2" \
   "$(rc rr render "$(env_de "$sA" 2 1)" --snapshot "$sA") $(rc rr render "$(env_de "$sA" 2 1)" --corpo "$tmp/l1-corpo.md") $(rc rr render "$fx/adr-0024-r2.json" --snapshot "$sA" --custodia "$cA")"
+
+echo "== SPEC-262 L1: o corpo do PR é preservado; só o bloco gerado muda (cercas, títulos aparentes, Fixes, linhas em branco)"
+# O bloco esperado é o da projeção verificada (as duas reconciliações de sL2). Cada corpo esperado é montado à mão.
+rsnap "$cL" "$sL2" 2>/dev/null | sed -n '/^\*\*Para a sua revisão:\*\*$/,$p' | tail -n +3 >"$tmp/pc-linhas.txt"
+INI_B='<!-- reconciliadas: início do bloco gerado pelo review-result.py -->'; FIM_B='<!-- reconciliadas: fim do bloco gerado pelo review-result.py -->'
+bloco_esperado() { printf '%s\n' "$INI_B"; cat "$tmp/pc-linhas.txt"; printf '%s\n' "$FIM_B"; }
+corpo_pc() { rsnap "$cL" "$sL2" --corpo "$1" 2>/dev/null; } # imprime o corpo reescrito
+# 1) cercas de crases e de tils com título, Fixes, linha reconciliada e delimitador aparentes; linhas em branco seguidas
+{ printf '%s\n' '## Resumo' 'Texto.' '' '```md' '## Para a sua revisão' '```' '' '## Para a sua revisão' 'Observação do mantenedor.' '' '' '' 'Outra observação.' \
+    '````bash' '## Título aparente' 'Fixes #1' '- reconciliada: `cafe`, dentro da cerca' "$INI_B" '```' 'ainda na cerca' '````' '~~~' "$FIM_B" '~~~' '' '' 'Fixes #900'; } >"$tmp/pc1.md"
+{ sed -n '1,24p' "$tmp/pc1.md"; printf '\n'; bloco_esperado; printf '\n\n'; printf '%s\n' 'Fixes #900'; } >"$tmp/pc1-esp.md"
+check CA15 "L1: cercas de crases e tils: título, Fixes, linha reconciliada e delimitador dentro delas não são estrutura; o bloco entra depois delas, e as linhas em branco seguidas ficam" "0 igual" \
+  "$(rc rsnap "$cL" "$sL2" --corpo "$tmp/pc1.md") $(cmp -s "$tmp/out" "$tmp/pc1-esp.md" && echo igual || echo dif)"
+cp "$tmp/out" "$tmp/pc1-1.md"; corpo_pc "$tmp/pc1-1.md" >"$tmp/pc1-2.md"; corpo_pc "$tmp/pc1-2.md" >"$tmp/pc1-3.md"
+check CA15 "L1: reconstruções repetidas (3 vezes) dão o mesmo corpo, byte a byte, com um bloco só (o delimitador literal da cerca continua lá, intacto)" "igual igual 2 1 2" \
+  "$(cmp -s "$tmp/pc1-1.md" "$tmp/pc1-2.md" && echo igual || echo dif) $(cmp -s "$tmp/pc1-2.md" "$tmp/pc1-3.md" && echo igual || echo dif) $(grep -cx "$INI_B" "$tmp/pc1-3.md" | tr -d ' ') $(sed -n '/^~~~$/,/^~~~$/d; /^````bash$/,/^````$/d; p' "$tmp/pc1-3.md" | grep -cx "$INI_B" | tr -d ' ') $(nbloco "$tmp/pc1-3.md")"
+# 2) subseções e texto do mantenedor, com uma linha manual parecida com a gerada
+printf '%s\n' '## Para a sua revisão' 'Confira o README.' '- reconciliada: `0123`, anotação manual do mantenedor' '' '### Detalhes' 'Texto da subseção.' '' '#### Mais fundo' 'x' '' '## Outra seção' 'y' >"$tmp/pc2.md"
+{ sed -n '1,4p' "$tmp/pc2.md"; bloco_esperado; printf '\n'; sed -n '5,$p' "$tmp/pc2.md"; } >"$tmp/pc2-esp.md"
+check CA15 "L1: com subseções, o bloco entra no fim do texto direto da seção, antes da primeira subseção; a anotação manual fica e não conta como reconciliação" "0 igual 2" \
+  "$(rc rsnap "$cL" "$sL2" --corpo "$tmp/pc2.md") $(cmp -s "$tmp/out" "$tmp/pc2-esp.md" && echo igual || echo dif) $(nbloco "$tmp/out")"
+# 3) bloco já existente com conteúdo forjado (dentro de uma subseção): só o interior é refeito, no lugar
+{ printf '%s\n' '## Para a sua revisão' 'Texto.' '' '### Notas' "$INI_B" '- reconciliada: `forjada`, inventada à mão' 'texto solto no bloco' "$FIM_B" '' '' 'Depois do bloco.' 'Fixes #900'; } >"$tmp/pc3.md"
+{ sed -n '1,4p' "$tmp/pc3.md"; bloco_esperado; sed -n '9,$p' "$tmp/pc3.md"; } >"$tmp/pc3-esp.md"
+check CA15 "L1: bloco existente com conteúdo forjado: o interior é refeito da custódia, no mesmo lugar, e o texto em volta (com as linhas em branco) fica" "0 igual 0" \
+  "$(rc rsnap "$cL" "$sL2" --corpo "$tmp/pc3.md") $(cmp -s "$tmp/out" "$tmp/pc3-esp.md" && echo igual || echo dif) $(grep -c forjada "$tmp/out" | tr -d ' ')"
+# 4) seção vazia seguida direto de Fixes, sem linha final; e finais de linha CRLF
+printf '%s\n' '## Para a sua revisão' 'Fixes #900' | head -c -1 >"$tmp/pc4.md"
+{ printf '%s\n\n' '## Para a sua revisão'; bloco_esperado; printf '\n%s' 'Fixes #900'; } >"$tmp/pc4-esp.md"
+sed 's/$/\r/' "$tmp/pc2.md" >"$tmp/pc5.md"; sed 's/$/\r/' "$tmp/pc2-esp.md" >"$tmp/pc5-esp.md"
+check CA15 "L1: seção vazia antes de Fixes, sem quebra de linha final, e corpo com CRLF: o bloco entra com separação, o final e o CRLF ficam" "0 igual 0 igual igual" \
+  "$(rc rsnap "$cL" "$sL2" --corpo "$tmp/pc4.md") $(cmp -s "$tmp/out" "$tmp/pc4-esp.md" && echo igual || echo dif) $(rc rsnap "$cL" "$sL2" --corpo "$tmp/pc5.md") $(cmp -s "$tmp/out" "$tmp/pc5-esp.md" && echo igual || echo dif) $(corpo_pc "$tmp/out" | cmp -s - "$tmp/pc5-esp.md" && echo igual || echo dif)"
+# 5) estrutura ambígua: recusa (2), nada impresso, o corpo fica como estava
+printf '%s\n' '## Para a sua revisão' 'x' '```' 'cerca sem fim' >"$tmp/pa1.md"
+printf '%s\n' '## Resumo' "$INI_B" "$FIM_B" '## Para a sua revisão' 'x' >"$tmp/pa2.md"
+printf '%s\n' '## Para a sua revisão' "$INI_B" "$INI_B" "$FIM_B" >"$tmp/pa3.md"
+printf '%s\n' '## Para a sua revisão' "$FIM_B" 'x' "$INI_B" >"$tmp/pa4.md"
+printf '%s\n' '## Para a sua revisão' "$INI_B" 'x' >"$tmp/pa5.md"
+printf '%s\n' '```' '## Para a sua revisão' '```' 'Fixes #900' >"$tmp/pa6.md"
+printf '%s\n' '## Para a sua revisão' '<!-- comentário' 'sem fim' >"$tmp/pa7.md"
+sha_pa="$(cat "$tmp"/pa[1-7].md | sha256sum)"
+check CA15 "L1: ambíguo (cerca aberta, bloco fora da seção, repetido, fora de ordem, incompleto, seção só dentro de cerca, comentário aberto): 2, nada impresso, corpos intactos" "2:0 2:0 2:0 2:0 2:0 2:0 2:0 igual" \
+  "$(for i in 1 2 3 4 5 6 7; do printf '%s:%s ' "$(rc rsnap "$cL" "$sL2" --corpo "$tmp/pa$i.md")" "$(wc -c <"$tmp/out" | tr -d ' ')"; done)$([[ "$(cat "$tmp"/pa[1-7].md | sha256sum)" == "$sha_pa" ]] && echo igual || echo dif)"
+# 6) sem envelope: a reconciliação fica na custódia e aparece na primeira projeção com envelope elegível
+cE="$(nova_custodia)"; jm "$tmp/ge1.json" ".tentativa=null|.nonce=\"$(nn 70)\"" "$tmp/pe1.json"
+rs "$cE" --entrada "$tmp/pe1.json" >/dev/null; rsm "$cE" 70 --marcar lancada >/dev/null; rconc "$cE" 70 "a primeira tentativa caiu antes de qualquer envelope"
+sE0="$(snap "$cE")"
+check CA15 "L1: sem envelope: a reconciliação fica na custódia e no manifesto, mas não há projeção (nenhum envelope a projetar)" "abandonada 0 $(nn 70) 0" \
+  "$(estado_res "$cE" 70) $(jq -r '.arquivos|length' "$sE0/manifesto.json") $(jq -r '.reconciliadas[0].nonce' "$sE0/manifesto.json") $(find "$sE0" -name 'r*.json' | wc -l | tr -d ' ')"
+jm "$tmp/ge1.json" ".tentativa=null|.nonce=\"$(nn 71)\"" "$tmp/pe2.json"
+rs "$cE" --entrada "$tmp/pe2.json" >/dev/null; rsm "$cE" 71 --marcar lancada >/dev/null; rsm "$cE" 71 --marcar concluida --bruto "$tmp/g1.json" >/dev/null
+putr "$cE" 71 "$tmp/pe2.json" >/dev/null 2>&1; sE1="$(snap "$cE")"
+check CA15 "L1: sem envelope: a primeira projeção posterior com envelope elegível (r1t2) traz a reconciliada da r1t1" "0 1 sim" \
+  "$(rc rr render "$(env_de "$sE1" 1 2)" --snapshot "$sE1" --custodia "$cE") $(nreconc "$tmp/out") $(grep -q "^- reconciliada: \` $(nn 70) \`, a primeira tentativa caiu" "$tmp/out" && echo sim)"
 
 echo "== SPEC-262 L2: put --reserva no remoto bare local exige a política resolvida; a falha preserva a reserva (D13, D17)"
 # Só remotos bare locais e identidades sintéticas. A reserva não é publicada (D30, D41): só o envelope.

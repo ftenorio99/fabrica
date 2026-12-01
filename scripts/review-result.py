@@ -14,7 +14,7 @@ Subcomandos:
   render    <envelope|resultado> [--politica <arquivo>] [--detalhes]   (projeção sanitizada, D17)
   render    <envelope do snapshot> --snapshot <pasta> --custodia <dir> [--corpo <corpo do PR>]
             (com a reconciliação verificada, D13: `reconciliada: <nonce>, <motivo>`; com --corpo, devolve o corpo
-            com as linhas da reconciliação de "## Para a sua revisão" trocadas pelas atuais)
+            com o bloco gerado da reconciliação em "## Para a sua revisão" refeito; o resto do corpo fica igual)
   stats     <envelope> [--historico <pasta>] [--inicio <ts>] [--fim <ts>] [--coleta <ts>] [--tokens <n> --fonte-tokens <s>]
   store put     --entrada <review_input> --bruto <arquivo> [--parcial] [--remoto <url> --politica <arquivo>] [--classificacao <saída do classify> --repo <wt>] [--custodia <dir>]
   store latest  --issue <n> --serie <branch> [--remoto <url>] [--custodia <dir>]
@@ -2545,6 +2545,15 @@ NOTA_RECONCILIADAS = ("Reservas fechadas como abandonadas pela reconciliação h
 SNAPSHOT_PROJETAVEL = ("ok", "ok-sem-ancora-previa")
 RE_FONTE_SNAPSHOT = re.compile(r"^(?:local|origem-[0-9a-f]{16})$")
 RE_FECHA_ISSUE = re.compile(r"(?i)^(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?) #[0-9]")
+# Delimitadores do bloco gerado no corpo do PR. São só a fronteira do texto que o `render --corpo`
+# reescreve: não têm o prefixo dos marcadores da fábrica, nenhum leitor os usa como autorização e o
+# conteúdo entre eles é sempre refeito a partir da custódia verificada.
+INICIO_BLOCO_RECONCILIADAS = "<!-- reconciliadas: início do bloco gerado pelo review-result.py -->"
+FIM_BLOCO_RECONCILIADAS = "<!-- reconciliadas: fim do bloco gerado pelo review-result.py -->"
+RE_TITULO_PARA_REVISAO = re.compile(r"^ {0,3}## Para a sua revisão[ \t]*$")
+RE_TITULO_ATE_2 = re.compile(r"^ {0,3}#{1,2}(?:[ \t]|$)")
+RE_SUBTITULO = re.compile(r"^ {0,3}#{3,6}(?:[ \t]|$)")
+RE_CERCA = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
 MAX_CORPO = 1024 * 1024
 MAX_MOTIVO = 500
 
@@ -2651,34 +2660,86 @@ def linhas_reconciliadas(lista, repo=None):
     return linhas
 
 
+def _estrutura_markdown(linhas):
+    """Para cada linha, se ela é texto estrutural (fora de cerca de código e de comentário HTML).
+    Cerca: 3 ou mais crases ou tils, com até 3 espaços; fecha com o mesmo caractere, pelo menos
+    o mesmo comprimento e nada depois. Cerca ou comentário sem fechamento torna a estrutura
+    ambígua: devolve None."""
+    estrutural, cerca, comentario = [], None, False
+    for linha in linhas:
+        if cerca is not None:
+            m = RE_CERCA.match(linha)
+            estrutural.append(False)
+            if m and m.group(2)[0] == cerca[0] and len(m.group(2)) >= len(cerca) and not m.group(3).strip():
+                cerca = None
+            continue
+        if comentario:
+            estrutural.append(False)
+            comentario = "-->" not in linha
+            continue
+        m = RE_CERCA.match(linha)
+        if m and not (m.group(2)[0] == "`" and "`" in m.group(3)):
+            cerca = m.group(2)
+            estrutural.append(False)
+            continue
+        t = linha.strip()
+        if t.startswith("<!--") and "-->" not in t[4:] and len(linha) - len(linha.lstrip(" ")) <= 3:
+            comentario = True
+            estrutural.append(False)
+            continue
+        estrutural.append(True)
+    if cerca is not None or comentario:
+        return None
+    return estrutural
+
+
 def reescrever_para_revisao(corpo, linhas):
-    """Corpo do PR com as linhas da reconciliação de "## Para a sua revisão" trocadas pelas
-    atuais. A lista é sempre a da série inteira, então repetir não duplica. Só a nota fixa e as
-    linhas `- reconciliada: ` dessa seção mudam; sem linha a tirar nem a pôr, o corpo volta igual."""
+    """Corpo do PR com o bloco gerado das reconciliações, em "## Para a sua revisão", refeito a
+    partir das linhas verificadas. Só o texto entre os delimitadores do bloco muda; sem bloco, ele
+    é inserido no fim do texto direto da seção (antes da primeira subseção). Títulos, `Fixes #n`,
+    delimitadores e linhas `- reconciliada:` dentro de cercas de código ou comentários HTML não
+    são estrutura. Linhas em branco, finais de linha e o texto do mantenedor fora do bloco ficam
+    como estão, e o texto manual nunca vale como reconciliação. Estrutura ambígua (cerca aberta,
+    nenhuma ou mais de uma seção, delimitador fora da seção, repetido ou fora de ordem): saída 2,
+    nada alterado. Sem mudança a fazer, o corpo volta byte a byte igual."""
     final_nl = corpo.endswith("\n")
-    texto = corpo.replace("\r\n", "\n").rstrip("\n").split("\n")
-    idx = [i for i, l in enumerate(texto) if l.rstrip() == TITULO_PARA_REVISAO]
+    texto = (corpo[:-1] if final_nl else corpo).split("\n")
+    nucleo = [l[:-1] if l.endswith("\r") else l for l in texto]
+    cr = "\r" if any(l.endswith("\r") for l in texto) else ""
+    estrutural = _estrutura_markdown(nucleo)
+    if estrutural is None:
+        raise Falha(EXIT_USO, "o corpo tem uma cerca de código ou um comentário HTML sem fechamento; nada foi alterado")
+    idx = [i for i, l in enumerate(nucleo) if estrutural[i] and RE_TITULO_PARA_REVISAO.match(l)]
     if len(idx) != 1:
         raise Falha(EXIT_USO, "o corpo precisa ter exatamente uma seção '## Para a sua revisão'; nada foi alterado")
     ini = idx[0] + 1
-    fim = next((j for j in range(ini, len(texto))
-                if re.match(r"^#{1,2} ", texto[j]) or RE_FECHA_ISSUE.match(texto[j])), len(texto))
-    gerada = lambda l: l.startswith(PREFIXO_RECONCILIADA) or l.rstrip() == NOTA_RECONCILIADAS
-    if not linhas and not any(gerada(l) for l in texto[ini:fim]):
-        return corpo
-    secao = []
-    for l in texto[ini:fim]:
-        if gerada(l) or (not l.strip() and secao and not secao[-1].strip()):
-            continue
-        secao.append(l)
-    while secao and not secao[-1].strip():
-        secao.pop()
-    if linhas:
-        secao += [""] + linhas
-    depois = texto[fim:]
-    if depois:
-        secao.append("")
-    return "\n".join(texto[:ini] + secao + depois) + ("\n" if final_nl else "")
+    fim = next((j for j in range(ini, len(nucleo)) if estrutural[j]
+                and (RE_TITULO_ATE_2.match(nucleo[j]) or RE_FECHA_ISSUE.match(nucleo[j]))), len(nucleo))
+    inicios = [i for i, l in enumerate(nucleo) if estrutural[i] and l.strip() == INICIO_BLOCO_RECONCILIADAS]
+    fins = [i for i, l in enumerate(nucleo) if estrutural[i] and l.strip() == FIM_BLOCO_RECONCILIADAS]
+    if len(inicios) > 1 or len(fins) > 1 or len(inicios) != len(fins):
+        raise Falha(EXIT_USO, "o bloco gerado das reconciliações está incompleto ou repetido; nada foi alterado")
+    if inicios and not (ini <= inicios[0] < fins[0] < fim):
+        raise Falha(EXIT_USO, "o bloco gerado das reconciliações está fora de 'Para a sua revisão' ou fora de ordem; "
+                              "nada foi alterado")
+    novas = [l + cr for l in linhas]
+    if inicios:
+        a, b = inicios[0], fins[0]
+        if texto[a + 1:b] == novas:
+            return corpo
+        texto = texto[:a + 1] + novas + texto[b:]
+    else:
+        if not linhas:
+            return corpo
+        limite = next((j for j in range(ini, fim) if estrutural[j] and RE_SUBTITULO.match(nucleo[j])), fim)
+        p = limite
+        while p > ini and not nucleo[p - 1].strip():
+            p -= 1
+        bloco = [cr, INICIO_BLOCO_RECONCILIADAS + cr] + novas + [FIM_BLOCO_RECONCILIADAS + cr]
+        if p < len(texto) and nucleo[p].strip():
+            bloco.append(cr)
+        texto = texto[:p] + bloco + texto[p:]
+    return "\n".join(texto) + ("\n" if final_nl else "")
 
 
 # ---------------------------------------------------------------------------
