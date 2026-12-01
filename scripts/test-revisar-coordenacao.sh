@@ -314,9 +314,12 @@ export CLAUDE_CONFIG_DIR="$tmp/claude-cfg" CLAUDE_CODE_SESSION_ID="$SESD"
 mkdir -p "$CLAUDE_CONFIG_DIR/projects/-proj-doc/$SESD/subagents"
 printf '%s\n' "{\"type\":\"session-owner\",\"sessionId\":\"$SESD\"}" >"$CLAUDE_CONFIG_DIR/projects/-proj-doc/$SESD.jsonl"
 julgado_seguinte() { # julgado_seguinte <entrada> <envelope anterior> <julgamento anterior> <classify> <saída>: a rodada
-  # completa seguinte, sobre o mesmo head: evidências novas e as anteriores como o classify as classifica
+  # completa seguinte, sobre o mesmo head: evidências novas e as anteriores como o classify as classifica. As
+  # evidências do julgamento novo ganham IDs depois do maior ID da rodada anterior (na 3ª rodada em diante, os IDs
+  # frescos da fixture não estão entre os da anterior, que já foram renumerados)
   jq --slurpfile e "$1" --slurpfile a "$2" --slurpfile c "$4" '($a[0].resultado) as $r | $e[0] as $e
-    | ($r.evidencias|map(.id)) as $old | (reduce range(0; $old|length) as $i ({}; .[$old[$i]] = "E\($i + 1 + ($old|length))")) as $m
+    | ($r.evidencias|map(.id|ltrimstr("E")|tonumber)|max) as $n | (.evidencias|map(.id)) as $novos
+    | (reduce range(0; $novos|length) as $i ({}; .[$novos[$i]] = "E\($i + 1 + $n)")) as $m
     | .rodada=$e.rodada | .head_anterior=$e.head_anterior | .resultado_anterior={rodada:$r.rodada, head:$r.head}
     | .intervalo="\($r.head)..\($e.head)" | .evidencias|=map(.id=$m[.id] | .reaproveitada_de=null) | .cas|=map(.evidencias|=map($m[.]))
     | .evidencias_invalidadas=[$c[0].evidencias[]|select(.classe=="invalidada")|{id,regras}]
@@ -587,6 +590,9 @@ check CA18 "L2 série local com remoto inacessível e a política que passou a p
   "$(registro d1r3 "$(roda_doc d1r3 ci-pendente d3 feliz)") $(origem_de d1r3)"
 check CA18 "L2 série local com remoto inacessível: a R3 chega à persistência e ao gate pelo registro local, com o ponteiro local e sombra sem efeitos" "local ok [[],false,true]" \
   "$(dv d1r3 'jq -r "if .publicado then \"publicado\" else \"local\" end" "$T/put.json"') $(dv d1r3 'jq -r .estado "$T/snap1.json"') $(dv d1r3 'jq -c "[.efeitos_legado,.autoriza,.publicar]" "$T/dec.json"')"
+check CA18 "L2 B1 R3 (série local, política que passou a pedir): envelope válido, reserva fechada, snapshot coerente, gate em sombra coerente com o julgamento e nada no origin" \
+  "valido r003-t001 fechada ok 3 [true,[]] [] 0 serie-iniciada-no-registro-local" \
+  "$(dv d1r3 'jq -r .estado "$T/put.json"') $(dv d1r3 'basename "$(jq -r .local "$T/put.json")" | cut -c1-9') $(dv d1r3 'jq -r .estado "$RESERVA"') $(dv d1r3 'jq -r "[.estado,(.envelopes|tostring)]|join(\" \")" "$T/snap1.json"') $(dv d1r3 'jq -c "[.pronto_revisao,.bloqueios]" "$T/gate.json"') $(dv d1r3 'jq -c .efeitos_legado "$T/dec.json"') $(nrevs "$oL") $(diag d1r3)"
 
 projeto_l2 d2 "$POL_NAO"
 check CA18 "L2 série local sem envelope: a R1 reserva r1/t1 no registro local e para sem envelope (12)" "12 0|0 lancada 0" \
