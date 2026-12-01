@@ -2917,18 +2917,117 @@ check CA18 "store destino (leitura): bare vazio, https, origin com %, caminho in
   "0 nova ausente local|0 nova transporte-indisponivel local|0 nova recusado local|0 indeterminada inacessivel local|0 nova transporte-indisponivel local" \
   "$(for u in "$dd/o.git" https://exemplo.invalid/o.git "file://$dd/o%41.git" "$dd/nada.git" ""; do dsd ${u:+--remoto "$u"} >"$tmp/dsd.json"; printf '%s %s %s %s|' $? "$(jq -r .origem "$tmp/dsd.json")" "$(jq -r .fatos.remoto.situacao "$tmp/dsd.json")" "$(jq -r .decisao.destino "$tmp/dsd.json")"; done | sed 's/|$//')"
 dsd --remoto "$dd/nada.git" >"$tmp/dsd-h.json"
+# dsf <fatos> <política> [args...]: o consumidor da saída anterior, com a issue, a série e a custódia desta leitura
+dsf() { rr store destino --fatos "$1" --politica "$2" --issue 31 --serie feat/31-x --custodia "$cd_c" --repo "$dd/w" "${@:3}"; }
 printf '%s\n' '{"publicar": true, "visibilidade": "private", "entradas_nao_sensiveis": []}' >"$tmp/dsd-aut.json"; echo null >"$tmp/dsd-null.json"; echo '[1]' >"$tmp/dsd-lista.json"
 check CA18 "store destino --fatos: autorizada com o remoto inacessível sai com 7 (sem prova de ausência) e diz por quê; sem configuração começa local, com diagnóstico" \
   "7 interromper remoto-inacessivel inacessivel sim|0 local remoto-inacessivel ok" \
-  "$(rc rr store destino --fatos "$tmp/dsd-h.json" --politica "$tmp/dsd-aut.json" --custodia "$cd_c" --repo "$dd/w") $(jq -r '[.decisao.destino,.decisao.diagnostico,.decisao.estado]|join(" ")' "$tmp/out") $(grep -q 'sem prova' "$tmp/err" && echo sim)|$(rc rr store destino --fatos "$tmp/dsd-h.json" --politica "$tmp/dsd-null.json" --custodia "$cd_c" --repo "$dd/w") $(jq -r '[.decisao.destino,.decisao.diagnostico,.decisao.politica]|join(" ")' "$tmp/out")"
+  "$(rc dsf "$tmp/dsd-h.json" "$tmp/dsd-aut.json" --remoto "$dd/nada.git") $(jq -r '[.decisao.destino,.decisao.diagnostico,.decisao.estado]|join(" ")' "$tmp/out") $(grep -q 'sem prova' "$tmp/err" && echo sim)|$(rc dsf "$tmp/dsd-h.json" "$tmp/dsd-null.json" --remoto "$dd/nada.git") $(jq -r '[.decisao.destino,.decisao.diagnostico,.decisao.politica]|join(" ")' "$tmp/out")"
 jq '.origem="local"' "$tmp/dsd-h.json" >"$tmp/dsd-forjado.json"
 jq '.fase="reserva"|.decisao.destino="interromper"' "$tmp/dsd-h.json" >"$tmp/dsd-int.json"
 jq '.decisao.remoto="/outro.git"' "$tmp/dsd-h.json" >"$tmp/dsd-outro.json"
 check CA18 "store destino: uso errado sai com 2 (sem argumentos, --fatos sem --politica, origem que não bate com os fatos, decisão que interrompeu, remoto que não é o origin, política fora do formato)" \
-  "2 2 2 2 2 2" \
-  "$(rc rr store destino --custodia "$cd_c") $(rc rr store destino --fatos "$tmp/dsd-h.json" --custodia "$cd_c") $(rc rr store destino --fatos "$tmp/dsd-forjado.json" --politica "$tmp/dsd-null.json" --custodia "$cd_c") $(rc rr store destino --fatos "$tmp/dsd-int.json" --politica "$tmp/dsd-null.json" --custodia "$cd_c") $(rc rr store destino --fatos "$tmp/dsd-outro.json" --politica "$tmp/dsd-null.json" --custodia "$cd_c") $(rc rr store destino --fatos "$tmp/dsd-h.json" --politica "$tmp/dsd-lista.json" --custodia "$cd_c")"
+  "2 2 2 2 1 2 2" \
+  "$(rc rr store destino --custodia "$cd_c") $(rc rr store destino --fatos "$tmp/dsd-h.json" --issue 31 --serie feat/31-x --custodia "$cd_c") $(rc dsf "$tmp/dsd-forjado.json" "$tmp/dsd-null.json" --remoto "$dd/nada.git") $(rc dsf "$tmp/dsd-int.json" "$tmp/dsd-null.json" --remoto "$dd/nada.git") $(grep -c 'interrompeu' "$tmp/err") $(rc dsf "$tmp/dsd-outro.json" "$tmp/dsd-null.json" --remoto "$dd/nada.git") $(rc dsf "$tmp/dsd-h.json" "$tmp/dsd-lista.json" --remoto "$dd/nada.git")"
 check CA18 "store destino só lê: nenhuma reserva, envelope ou âncora na custódia depois das leituras" "0" \
   "$(find "$cd_c/fabrica" -name '*.json' \( -path '*/reservas/*' -o -path '*/local/*' -o -name 'ancora-*' \) 2>/dev/null | wc -l | tr -d ' ')"
+
+echo "== SPEC-262 A1: o contrato review_destino recusa campos incompatíveis e saídas de outra fase ou operação (interface)"
+# Custódia e origin bare descartáveis. As reservas são gravadas direto no formato fixado da 262.1, como fixture:
+# o store reserve pede uma entrada completa, e aqui só importa o conjunto de reservas que o consumidor relê.
+a1="$tmp/a1"; mkdir -m 700 "$a1"; git init -q --bare "$a1/o.git"; git init -q --bare "$a1/o2.git"; git init -q "$a1/w"; ca1="$a1/w/.git"
+S1=feat/31-x; N1=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1; N2=b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2; NX=c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3
+a1h() { rr store destino --issue 31 --serie "$S1" --custodia "$ca1" --remoto "$a1/o.git"; }
+# a1f <fatos> <política> [args...]: o consumidor com o contexto desta operação (os args a mais vencem os padrões)
+a1f() { rr store destino --fatos "$1" --politica "$2" --issue 31 --serie "$S1" --custodia "$ca1" --remoto "$a1/o.git" --repo "$a1/w" "${@:3}"; }
+res_fixture() { # res_fixture <nonce> <rodada> <tentativa> <estado>: grava (ou regrava) a reserva da série na custódia do A1
+  python3 -I - "$script" "$ca1" "$S1" "$@" <<'PY'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("m", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+raiz, serie, nonce, rodada, tentativa, estado = sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]), int(sys.argv[6]), sys.argv[7]
+fd = m._abrir_dir_seguro(raiz, ["fabrica", "revisoes", "issue-31", f"serie-{m.codificar_serie(serie)}", "reservas"])
+res = {"kind": "review_reserva", "version": 1, "nonce": nonce, "issue": 31, "serie": serie, "rodada": rodada,
+       "tentativa": tentativa, "estado": estado, "envelope_sha256": None}
+with os.fdopen(os.open(f".{nonce}.tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600, dir_fd=fd), "wb") as f:
+    f.write(m.canonico(res))
+os.replace(f".{nonce}.tmp", f"{nonce}.json", src_dir_fd=fd, dst_dir_fd=fd)
+os.close(fd)
+PY
+}
+# rcm <comando...>: o código e, com 2, o motivo da recusa (sem o "--fatos" do início); senão fase, destino e remoto
+rcm() { local c; c="$(rc "$@")"; if [[ "$c" == 2 ]]; then printf '2 %s' "$(head -1 "$tmp/err" | sed -E 's/^review-result: //; s/^--fatos:? //')"; else printf '%s %s' "$c" "$(jq -r '[.fase,.decisao.destino,(.decisao.remoto//"-")]|join(",")' "$tmp/out" 2>/dev/null)"; fi; }
+a1h >"$a1/h.json"
+a1f "$a1/h.json" "$tmp/dsd-null.json" >"$a1/r-nao.json"
+a1f "$a1/h.json" "$tmp/dsd-aut.json" >"$a1/r-aut.json"
+check A1 "controles: a preparação (nova, local), o passo 3 sem política (local) e com a autorizada (o origin)" \
+  "historico nova local|reserva local -|reserva remoto $a1/o.git" \
+  "$(jq -r '"\(.fase) \(.origem) \(.decisao.destino)"' "$a1/h.json")|$(jq -r '"\(.fase) \(.decisao.destino) \(.decisao.remoto//"-")"' "$a1/r-nao.json")|$(jq -r '"\(.fase) \(.decisao.destino) \(.decisao.remoto//"-")"' "$a1/r-aut.json")"
+
+# passo 3 (sem reserva na série)
+jq '.decisao.remoto=.origem_url' "$a1/h.json" >"$a1/c1.json"
+check A1 "1. destino local com remoto não nulo: recusado (2)" "2 com campos incompatíveis: decisão local com remoto" "$(rcm a1f "$a1/c1.json" "$tmp/dsd-aut.json")"
+check A1 "3b. origin da chamada diferente do da preparação: recusado (2)" "2 de outro origin: o --remoto difere do origin da preparação" "$(rcm a1f "$a1/h.json" "$tmp/dsd-aut.json" --remoto "$a1/o2.git")"
+check A1 "5. saída do passo 3 (fase reserva) usada no passo 3 como fato histórico: recusada (2)" "2 o passo 3 lê a saída da preparação; a do passo 3 só vale na persistência, com --reserva" "$(rcm a1f "$a1/r-nao.json" "$tmp/dsd-aut.json")"
+check A1 "7. outra issue (na chamada e no arquivo): recusada (2)" "2 de outra issue ou série: os fatos não são os desta chamada|2 de outra issue ou série: os fatos não são os desta chamada" \
+  "$(rcm a1f "$a1/h.json" "$tmp/dsd-null.json" --issue 32)|$(jq '.issue=32' "$a1/h.json" >"$a1/c7.json"; rcm a1f "$a1/c7.json" "$tmp/dsd-null.json")"
+check A1 "8. outra série: recusada (2)" "2 de outra issue ou série: os fatos não são os desta chamada" "$(rcm a1f "$a1/h.json" "$tmp/dsd-null.json" --serie feat/31-y)"
+jq '.fatos.reservas={"total":1,"abertas":1}|.origem="pendente"' "$a1/h.json" >"$a1/c6p.json"
+check A1 "6. fatos que interrompem (reserva aberta) com decisão que não interrompe: recusada já na leitura (2)" "2 com campos incompatíveis: decisão que estes fatos não produzem" "$(rcm a1f "$a1/c6p.json" "$tmp/dsd-null.json")"
+check A1 "--reserva sem --fatos (preparação): uso (2)" 2 "$(rc rr store destino --issue 31 --serie "$S1" --custodia "$ca1" --reserva "$N1")"
+
+# persistência: a reserva N1 é a desta operação (r1/t1, concluida)
+res_fixture "$N1" 1 1 concluida
+check A1 "controles da persistência: a saída do passo 3 com --reserva da própria reserva (local e o origin)" \
+  "0 persistencia,local,-|0 persistencia,remoto,$a1/o.git" \
+  "$(rcm a1f "$a1/r-nao.json" "$tmp/dsd-null.json" --reserva "$N1")|$(rcm a1f "$a1/r-aut.json" "$tmp/dsd-aut.json" --reserva "$N1")"
+jq '.decisao.remoto=null' "$a1/r-aut.json" >"$a1/c2.json"
+check A1 "2. destino remoto com remoto nulo: recusado (2)" "2 com campos incompatíveis: decisão remota sem remoto" "$(rcm a1f "$a1/c2.json" "$tmp/dsd-aut.json" --reserva "$N1")"
+jq '.origem_url="https://exemplo.invalid/o.git"|.decisao.remoto=.origem_url' "$a1/r-aut.json" >"$a1/c3.json"
+check A1 "3a. destino remoto com URL que não publica (https como origin e remoto): recusado (2)" "2 com campos incompatíveis: decisão remota fora do origin da preparação ou num transporte que não publica" \
+  "$(rcm a1f "$a1/c3.json" "$tmp/dsd-aut.json" --reserva "$N1" --remoto https://exemplo.invalid/o.git)"
+check A1 "4. saída da preparação (fase historico) usada na persistência: recusada com --reserva e, sem ele, pelas reservas (2)" \
+  "2 a persistência (--reserva) lê a saída do passo 3, não a da preparação|2 de outra operação: as reservas da série não são as que a preparação contou" \
+  "$(rcm a1f "$a1/h.json" "$tmp/dsd-aut.json" --reserva "$N1")|$(rcm a1f "$a1/h.json" "$tmp/dsd-aut.json")"
+jq '.fatos.remoto.situacao="presente"|.origem="remoto"' "$a1/r-nao.json" >"$a1/c6r.json"
+check A1 "6. série remota sem autorização (o passo 3 interromperia) gravada como local: recusada (2)" "2 com campos incompatíveis: decisão que estes fatos não produzem" "$(rcm a1f "$a1/c6r.json" "$tmp/dsd-aut.json" --reserva "$N1")"
+jq '.decisao.destino="interromper"' "$a1/r-nao.json" >"$a1/c6i.json"
+check A1 "6. decisão interrompida: não é consumida (2)" "2 a decisão anterior interrompeu a rodada" "$(rcm a1f "$a1/c6i.json" "$tmp/dsd-null.json" --reserva "$N1")"
+check A1 "10. nonce sem reserva na série: recusado (2)" "2 não há reserva $NX na série" "$(c="$(rc a1f "$a1/r-nao.json" "$tmp/dsd-null.json" --reserva "$NX")"; echo "$c $(head -1 "$tmp/err" | sed "s/^review-result: //")")"
+res_fixture "$N1" 1 1 lancada
+check A1 "10. reserva fora da persistência (lancada): recusada (2), e a reserva fica como estava" "2 lancada" \
+  "$(rc a1f "$a1/r-nao.json" "$tmp/dsd-null.json" --reserva "$N1") $(jq -r .estado "$ca1"/fabrica/revisoes/issue-31/*/reservas/"$N1".json)"
+# outra operação: N1 fechou, e N2 (r1/t2, concluida) é a da operação seguinte
+res_fixture "$N1" 1 1 fechada; res_fixture "$N2" 1 2 concluida
+check A1 "9. fatos de outra operação, mesma issue e série: o passo 3 e a persistência recusam (2)" \
+  "2 de outra operação: as reservas da série não são as que a preparação contou|2 de outra operação: as reservas da série não são as que a preparação contou" \
+  "$(rcm a1f "$a1/h.json" "$tmp/dsd-null.json")|$(rcm a1f "$a1/r-nao.json" "$tmp/dsd-null.json" --reserva "$N2")"
+check A1 "10. reserva de outra tentativa (a anterior, já fechada) com a saída daquela operação: recusada (2)" "2 de outra operação: a reserva não é a mais recente da série" \
+  "$(rcm a1f "$a1/r-nao.json" "$tmp/dsd-null.json" --reserva "$N1")"
+check A1 "nos caminhos inválidos: nenhuma reserva nova, nenhum envelope, âncora ou snapshot, nada nos origins, e as reservas como a fixture deixou" \
+  "2 0 0 0 fechada concluida" \
+  "$(find "$ca1/fabrica" -path '*/reservas/*.json' | wc -l | tr -d ' ') $(find "$ca1/fabrica" -name '*.json' -not -path '*/reservas/*' | wc -l | tr -d ' ') $(git --git-dir "$a1/o.git" for-each-ref | wc -l | tr -d ' ') $(git --git-dir "$a1/o2.git" for-each-ref | wc -l | tr -d ' ') $(jq -r .estado "$ca1"/fabrica/revisoes/issue-31/*/reservas/"$N1".json) $(jq -r .estado "$ca1"/fabrica/revisoes/issue-31/*/reservas/"$N2".json)"
+
+echo "== SPEC-262 A2: ler o origin no store destino só atualiza o cache de observação (.tip), que só restringe"
+a2="$tmp/a2"; mkdir -m 700 "$a2"; git init -q --bare "$a2/o.git"; git init -q "$a2/w"; ca2="$a2/w/.git"
+pub_outro() { # pub_outro <n>: acrescenta à fabrica-revisoes do origin um arquivo de outra issue, no formato da cadeia
+  local c="$a2/pub" f h
+  [[ -d "$c" ]] || { git init -q "$c"; git -C "$c" checkout -q --orphan fabrica-revisoes; }
+  f="issue-77/serie-outra/r001/t$(printf %03d "$1")-$(printf '%040d' "$1").json"
+  mkdir -p "$c/${f%/*}"; printf '{"n": %s}\n' "$1" >"$c/$f"; h="$(sha256sum "$c/$f" | cut -d' ' -f1)"
+  { git -C "$c" add "$f" && git -C "$c" commit -qm "issue-77 sha256 $h" && git -C "$c" push -q "$a2/o.git" fabrica-revisoes; } >/dev/null 2>&1
+}
+a2d() { rr store destino --issue 31 --serie feat/31-x --custodia "$ca2" --remoto "$a2/o.git"; }
+a2tip() { cat "$ca2"/fabrica/revisoes/remotos/*.tip 2>/dev/null || echo -; }
+pub_outro 1; tip1="$(git --git-dir "$a2/o.git" rev-parse fabrica-revisoes)"; refs0="$(git --git-dir "$a2/o.git" for-each-ref)"
+check A2 "permitido: a leitura grava o .tip e a ref de trabalho buscada com o tip do origin" "0 nova ausente $tip1 $tip1" \
+  "$(rc a2d) $(jq -r '"\(.origem) \(.fatos.remoto.situacao)"' "$tmp/out") $(a2tip) $(git --git-dir "$ca2/fabrica/revisoes-git" for-each-ref --format='%(objectname)' refs/fabrica/)"
+check A2 "proibido: nenhuma reserva, envelope, âncora ou snapshot na custódia, e o origin não muda" "0 sim" \
+  "$(find "$ca2/fabrica" -name '*.json' | wc -l | tr -d ' ') $([[ "$(git --git-dir "$a2/o.git" for-each-ref)" == "$refs0" ]] && echo sim)"
+pub_outro 2; tip2="$(git --git-dir "$a2/o.git" rev-parse fabrica-revisoes)"
+check A2 "o .tip só anda para a frente: acompanha o origin que avançou" "0 ausente $tip2" "$(rc a2d) $(jq -r .fatos.remoto.situacao "$tmp/out") $(a2tip)"
+git --git-dir "$a2/o.git" update-ref refs/heads/fabrica-revisoes "$tip1"
+check A2 "o .tip só restringe: o rollback do origin é recusado (inválido, 13), o .tip não recua e nada autoriza o remoto" "0 indeterminada invalido 13 local $tip2" \
+  "$(rc a2d) $(jq -r '"\(.origem) \(.fatos.remoto.situacao) \(.fatos.remoto.codigo) \(.decisao.destino)"' "$tmp/out") $(a2tip)"
 
 echo
 echo "$((total - failures))/$total verificações passaram"

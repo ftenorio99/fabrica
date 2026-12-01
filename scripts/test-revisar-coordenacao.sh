@@ -350,6 +350,7 @@ if var != "sem-pai":
 PY
 }
 roda_doc() { # roda_doc <rótulo> <MOTIVO> <agente> <variante>: os blocos do documento em sequência; imprime o código
+  # (TROCA_04 e TROCA_06, opcionais: uma expressão do sed aplicada ao bloco do passo 3 ou do passo 6)
   local d="$tmp/doc-$1" b; mkdir -m 700 "$d"
   {
     printf 'set -e; export TMPDIR=%q\n' "$tmp"
@@ -358,7 +359,9 @@ roda_doc() { # roda_doc <rótulo> <MOTIVO> <agente> <variante>: os blocos do doc
     printf 'ISSUE=900; PR=77; REPO=exemplo/projeto; MOTIVO=%q; REGRA=pronto\n' "$2"
     for b in "$blocos"/fluxo-0[1-9].sh; do
       grep -q 'extract --harness' "$b" && printf '%s\nrevisor_sintetico "$NONCE" %q %q || exit 91\n' "${GANCHO_REVISOR:-:}" "$3" "$4"
-      base_real "$b"
+      if [[ "$b" == */fluxo-04.sh && -n "${TROCA_04:-}" ]]; then base_real "$b" | sed "$TROCA_04"
+      elif [[ "$b" == */fluxo-06.sh && -n "${TROCA_06:-}" ]]; then base_real "$b" | sed "$TROCA_06"
+      else base_real "$b"; fi
     done
   } >"$d/run.sh"
   ( source "$d/run.sh" ) >"$d/out" 2>"$d/err"; echo $?
@@ -656,6 +659,28 @@ check CA18 "L2 custódia inválida: a R1 fica local" "0 1|0 fechada 0 - ok" "$(r
 rm -f "$p"/.git/fabrica/revisoes/ancora-900-*.json
 check CA18 "L2 custódia inválida (âncora local apagada): a R2 para na preparação com sem-ancora (14), sem reserva nova" "14 1 1 invalida custodia-invalida sem-ancora" \
   "$(c="$(roda_doc d9r2 ci-pendente f6 feliz)"; printf '%s %s %s' "$c" "$(nres)" "$(nloc)") $(dv d9r2 'jq -r "[.origem,.decisao.diagnostico,.decisao.estado]|join(\" \")" "$T/destino0.json"')"
+echo "== A1: reprodução pela coordenação: os blocos do coordenacao.md com a saída do store destino de outra fase ou operação"
+# Os mesmos blocos, com uma troca só no argumento --fatos do passo 3 ou do passo 6 (TROCA_04, TROCA_06). Cada troca é
+# conferida no run.sh, para o cenário não passar sem ter trocado nada. Nada é reconciliado automaticamente.
+trocou() { grep -qF -- "$2" "$tmp/doc-$1/run.sh" && echo trocou || echo nao-trocou; }
+projeto_l2 a1p "$POL_NAO"
+check A1 "fase histórica na persistência: com a política que passou a autorizar na rodada, o passo 6 recusa (2): nada publicado, nenhum envelope, a reserva fica concluida" \
+  "2 0|0 concluida 0 - ok 1 trocou" \
+  "$(GANCHO_REVISOR="mudar_politica '$oL' '$POL_SIM'"; TROCA_06='s|--fatos "$T/destino.json"|--fatos "$T/destino0.json"|'; registro a1p "$(roda_doc a1p '' g1 feliz)") $(nres) $(trocou a1p '--fatos "$T/destino0.json" --politica "$T/politica.json"')"
+check A1 "fase histórica na persistência: a reserva legítima fica para o mesmo bloco do passo 6, sem troca, que a fecha local (a política só restringe)" "0 1|0 fechada 0 politica-autorizada-na-rodada" \
+  "$(dv a1p "$(cat "$blocos/fluxo-06.sh")"' >/dev/null 2>&1; echo $?' | tail -1) $(nloc)|$(nesp) $(dv a1p 'jq -r .estado "$RESERVA"') $(nrevs "$oL") $(diag a1p)"
+
+projeto_l2 a1q "$POL_NAO"
+check A1 "outra operação: a R1 fica local" "0 1|0 fechada 0 - ok" "$(registro a1q "$(roda_doc a1q '' g2 feliz)")"
+TQ="$(dv a1q 'echo "$T"')"
+check A1 "fase de reserva da R1 como fato histórico no passo 3 da R2: recusada (2), sem reserva nova nem envelope" "2 1 1 trocou" \
+  "$(c="$(TROCA_04="s|--fatos \"\$T/destino0.json\"|--fatos \"$TQ/destino.json\"|"; roda_doc a1qr2 ci-pendente g3 feliz)"; printf '%s %s %s' "$c" "$(nres)" "$(nloc)") $(trocou a1qr2 "--fatos \"$TQ/destino.json\"")"
+check A1 "fatos de outra operação (a preparação da R1) no passo 3 da R2: recusados pelas reservas (2), sem reserva nova nem envelope" "2 1 1 trocou" \
+  "$(c="$(TROCA_04="s|--fatos \"\$T/destino0.json\"|--fatos \"$TQ/destino0.json\"|"; roda_doc a1qr3 ci-pendente g4 feliz)"; printf '%s %s %s' "$c" "$(nres)" "$(nloc)") $(trocou a1qr3 "--fatos \"$TQ/destino0.json\"")"
+check A1 "fatos de outra operação (o passo 3 da R1) na persistência da R2: recusados (2); a reserva da R2 fica concluida, sem envelope novo" "2 2 1 concluida trocou" \
+  "$(c="$(TROCA_06="s|--fatos \"\$T/destino.json\"|--fatos \"$TQ/destino.json\"|"; roda_doc a1qr4 ci-pendente g5 feliz)"; printf '%s %s %s' "$c" "$(nres)" "$(nloc)") $(dv a1qr4 'jq -r .estado "$RESERVA"') $(trocou a1qr4 "--fatos \"$TQ/destino.json\"")"
+check A1 "outra operação: o mesmo bloco do passo 6, sem troca, persiste a reserva legítima da R2 (nenhuma reconciliação automática)" "0 2 fechada 0" \
+  "$(dv a1qr4 "$(cat "$blocos/fluxo-06.sh")"' >/dev/null 2>&1; echo $?' | tail -1) $(nloc) $(dv a1qr4 'jq -r .estado "$RESERVA"') $(nrevs "$oL")"
 p="$p_doc"; H1="$H1_doc"; H2="$H2_doc"; SPEC_BLOB="$SPEC_BLOB_doc"; corpo_spec="$corpo_spec_doc"; r1_do_projeto; base_gh
 
 echo "== CA21: segunda rodada completa com os mesmos IDs (fixture de duas rodadas, offline)"
