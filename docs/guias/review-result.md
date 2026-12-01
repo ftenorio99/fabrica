@@ -21,6 +21,7 @@ Em `sombra` e `concordancia`, o comentário `<!-- fabrica:revisar -->` traz linh
 - **`**Pedido processado:** …`:** um pedido seu no PR que a revisão tratou, com a ação (`ajuste`, `nao-procede` ou `mudanca-de-escopo`) e o commit da correção. É registro, não autorização.
 - **`**Gate (sombra):** …`:** o que o gate decidiria, e se isso diverge da regra de antes. Em `sombra`, a divergência é só informação, mas é ela que mostra se a `concordancia` está pronta.
 - **`**Núcleo (sombra):** indisponível — …`:** o núcleo falhou nesta rodada. A revisão segue como antes.
+- **`**Núcleo (sombra):** não publicado — <causa>; ficou só o registro local`:** a tentativa foi guardada no seu clone, mas não foi para a `fabrica-revisoes`, e a causa diz por quê (seção "Registro local e publicação", abaixo). Não é falha da revisão, e o ponteiro continua `local`.
 
 Quando o revisor termina mas o bloco JSON não pode ser extraído da transcrição (formato não reconhecido, bloco ausente ou repetido), o núcleo registra a tentativa como inválida (`malformado`, motivo `execucao-sem-bruto`), desde que a execução esteja comprovada: a sessão, a rodada e o encerramento da chamada. Essa tentativa não autoriza nada e não chama o revisor de novo. Sem a comprovação, a rodada fica pendente e o núcleo fica indisponível na série até a reconciliação, que só você pode fazer (seção "Reserva aberta e reconciliação", abaixo).
 
@@ -62,11 +63,32 @@ Qualquer condição que falta deixa a publicação de fora (saída 11 ou 6) e n�
 
 #### Configuração, política resolvida e evidência do destino
 São três coisas diferentes:
-- **configuração do projeto:** o arquivo `.fabrica/revisoes.json` em `origin/main`. É o pedido: diz se o projeto quer publicar e quais entradas ignoradas não são sensíveis. A coordenação o lê só para escolher o transporte. Com `"publicar": true`, o remoto é o `origin`; sem o arquivo ou com `false`, o caminho é local; com o arquivo presente e fora do formato, a rodada para com 11, sem cair no registro local;
+- **configuração do projeto:** o arquivo `.fabrica/revisoes.json` em `origin/main`. É o pedido: diz se o projeto quer publicar e quais entradas ignoradas não são sensíveis. A coordenação não o lê por conta própria: ele só entra pela política resolvida, depois do `fetch` do `build`, para que um `origin/main` desatualizado nunca escolha o destino;
 - **política resolvida:** a `politica_publicacao` da entrada, montada pelo `review-input.py build` com o `publicar` desse arquivo, a visibilidade lida do `gh` e as entradas não sensíveis. Arquivo ausente, ilegível, sem o `publicar` booleano ou com entradas fora do formato dá `null`. É ela que autoriza, só com `publicar: true` e `visibilidade: private`;
 - **evidência do destino:** a identidade (`id` e `full_name`) e a visibilidade do repositório lidas no instante do push. Só o destino `https` as confere, e ele ainda não é operacional ("O que ainda não está comprovado", abaixo).
 
-Antes de reservar, a coordenação confere que a política resolvida concorda com o remoto escolhido: com o remoto, ela precisa autorizar; sem ele, ela não pode pedir publicação. Sem concordância, a rodada para com 11, sem reserva e sem publicação. No `store put`, o `--politica` é a `politica_publicacao` da própria entrada que o `put` recebe, nunca um arquivo montado à parte. Na linha de comando, o `store put --remoto` sem `--politica`, ou com uma que não autoriza, sai com 11 e nada é publicado.
+No `store put`, o `--politica` é a `politica_publicacao` da própria entrada que o `put` recebe, nunca um arquivo montado à parte. Na linha de comando, o `store put --remoto` sem `--politica`, ou com uma que não autoriza, sai com 11 e nada é publicado.
+
+#### Registro local e publicação
+O registro local não depende da publicação (D11 e D17 da SPEC-262). A coordenação decide a publicação no passo 3, pela política resolvida, e a refaz no passo 6 com a entrada que o `put` recebe:
+
+| Situação | Registro local | Publicação | Diagnóstico |
+|---|---|---|---|
+| Sem configuração, ou `publicar: false` | sim | não | nenhum |
+| Configuração presente e ilegível, ou fora do formato | sim | não, nem a projeção no PR | `configuracao-ilegivel`, política indeterminada |
+| `publicar: true` e visibilidade que o `gh` não informou | sim | não, nem a projeção no PR | `visibilidade-desconhecida`, política indeterminada |
+| `publicar: true` num repositório que não é `private` | sim | não | `visibilidade-incompativel` |
+| A política autoriza, e o `origin` é `https` | sim | não: a obrigação não foi cumprida | `transporte-indisponivel` |
+| A política autoriza, e o núcleo recusa o `origin` (por exemplo, `%` no caminho) | sim | não: a obrigação não foi cumprida | `destino-recusado` |
+| A política autoriza, numa série que nasceu no registro local | sim | não: a obrigação não foi cumprida | `serie-iniciada-no-registro-local` |
+| A política autoriza, numa série nova, com o `origin` bare local | no espelho do remoto, depois do push | sim | nenhum |
+| Numa série nova, a política deixou de autorizar durante a rodada | sim | não; nunca com a autorização velha | `politica-revogada-na-rodada` |
+| Numa série nova, a política passou a autorizar durante a rodada | sim | não, nesta tentativa | `politica-autorizada-na-rodada` |
+| Série que nasceu no remoto, e a política não autoriza mais | não: a série não continua sem misturar as numerações | não | a rodada do núcleo para com 11, sem reserva |
+
+Em `sombra`, o diagnóstico vai para o comentário da revisão na linha `**Núcleo (sombra):** não publicado — <causa>; ficou só o registro local`. Com a política indeterminada, o núcleo também fica indisponível por política (`politica-indeterminada`) e não publica nada no PR além das linhas de registro. Uma série fica no destino em que nasceu: o núcleo nunca mistura a numeração do registro local com a do espelho do remoto. Por isso a série que começou local continua local, e a que começou publicada só continua com a política que autoriza.
+
+O registro local não dá autoridade: em `concordancia`, com um desses diagnósticos, a continuidade é `incerta`, e a janela da label não aplica `pronto-revisao`. A confidencialidade não muda: o padrão de segredo continua recusando a tentativa, que vira só o registro mínimo, com ou sem publicação.
 
 #### Ordem da persistência quando a publicação falha
 Com o remoto, o `store put` confere a política antes de tudo: se ela não autoriza, sai com 11 sem mexer na reserva, que continua `concluida`. Depois, ele guarda o bruto na custódia, passa a reserva para `persistindo` (com o SHA-256 do envelope), publica e confere o push. Só então grava o envelope no clone, atualiza a âncora e fecha a reserva.
@@ -88,7 +110,8 @@ A diferença está no que existe hoje: o envelope tem caminho de publicação no
 
 ### O que ainda não está comprovado
 - A linha de comando só aceita como `--remoto` um repositório bare local (`file://` ou caminho absoluto). O transporte `https` real é recusado com 11 até uma prova operacional autorizada: o destino controlado acima existe só como contrato offline, com transporte simulado.
-- Por isso, num projeto com `origin` no GitHub, sem pedido de publicação, o ponteiro sai sempre `local`, e a recuperação entre sessões funciona só na mesma máquina. Com `"publicar": true`, a coordenação para com 11 na preparação: o comentário traz `**Núcleo (sombra):** indisponível — politica-indeterminada` e a mensagem da limitação, e o núcleo não troca a publicação pedida pelo registro local.
+- Por isso, num projeto com `origin` no GitHub, o ponteiro sai sempre `local`, e a recuperação entre sessões funciona só na mesma máquina. Com `"publicar": true`, a rodada fica no registro local e o comentário diz `transporte-indisponivel`: a obrigação de publicação não foi cumprida, e isso nunca aparece como publicado.
+- Uma série não troca de destino: a que nasceu local continua local mesmo quando a política passa a autorizar, e a que nasceu publicada para o núcleo se a política deixa de autorizar. Migrar uma série entre os dois destinos não existe nesta versão.
 - A publicação das reservas está pendente, como acima.
 
 ## Reserva aberta e reconciliação

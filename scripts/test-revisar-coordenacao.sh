@@ -353,11 +353,11 @@ roda_doc() { # roda_doc <rótulo> <MOTIVO> <agente> <variante>: os blocos do doc
   local d="$tmp/doc-$1" b; mkdir -m 700 "$d"
   {
     printf 'set -e; export TMPDIR=%q\n' "$tmp"
-    printf 'trap %q EXIT\n' "declare -p T NONCE RESERVA SERIE CUSTODIA MODO PAI ISSUE PR REPO REGRA ANTERIOR REMOTO PUBLICA 2>/dev/null >$d/vars || :"
+    printf 'trap %q EXIT\n' "declare -p T NONCE RESERVA SERIE CUSTODIA MODO PAI ISSUE PR REPO REGRA ANTERIOR REMOTO ORIGEM TRANSPORTE NASCEU POLITICA PUBLICACAO AUTORIZA AUTORIZA6 DECISAO DECISAO6 2>/dev/null >$d/vars || :"
     printf 'cd %q || exit 90\n' "$p"
     printf 'ISSUE=900; PR=77; REPO=exemplo/projeto; MOTIVO=%q; REGRA=pronto\n' "$2"
     for b in "$blocos"/fluxo-0[1-9].sh; do
-      grep -q 'extract --harness' "$b" && printf 'revisor_sintetico "$NONCE" %q %q || exit 91\n' "$3" "$4"
+      grep -q 'extract --harness' "$b" && printf '%s\nrevisor_sintetico "$NONCE" %q %q || exit 91\n' "${GANCHO_REVISOR:-:}" "$3" "$4"
       base_real "$b"
     done
   } >"$d/run.sh"
@@ -422,9 +422,10 @@ check CA15 "L1: a reconciliação não muda o gate nem dá efeito em sombra (R5 
 check C262-03 "nenhuma rodada do documento usou --custodia diferente da do clone (custódia única da série)" "1" \
   "$(for r in r1 r2 r3 r4 r5; do dv "$r" 'echo "$CUSTODIA"'; done | sort -u | wc -l | tr -d ' ')"
 
-echo "== L2 (D17, CA18): o transporte e a política de publicação na coordenação, pelos blocos do coordenacao.md"
+echo "== L2 (D11, D17, CA18): o registro local não depende da publicação; o destino sai da política resolvida, pelos blocos do coordenacao.md"
 # Um projeto e um origin bare local descartáveis por cenário, com a configuração de publicação em origin/main
-# (ou sem ela) e o gh falso. Nenhum https real: o origin https só é configurado, nunca contatado.
+# (ou sem ela) e o gh falso. Nenhum https real: o origin https é só a URL configurada, e o fetch dele é
+# reescrito (insteadOf) para o bare local do cenário; nada é publicado fora dos bares locais.
 p_doc="$p"; H1_doc="$H1"; H2_doc="$H2"; SPEC_BLOB_doc="$SPEC_BLOB"; corpo_spec_doc="$corpo_spec"
 projeto_l2() { # projeto_l2 <nome> <conteúdo do .fabrica/revisoes.json, ou vazio>: projeto, origin e gh falso do cenário
   local nome="$1" pol="$2"
@@ -451,55 +452,118 @@ projeto_l2() { # projeto_l2 <nome> <conteúdo do .fabrica/revisoes.json, ou vazi
   base_gh
 }
 r1_do_projeto() { sed -e "s/2\{40\}/$H2/g" -e "s/1\{40\}/$H2/g" -e "s/a\{40\}/$H1/g" -e "s/b\{40\}/$H1/g" "$fx/adr-0024-r1.json" >"$tmp/r1.json"; }
+mudar_politica() { # mudar_politica <origin> <conteúdo do .fabrica/revisoes.json, ou vazio para remover>: outro clone muda a main efetiva
+  local c; c="$(mktemp -d "$tmp/mp-XXXXXX")"
+  ( git clone -q "$1" "$c/w" && cd "$c/w" && { if [[ -n "$2" ]]; then printf '%s\n' "$2" >.fabrica/revisoes.json && git add .fabrica/revisoes.json; \
+    else git rm -q .fabrica/revisoes.json; fi; } && git commit -qm politica && git push -q origin main ) >/dev/null 2>&1
+}
 nrevs() { git --git-dir "$1" rev-list --count fabrica-revisoes 2>/dev/null || echo 0; }
 nres() { find "$p/.git/fabrica/revisoes" -path '*/reservas/*.json' 2>/dev/null | wc -l | tr -d ' '; }
+nloc() { find "$p/.git/fabrica/revisoes" -path '*/local/r*.json' 2>/dev/null | wc -l | tr -d ' '; }
+nesp() { find "$p/.git/fabrica/revisoes" -path '*/origem-*/r*.json' 2>/dev/null | wc -l | tr -d ' '; }
+diag() { dv "$1" 'if [ -f "$T/publicacao.txt" ]; then sed -E "s/^\*\*Núcleo \(sombra\):\*\* não publicado — ([a-z-]+); ficou só o registro local$/\1/" "$T/publicacao.txt"; else echo -; fi'; }
+# registro <rótulo>: código da rodada, registros locais (registro local | espelho do remoto), estado da reserva,
+# commits na fabrica-revisoes do origin do cenário, diagnóstico e política do passo 3
+registro() { printf '%s %s|%s %s %s %s %s' "$2" "$(nloc)" "$(nesp)" "$(dv "$1" 'jq -r .estado "$RESERVA" 2>/dev/null || echo -')" "$(nrevs "$oL")" "$(diag "$1")" "$(dv "$1" 'echo "$POLITICA"')"; }
+# autoridade <rótulo>: o decide do passo 8 em sombra (efeitos, autoriza, publicar) e o mesmo decide em concordância
+autoridade() { printf '%s %s' "$(dv "$1" 'jq -c "[.efeitos_legado,.autoriza,.publicar]" "$T/dec.json"')" \
+  "$(dv "$1" "MODO=concordancia; $(sed 's|"\$T/dec.json"|"$T/dec-conc.json"|' "$blocos/fluxo-08.sh"); jq -c '[.acao,.autoriza]' \"\$T/dec-conc.json\"")"; }
+janela_conc() { # janela_conc <rótulo>: a janela da concordância com a continuidade pela regra do documento
+  local a; : >"$gd/escritas.log"
+  a="$(dv "$1" "CONT=comprovada; if [ -f \"\$T/publicacao.txt\" ]; then CONT=incerta; fi; $(sed 's/<comprovada|incerta>/"$CONT"/' "$blocos/janela-00.sh"); jq -r .acao \"\$T/janela.json\"")"
+  printf '%s %s' "$a" "$([[ -s "$gd/escritas.log" ]] && echo com-escrita || echo sem-escrita)"
+}
 lin11="$(grep -- '--put-saida 11 --politica indeterminada' "$blocos/inline.txt")"
-POL_SIM='{"publicar": true, "entradas_nao_sensiveis": []}'
+POL_SIM='{"publicar": true, "entradas_nao_sensiveis": []}'; POL_NAO='{"publicar": false, "entradas_nao_sensiveis": []}'
+check CA18 "L2: a preparação não lê .fabrica/revisoes.json (a política vem do build) e lê a URL configurada do origin" "0 sim" \
+  "$(grep -c 'revisoes.json' "$blocos/fluxo-01.sh") $(grep -q 'git config --get remote.origin.url' "$blocos/fluxo-01.sh" && echo sim)"
 
-projeto_l2 l2a "$POL_SIM"
-check CA18 "L2: remoto bare local suportado, com a política resolvida que publica: todos os blocos saem com 0" 0 "$(roda_doc l2a '' b1 feliz)"
-check CA18 "L2: REMOTO é o origin, o put publica pela política da própria entrada, e a reserva fecha" "sim igual true fechada 1" \
-  "$(dv l2a '[[ "$REMOTO" == "$(git remote get-url origin)" ]] && echo sim') $(dv l2a 'cmp -s <(jq -S . "$T/politica.json") <(jq -S .politica_publicacao "$T/in.json") && echo igual') $(dv l2a 'jq -r .publicado "$T/put.json"') $(dv l2a 'jq -r .estado "$RESERVA"') $(nrevs "$oL")"
-check CA18 "L2: o snapshot e o gate leem o espelho do remoto, e o gate fica pronto" "sim [true,[]]" \
-  "$(dv l2a 'jq -r .local "$T/put.json"' | grep -qE '^origem-[0-9a-f]{16}/r001-t001-' && echo sim) $(dv l2a 'jq -c "[.pronto_revisao,.bloqueios]" "$T/gate.json"')"
-check CA18 "L2: confidencialidade: o remoto recebe só o envelope da tentativa (sem reserva, motivo nem bruto)" "1 sim nao" \
-  "$(git --git-dir "$oL" ls-tree -r --name-only fabrica-revisoes | wc -l | tr -d ' ') $(git --git-dir "$oL" ls-tree -r --name-only fabrica-revisoes | grep -qE '^issue-900/serie-[^/]+/r001/t001-[0-9a-f]{40}\.json$' && echo sim) $(dv l2a 'git --git-dir "$(git remote get-url origin)" cat-file -e "$(git hash-object "$T/bruto")" 2>/dev/null && echo sim || echo nao')"
-gh_set "$R" '{"id":123456,"full_name":"exemplo/projeto","visibility":"public","private":false}'
-check CA18 "L2: repositório que ficou público (política incompatível): o passo 3 sai com 11, sem reserva nova nem publicação" "11 1 1" \
-  "$(roda_doc l2a2 ci-pendente b2 feliz) $(nres) $(nrevs "$oL")"
-check CA18 "L2: a linha da tabela de falhas (11) registra indisponível por política, sem efeito em sombra" "registrar-indisponivel politica-indeterminada []" \
-  "$(dv l2a2 "$lin11 | jq -r '\"\(.acao) \(.motivo) \(.efeitos_legado|tojson)\"'")"
+projeto_l2 l2s1 ""
+check CA18 "L2 sem configuração: registro local, reserva fechada, nada publicado e sem diagnóstico" "0 1|0 fechada 0 - ok" "$(registro l2s1 "$(roda_doc l2s1 '' b1 feliz)")"
+check CA18 "L2 sem configuração: sem autoridade nova (sombra sem efeitos; a concordância sem continuidade comprovada escala, como antes)" '[[],false,true] ["escalonar",false]' "$(autoridade l2s1)"
 
-projeto_l2 l2b '{"publicar": true, "entradas_nao_sensiveis": [1]}'
-check CA18 "L2: pedido de publicação sem política resolvida (entrada fora do formato dá null): 11 antes de reservar, nada publicado" "11 0 0 sim" \
-  "$(roda_doc l2b '' b3 feliz) $(nres) $(nrevs "$oL") $(grep -q 'não autoriza publicar no remoto' "$tmp/doc-l2b/err" && echo sim)"
+projeto_l2 l2s2 "$POL_NAO"
+check CA18 "L2 publicar false: registro local, reserva fechada, nada publicado e sem diagnóstico" "0 1|0 fechada 0 - ok" "$(registro l2s2 "$(roda_doc l2s2 '' b2 feliz)")"
 
-projeto_l2 l2c '{"publicar": false, "entradas_nao_sensiveis": []}'
-check CA18 "L2: configuração que não pede publicação: caminho local, todos os blocos com 0, gate pronto e nada na fabrica-revisoes" "0 '' false valido [true,[]] 0" \
-  "$(roda_doc l2c '' b4 feliz) '$(dv l2c 'echo "$REMOTO"')' $(dv l2c 'jq -r .publicado "$T/put.json"') $(dv l2c 'jq -r .estado "$T/put.json"') $(dv l2c 'jq -c "[.pronto_revisao,.bloqueios]" "$T/gate.json"') $(nrevs "$oL")"
+projeto_l2 l2s3 '{publicar: true'
+check CA18 "L2 configuração ilegível: registro local, reserva fechada, nada publicado, diagnóstico e política indeterminada (D11)" "0 1|0 fechada 0 configuracao-ilegivel indeterminada" \
+  "$(registro l2s3 "$(roda_doc l2s3 '' b3 feliz)")"
+check CA18 "L2 configuração ilegível: o decide não publica nada do núcleo e não dá autoridade em nenhum modo" '[[],false,false] ["sem-pronto-revisao",false]' "$(autoridade l2s3)"
+check CA18 "L2 configuração ilegível: o decide registra o núcleo indisponível por política" "registrar-indisponivel politica-indeterminada" \
+  "$(dv l2s3 'jq -r "[.acao,.motivo]|join(\" \")" "$T/dec.json"')"
+projeto_l2 l2s3b '{"publicar": true, "entradas_nao_sensiveis": [1]}'
+check CA18 "L2 configuração fora do formato (entradas não sensíveis inválidas): igual à ilegível" "0 1|0 fechada 0 configuracao-ilegivel indeterminada" \
+  "$(registro l2s3b "$(roda_doc l2s3b '' b3 feliz)")"
 
-projeto_l2 l2d '{publicar: true'
-check CA18 "L2: configuração presente e ilegível: a preparação sai com 11, sem fallback local, sem reserva nem publicação" "11 0 0 sim" \
-  "$(roda_doc l2d '' b5 feliz) $(nres) $(nrevs "$oL") $(grep -q 'fora do formato' "$tmp/doc-l2d/err" && echo sim)"
+projeto_l2 l2s4 "$POL_SIM"; gh_set "$R" '{"id":123456,"full_name":"exemplo/projeto","visibility":"public","private":false}'
+check CA18 "L2 visibilidade pública: registro local, reserva fechada, nada publicado e diagnóstico" "0 1|0 fechada 0 visibilidade-incompativel ok" \
+  "$(registro l2s4 "$(roda_doc l2s4 '' b4 feliz)")"
+projeto_l2 l2s4b "$POL_SIM"; gh_set "$R" '{"id":123456,"full_name":"exemplo/projeto"}'
+check CA18 "L2 visibilidade desconhecida: registro local, nada publicado, diagnóstico e política indeterminada" "0 1|0 fechada 0 visibilidade-desconhecida indeterminada" \
+  "$(registro l2s4b "$(roda_doc l2s4b '' b4 feliz)")"
+check CA18 "L2 visibilidade desconhecida: sem autoridade em nenhum modo" '[[],false,false] ["sem-pronto-revisao",false]' "$(autoridade l2s4b)"
 
-projeto_l2 l2e "$POL_SIM"; git -C "$p" remote set-url origin https://github.com/exemplo/projeto.git
-check CA18 "L2: transporte https indisponível: com o pedido, a preparação sai com 11 e registra a limitação; nada reservado nem publicado" "11 0 0 sim" \
-  "$(roda_doc l2e '' b6 feliz) $(nres) $(nrevs "$oL") $(grep -q 'https não publica nesta versão' "$tmp/doc-l2e/err" && echo sim)"
+projeto_l2 l2s5 "$POL_SIM"
+git -C "$p" remote set-url origin https://github.com/exemplo/projeto.git; git -C "$p" config url."file://$oL".insteadOf https://github.com/exemplo/projeto.git
+check CA18 "L2 https pedido e indisponível: registro local, reserva fechada, nada publicado e a obrigação não cumprida registrada" "0 1|0 fechada 0 transporte-indisponivel ok" \
+  "$(registro l2s5 "$(roda_doc l2s5 '' b5 feliz)")"
+check CA18 "L2 https: o ponteiro diz local, e a janela da concordância bloqueia (continuidade incerta), sem escrita" "local bloqueado sem-escrita" \
+  "$(dv l2s5 'jq -r "if .publicado then \"publicado\" else \"local\" end" "$T/put.json"') $(janela_conc l2s5)"
 
-projeto_l2 l2f "$POL_SIM"; cp -r "$oL" "$tmp/l2f-o%41.git"; git -C "$p" remote set-url origin "file://$tmp/l2f-o%41.git"
-check CA18 "L2: destino não autorizado (origin com % no caminho): o snapshot recusa com 11, nada reservado nem publicado" "11 0 0 0" \
-  "$(roda_doc l2f '' b7 feliz) $(nres) $(nrevs "$oL") $(nrevs "$tmp/l2f-o%41.git")"
+projeto_l2 l2s6 "$POL_SIM"
+check CA18 "L2 bare local autorizado: publica, grava o espelho e fecha a reserva, sem diagnóstico" "0 0|1 fechada 1 - ok" "$(registro l2s6 "$(roda_doc l2s6 '' b6 feliz)")"
+check CA18 "L2 bare local autorizado: o put recebe a política da própria entrada, e o gate fica pronto" "igual true [true,[]]" \
+  "$(dv l2s6 'cmp -s <(jq -S . "$T/politica.json") <(jq -S .politica_publicacao "$T/in.json") && echo igual') $(dv l2s6 'jq -r .publicado "$T/put.json"') $(dv l2s6 'jq -c "[.pronto_revisao,.bloqueios]" "$T/gate.json"')"
+check CA18 "L2 bare local autorizado: o remoto recebe só o envelope (sem reserva, motivo nem bruto); sombra sem efeitos" '1 sim nao [[],false,true]' \
+  "$(git --git-dir "$oL" ls-tree -r --name-only fabrica-revisoes | wc -l | tr -d ' ') $(git --git-dir "$oL" ls-tree -r --name-only fabrica-revisoes | grep -qE '^issue-900/serie-[^/]+/r001/t001-[0-9a-f]{40}\.json$' && echo sim) $(dv l2s6 'git --git-dir "$ORIGEM" cat-file -e "$(git hash-object "$T/bruto")" 2>/dev/null && echo sim || echo nao') $(dv l2s6 'jq -c "[.efeitos_legado,.autoriza,.publicar]" "$T/dec.json"')"
 
-projeto_l2 l2g "$POL_SIM"
+projeto_l2 l2s7 "$POL_SIM"; mudar_politica "$oL" ""
+check CA18 "L2 configuração removida na main efetiva (o origin/main local ainda a tem): registro local, nada publicado, sem diagnóstico" "sim 0 1|0 fechada 0 - ok nao" \
+  "$(git -C "$p" cat-file -e origin/main:.fabrica/revisoes.json && echo sim) $(registro l2s7 "$(roda_doc l2s7 '' b7 feliz)") $(git -C "$p" cat-file -e origin/main:.fabrica/revisoes.json 2>/dev/null && echo sim || echo nao)"
+
+projeto_l2 l2s8 ""; mudar_politica "$oL" "$POL_SIM"
+check CA18 "L2 origin/main inicialmente desatualizada (sem a configuração; a main efetiva autoriza): a política resolvida publica" "nao 0 0|1 fechada 1 - ok" \
+  "$(git -C "$p" cat-file -e origin/main:.fabrica/revisoes.json 2>/dev/null && echo sim || echo nao) $(registro l2s8 "$(roda_doc l2s8 '' b8 feliz)")"
+
+projeto_l2 l2s9 "$POL_NAO"
+check CA18 "L2 false para true entre rodadas: a R1 fica local" "0 1|0 fechada 0 - ok" "$(registro l2s9 "$(roda_doc l2s9 '' b9 feliz)")"
+mudar_politica "$oL" "$POL_SIM"
+check CA18 "L2 false para true entre rodadas: a R2 continua no registro local (a série nasceu nele) e registra a obrigação não cumprida" "0 2|0 fechada 0 serie-iniciada-no-registro-local ok" \
+  "$(registro l2s9r2 "$(roda_doc l2s9r2 ci-pendente c1 feliz)")"
+projeto_l2 l2s10 "$POL_NAO"
+check CA18 "L2 false para true durante a rodada (depois do passo 3): a tentativa fica local, nada publicado, e o diagnóstico diz por quê" "0 1|0 fechada 0 politica-autorizada-na-rodada ok" \
+  "$(GANCHO_REVISOR="mudar_politica '$oL' '$POL_SIM'"; registro l2s10 "$(roda_doc l2s10 '' c2 feliz)")"
+
+projeto_l2 l2s10b "$POL_NAO"
+check CA18 "L2 configuração que ficou ilegível durante a rodada: registro local, nada publicado, e a política indeterminada vale para o resto da rodada" "0 1|0 fechada 0 configuracao-ilegivel indeterminada" \
+  "$(GANCHO_REVISOR="mudar_politica '$oL' '{publicar: true'"; registro l2s10b "$(roda_doc l2s10b '' c2 feliz)")"
+check CA18 "L2 configuração que ficou ilegível durante a rodada: o decide não publica nada do núcleo e não dá autoridade" '[[],false,false] ["sem-pronto-revisao",false]' "$(autoridade l2s10b)"
+
+projeto_l2 l2s11 "$POL_SIM"
+check CA18 "L2 true para false entre rodadas: a R1 é publicada" "0 0|1 fechada 1 - ok" "$(registro l2s11 "$(roda_doc l2s11 '' c3 feliz)")"
+mudar_politica "$oL" "$POL_NAO"
+check CA18 "L2 true para false entre rodadas: a série nasceu no remoto, o passo 3 sai com 11, sem reserva nova, sem publicação e sem registro local novo" "11 0|1 1 1 sim" \
+  "$(c="$(roda_doc l2s11r2 ci-pendente c4 feliz)"; printf '%s %s|%s %s %s' "$c" "$(nloc)" "$(nesp)" "$(nres)" "$(nrevs "$oL")") $(grep -q 'não autoriza publicar' "$tmp/doc-l2s11r2/err" && echo sim)"
+check CA18 "L2 true para false entre rodadas: a linha da tabela (11) registra indisponível, sem efeito em sombra e sem autoridade" "registrar-indisponivel [] false" \
+  "$(dv l2s11r2 "$lin11 | jq -r '\"\(.acao) \(.efeitos_legado|tojson) \(.autoriza)\"'")"
+projeto_l2 l2s12 "$POL_SIM"
+check CA18 "L2 true para false durante a rodada: nunca publica com a autorização velha; a série nova fica no registro local, com diagnóstico" "0 1|0 fechada 0 politica-revogada-na-rodada ok" \
+  "$(GANCHO_REVISOR="mudar_politica '$oL' '$POL_NAO'"; registro l2s12 "$(roda_doc l2s12 '' c5 feliz)")"
+
+# o git decodifica o %41 (busca do l2s13-oA.git), e o núcleo recusa o destino que o git decodificaria
+projeto_l2 l2s13 "$POL_SIM"; cp -r "$oL" "$tmp/l2s13-o%41.git"; cp -r "$oL" "$tmp/l2s13-oA.git"; git -C "$p" remote set-url origin "file://$tmp/l2s13-o%41.git"
+check CA18 "L2 destino recusado pelo núcleo (origin com %): registro local, nada publicado em nenhum dos bares, diagnóstico" "0 1|0 fechada 0 destino-recusado ok 0" \
+  "$(registro l2s13 "$(roda_doc l2s13 '' c6 feliz)") $(( $(nrevs "$tmp/l2s13-o%41.git") + $(nrevs "$tmp/l2s13-oA.git") ))"
+
+projeto_l2 l2s14 "$POL_SIM"
 printf '#!/bin/sh\nwhile read o n r; do [ "$r" = refs/heads/fabrica-revisoes ] && { echo recusado >&2; exit 1; }; done\nexit 0\n' >"$oL/hooks/pre-receive"; chmod +x "$oL/hooks/pre-receive"
-check CA18 "L2: falha de publicação (push recusado pelo origin): o passo 6 sai com 6" 6 "$(roda_doc l2g '' b8 feliz)"
-check CA14 "L2: a reserva fica persistindo, nada no registro local nem no remoto, e o snapshot seguinte sai pendente" "persistindo 0 0 pendente" \
-  "$(dv l2g 'jq -r .estado "$RESERVA"') $(find "$p/.git/fabrica/revisoes" -name 'r001-*.json' | wc -l | tr -d ' ') $(nrevs "$oL") $(dv l2g 'python3 <diretório base desta skill>/../../scripts/review-result.py store snapshot --issue "$ISSUE" --serie "$SERIE" --custodia "$CUSTODIA" --remoto "$REMOTO" --saida "$T/snap-pend" | jq -r .estado')"
+check CA14 "L2 falha do push depois da publicação autorizada: o passo 6 sai com 6, a reserva fica persistindo, nada local nem remoto" "6 0|0 persistindo 0 - ok" \
+  "$(registro l2s14 "$(roda_doc l2s14 '' c7 feliz)")"
+check CA14 "L2 falha do push: o snapshot seguinte sai pendente, e a linha da tabela (6) só registra em sombra" "pendente registrar-codigo []" \
+  "$(dv l2s14 'python3 <diretório base desta skill>/../../scripts/review-result.py store snapshot --issue "$ISSUE" --serie "$SERIE" --custodia "$CUSTODIA" --remoto "$REMOTO" --saida "$T/snap-pend" | jq -r .estado') $(dv l2s14 "$(grep -- '--put-saida <código>' "$blocos/inline.txt" | sed 's/<código>/6/') | jq -r '\"\(.acao) \(.efeitos_legado|tojson)\"'")"
 rm -f "$oL/hooks/pre-receive"
-check CA14 "L2: retomada: o mesmo bloco do passo 6, repetido depois de resolver a causa, publica e fecha a reserva" "0 true fechada 1" \
-  "$(dv l2g "$(cat "$blocos/fluxo-06.sh"); echo \$?" | tail -1) $(dv l2g 'jq -r .publicado "$T/put.json"') $(dv l2g 'jq -r .estado "$RESERVA"') $(nrevs "$oL")"
-check CA14 "L2: depois da retomada, o bloco do passo 7 sai com 0 e o snapshot volta a ok" "0 ok" \
-  "$(dv l2g "$(cat "$blocos/fluxo-07.sh"); echo \$?" | tail -1) $(dv l2g 'jq -r .estado "$T/snap1.json"')"
+check CA14 "L2 recuperação: o mesmo bloco do passo 6, repetido, publica e fecha a reserva; o passo 7 volta a ok" "0 true 0|1 fechada 1 0 ok" \
+  "$(dv l2s14 "$(cat "$blocos/fluxo-06.sh"); echo \$?" | tail -1) $(dv l2s14 'jq -r .publicado "$T/put.json"') $(nloc)|$(nesp) $(dv l2s14 'jq -r .estado "$RESERVA"') $(nrevs "$oL") $(dv l2s14 "$(cat "$blocos/fluxo-07.sh"); echo \$?" | tail -1) $(dv l2s14 'jq -r .estado "$T/snap1.json"')"
 p="$p_doc"; H1="$H1_doc"; H2="$H2_doc"; SPEC_BLOB="$SPEC_BLOB_doc"; corpo_spec="$corpo_spec_doc"; r1_do_projeto; base_gh
 
 echo "== CA21: segunda rodada completa com os mesmos IDs (fixture de duas rodadas, offline)"
