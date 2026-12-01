@@ -90,7 +90,13 @@ grep -Eq 'commit[^;&|]*[[:space:]]-[[:alnum:]]*n' <<<"$flat" && disable "commit 
 # esta checagem de texto. Ela só barra o caminho óbvio, no mesmo trecho
 # (até ; & | ou o fim da linha): review-result, `store` e `reconcile`, com
 # qualquer caminho, espaços ou aspas. Falso positivo raro é aceito.
-if grep -Eq "review-result[^;&|]*[[:space:]'\"]store[[:space:]'\"]([^;&|]*[[:space:]'\"])?reconcile([[:space:]'\"=]|$)" <<<"$flat"; then
+# O pré-filtro em bash puro só passa ao grep o comando que contém os três
+# literais da expressão (review-result, store e reconcile). Todo trecho que a
+# expressão casa contém os três, então o pré-filtro não muda nenhuma decisão:
+# só evita o processo grep e a here-string nos comandos sem relação, como o de
+# 40 KB do teste de tempo do CA6.
+if [[ $flat == *review-result* && $flat == *store* && $flat == *reconcile* ]] &&
+  grep -Eq "review-result[^;&|]*[[:space:]'\"]store[[:space:]'\"]([^;&|]*[[:space:]'\"])?reconcile([[:space:]'\"=]|$)" <<<"$flat"; then
   deny "O store reconcile abandona uma reserva e é decisão sua, não do agente. Rode você mesmo no terminal (com ! no Claude Code)."
 fi
 exit 0

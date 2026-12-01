@@ -342,6 +342,110 @@ done
 [[ $(jq -n --arg c 'python3 scripts/review-result.py store reconcile --nonce a' '{hookEventName: "PreToolUse", toolCall: {name: "run_command", args: {CommandLine: $c}}}' | bash "$hook" 2>&1 | jq -r .decision) == deny ]]
 result $? CA15 "agy: store reconcile também é recusado, no formato do Antigravity"
 
+# CA15, pré-filtro de desempenho: o hook só chama o grep da CA15 quando o
+# comando contém review-result, store e reconcile. A versão anterior à
+# otimização é o mesmo hook sem o pré-filtro; as duas precisam dar a mesma
+# saída, byte a byte, nos dois formatos de entrada.
+pre_hook="$tmp/protect-main-sem-prefiltro.sh"
+python3 - "$hook" "$pre_hook" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+old = ('if [[ $flat == *review-result* && $flat == *store* && $flat == *reconcile* ]] &&\n'
+       '  grep -Eq "review-result')
+if s.count(old) != 1:
+    sys.exit(1)
+open(sys.argv[2], "w").write(s.replace(old, 'if grep -Eq "review-result', 1))
+PY
+result $? CA15 "pré-filtro: a versão sem pré-filtro sai do hook atual"
+
+a40=$(head -c 40000 /dev/zero | tr '\0' a)
+st40=$(printf 'store %.0s' $(seq 6600))
+# Comandos grandes: <esperado>|<rótulo>|<comando>.
+big_cases=(
+  "allow|40 KB sem relação com a CA15|echo \"$a40\""
+  "allow|40 KB do teste de tempo|git commit -m \"$a40\""
+  "allow|40 KB com os termos em trechos separados|python3 scripts/review-result.py store snapshot --saida s; echo reconcile \"$a40\""
+  "allow|40 KB com review-result e store repetido, sem reconcile|python3 scripts/review-result.py store $st40 snapshot"
+  "allow|40 KB com reconcile depois de uma barra vertical, fora do trecho|python3 scripts/review-result.py store --motivo \"$a40\" | reconcile"
+  "deny|40 KB com reconcile logo depois de store|python3 scripts/review-result.py store reconcile --nonce a --motivo \"$a40\""
+  "deny|40 KB com reconcile no fim do trecho|python3 scripts/review-result.py store --motivo \"$a40\" reconcile"
+  "deny|40 KB com continuação de linha antes de store|python3 scripts/review-result.py \\"$'\n'"  store reconcile --motivo \"$a40\""
+)
+for entry in "${big_cases[@]}"; do
+  expected=${entry%%|*} rest=${entry#*|}
+  label=${rest%%|*} command=${rest#*|}
+  for fmt in claude agy; do
+    if [[ $fmt == claude ]]; then
+      got=$(jq -n --arg c "$command" '{tool_input: {command: $c}}' | bash "$hook" 2>&1 |
+        jq -r '.hookSpecificOutput.permissionDecision // "allow"' 2>/dev/null)
+    else
+      got=$(jq -n --arg c "$command" '{hookEventName: "PreToolUse", toolCall: {name: "run_command", args: {CommandLine: $c}}}' |
+        bash "$hook" 2>&1 | jq -r '.decision // "allow"' 2>/dev/null)
+    fi
+    [[ ${got:-allow} == "$expected" ]]
+    result $? CA15 "$expected ($fmt): $label"
+  done
+done
+
+# Corpus de equivalência: os casos da CA15 acima, os grandes, bytes UTF-8
+# inválidos, espaços Unicode e outras proteções do hook.
+equiv_cases=(
+  'python3 scripts/review-result.py store reconcile --nonce a --motivo x'
+  $'python3\tscripts/review-result.py\tstore\treconcile'
+  'scripts/review-result.py store --custodia /tmp/c reconcile --nonce a'
+  "bash -c 'python3 review-result.py store reconcile --nonce a'"
+  'python3 review-result.py store "reconcile" --nonce a'
+  $'python3 scripts/review-result.py \\\n  store reconcile --nonce a'
+  'python3 scripts/review-result.py store reserve --retomar --nonce a'
+  'python3 other.py store reconcile --nonce a'
+  'python3 scripts/review-result.py gate --resultado r; echo store reconcile'
+  'python3 scripts/review-result.py store reconciled'
+  $'python3 review-result.py\u2003store reconcile'
+  $'python3 review-result.py\u00a0store reconcile'
+  $'\xff python3 review-result.py store reconcile'
+  $'python3 review-result.py store reconcile\xff'
+  'git commit --no-verify -m "python3 review-result.py store reconcile"'
+  'git -c core.hooksPath=/dev/null commit -m x'
+  'echo ok'
+)
+for entry in "${big_cases[@]}"; do rest=${entry#*|}; equiv_cases+=("${rest#*|}"); done
+ok=0 n=0
+for c in "${equiv_cases[@]}"; do
+  for fmt in claude agy; do
+    if [[ $fmt == claude ]]; then
+      in_json=$(jq -n --arg c "$c" --arg d "$MAIN" '{tool_input: {command: $c}, cwd: $d}')
+    else
+      in_json=$(jq -n --arg c "$c" '{hookEventName: "PreToolUse", toolCall: {name: "run_command", args: {CommandLine: $c}}}')
+    fi
+    a=$(bash "$hook" <<<"$in_json" 2>&1; echo "rc=$?")
+    b=$(bash "$pre_hook" <<<"$in_json" 2>&1; echo "rc=$?")
+    n=$((n + 1))
+    [[ $a == "$b" ]] || { ok=1; echo "  divergência ($fmt): ${c:0:80}" >&2; }
+  done
+done
+result $ok CA15 "pré-filtro: mesma saída com e sem o pré-filtro em $n entradas (Claude Code e Antigravity)"
+
+# O pré-filtro evita o grep da CA15 nos comandos sem os três literais. Um grep
+# de PATH registra as chamadas, sem depender do tempo da máquina.
+shim="$tmp/shim-grep"
+mkdir -p "$shim"
+real_grep=$(command -v grep)
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s"\nexec "%s" "$@"\n' "$tmp/grep.log" "$real_grep" >"$shim/grep"
+chmod +x "$shim/grep"
+ca15_greps() {
+  : >"$tmp/grep.log"
+  jq -n --arg c "$1" '{tool_input: {command: $c}}' | PATH="$shim:$PATH" bash "$hook" >/dev/null 2>&1
+  "$real_grep" -c 'review-result' "$tmp/grep.log"
+}
+[[ $(ca15_greps "echo \"$a40\"") == 0 ]]
+result $? CA15 "pré-filtro: 40 KB sem relação não chama o grep da CA15"
+[[ $(ca15_greps "git commit -m \"$a40\"") == 0 ]]
+result $? CA15 "pré-filtro: o comando do teste de tempo não chama o grep da CA15"
+[[ $(ca15_greps "python3 scripts/review-result.py store snapshot --saida s; echo reconcile \"$a40\"") == 1 ]]
+result $? CA15 "pré-filtro: com os três literais, o grep da CA15 roda"
+[[ $(ca15_greps "python3 scripts/review-result.py store reconcile --motivo \"$a40\"") == 1 ]]
+result $? CA15 "pré-filtro: na recusa, o grep da CA15 roda"
+
 # CA25 (SPEC-107): FABRICA_GITHOOKS_DEST é o destino dos hooks quando existe.
 # dec <comando> [VAR=valor...]: deny ou allow, com o ambiente dado ao hook.
 dec() {
