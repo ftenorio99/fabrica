@@ -1,0 +1,9 @@
+{"type":"session-owner","sessionId":"5e55a110-0000-4000-8000-000000000001","accountUuid":"00000000-0000-4000-8000-00000000000a","organizationUuid":"00000000-0000-4000-8000-00000000000b"}
+{"type":"queue-operation","sessionId":"5e55a110-0000-4000-8000-000000000001","timestamp":"2026-01-01T10:00:01.000Z","operation":"enqueue","content":"sint"}
+{"type":"atis-latch","sessionId":"5e55a110-0000-4000-8000-000000000001","atis":{}}
+{"type":"data-flow-records","sessionId":"5e55a110-0000-4000-8000-000000000001","records":[],"snapshot":null,"v":1}
+{"type":"user","sessionId":"5e55a110-0000-4000-8000-000000000001","timestamp":"2026-01-01T10:00:30.000Z","version":"2.1.332","uuid":"pu1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok","is_error":false}]},"toolUseResult":{"agentId":"a7","status":"completed"}}
+{"type":"last-prompt","sessionId":"5e55a110-0000-4000-8000-000000000001","lastPrompt":"sint","leafUuid":"pu1"}
+{"type":"tools-used","sessionId":"5e55a110-0000-4000-8000-000000000001","tools":["Agent"]}
+{"type":"pr-link","sessionId":"5e55a110-0000-4000-8000-000000000001","timestamp":"2026-01-01T10:00:31.000Z","prNumber":1,"prRepository":"exemplo/projeto","prUrl":"https://example.invalid/pr/1"}
+{"type":"cost-state","sessionId":"5e55a110-0000-4000-8000-000000000001","totalCostUSD":0,"modelUsage":{}}

@@ -91,7 +91,9 @@
   },
   "verificacoes_usuario": [],
   "pedidos_pendentes": 0,
-  "labels": [],
+  "labels": [
+    "spec-aprovada"
+  ],
   "motivo_rodada": "correcao",
   "politica_publicacao": {
     "publicar": false,
@@ -99,5 +101,29 @@
     "entradas_nao_sensiveis": [
       "build/issue-state-fixtures.json"
     ]
+  },
+  "ciclo": {
+    "id": 1,
+    "abertura": null,
+    "fonte": "inicial"
+  },
+  "ponteiros_publicados": [],
+  "aprovacao": {
+    "evento": {
+      "id": 1001,
+      "ator": "aprovador-exemplo",
+      "criado_em": "2026-11-20T12:00:00Z"
+    },
+    "aprovador_permissao": "admin",
+    "pedido": {
+      "comentario_id": 5001,
+      "criado_em": "2026-11-20T11:00:00Z",
+      "atualizado_em": "2026-11-20T11:00:00Z",
+      "commit": "7777777777777777777777777777777777777777",
+      "blob": "5555555555555555555555555555555555555555"
+    },
+    "blob_existe": true,
+    "revogada": false,
+    "substituida": false
   }
 }

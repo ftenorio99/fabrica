@@ -5,30 +5,73 @@ Valida, classifica, guarda, recupera, projeta e avalia o gate de um Review
 Result sem nenhum julgamento de modelo. Só usa a biblioteca padrão.
 
 Subcomandos:
-  validate  <resultado> [--entrada <review_input>] [--anterior <envelope>] [--fase julgador|coordenacao]
+  validate  <resultado> [--entrada <review_input>] [--anterior <envelope>] [--fase julgador|coordenacao] [--classificacao <saída do classify>]
   interval  --anterior <sha> --head <sha> [--repo <dir>]
   classify  --entrada <review_input> --historico <pasta> [--anterior <envelope>] [--repo <dir>]
-  gate      --resultado <envelope> --entrada <review_input> --historico <pasta> [--repo <dir>]
-  render    <envelope|resultado>
+  gate      --snapshot <pasta> --custodia <dir> --resultado <envelope> --entrada <review_input> [--repo <dir>]
+  gate      --catalogo
+  gate      --historico <pasta> --resultado <envelope> --entrada <review_input> [--repo <dir>]  (legado da #134: sempre historico-nao-verificado)
+  render    <envelope|resultado> [--politica <arquivo>] [--detalhes]   (projeção sanitizada, D17)
+  render    <envelope do snapshot> --snapshot <pasta> --custodia <dir> [--corpo <corpo do PR>]
+            (com a reconciliação verificada, D13: `reconciliada: <nonce>, <motivo>`; com --corpo, devolve o corpo
+            com o bloco gerado da reconciliação em "## Para a sua revisão" refeito; o resto do corpo fica igual)
   stats     <envelope> [--historico <pasta>] [--inicio <ts>] [--fim <ts>] [--coleta <ts>] [--tokens <n> --fonte-tokens <s>]
-  store put     --entrada <review_input> --bruto <arquivo> [--parcial] [--remoto <url> --politica <arquivo>] [--custodia <dir>]
+  store put     --entrada <review_input> --bruto <arquivo> [--parcial] [--remoto <url> --politica <arquivo>] [--classificacao <saída do classify> --repo <wt>] [--custodia <dir>]
   store latest  --issue <n> --serie <branch> [--remoto <url>] [--custodia <dir>]
   store get     --issue <n> --serie <branch> --destino <pasta> [--remoto <url>] [--custodia <dir>]
   store list    --issue <n> --serie <branch> [--remoto <url>] [--custodia <dir>]
+  store snapshot --issue <n> --serie <branch> --saida <pasta> [--remoto <url>] [--custodia <dir>]
+  store reserve --entrada <review_input> [--remoto <url>] [--custodia <dir>]
+  store reserve --marcar lancada|concluida --issue <n> --serie <branch> --nonce <n> [--bruto <arquivo>]
+                [--execucao <saída do extract>] [--entrada <review_input> --classificacao <saída do classify>] [--remoto <url>]
+  store reserve --marcar concluida --sem-bruto --issue <n> --serie <branch> --nonce <n> --execucao <saída do extract>
+                --artefato <transcrição> --entrada <review_input> --classificacao <saída do classify> [--repo <wt>]   (D43)
+  store reserve --retomar --issue <n> --serie <branch> --nonce <n> [--artefato achado|ausente|ambiguo --bruto <arquivo>]
+  store put --reserva <nonce> --entrada <review_input> [--bruto <arquivo>]   (a reserva precisa estar concluida)
+  store reconcile --issue <n> --serie <branch> --nonce <n> --motivo <texto>   (só o usuário: o hook protect-main.sh a recusa ao agente)
+  store destino --issue <n> --serie <branch> [--remoto <url do origin>] [--custodia <dir>]
+                (onde a série nasceu; não reserva, não publica e não muda âncora nem registro: ler o origin
+                atualiza só o cache de observação dele na custódia, que nunca autoriza nada)
+  store destino --fatos <saída da preparação> --politica <politica_publicacao> --issue <n> --serie <branch>
+                [--remoto <url do origin>] [--repo <wt>] [--custodia <dir>]   (passo 3: o destino da tentativa)
+  store destino --fatos <saída do passo 3> --politica <politica_publicacao> --issue <n> --serie <branch>
+                --reserva <nonce> [--remoto <url do origin>] [--repo <wt>] [--custodia <dir>]   (persistência)
+                (a saída anterior precisa ser da mesma issue, série, origin e operação, e da fase anterior)
 
 Sem --remoto, o store usa só o registro local da custódia (<git common dir>/fabrica).
-Com --remoto, nesta subentrega, só aceita um repositório bare local (file:// ou caminho).
+Com --remoto, nesta subentrega, só aceita um repositório bare local (file:// ou caminho). A publicação
+`https` controlada (D17) existe só como contrato offline (`publicar_https`, com transporte injetado); a
+linha de comando a recusa (11).
+
+`store put --classificacao` recalcula o `classify` da tentativa pela mesma função `classificar` do gate
+e registra a tentativa incompatível como `julgamento-invalido` (motivo `classificacao`, D22). Sem a opção
+o put não confere, e o gate recalcula de qualquer modo.
+
+`store reserve --marcar concluida --entrada --classificacao` custodia a classificação na reserva, com o
+SHA-256 da entrada e o contexto das tentativas anteriores (D38); `--execucao` custodia a referência da
+evidência de execução (D40). O `put --reserva` usa a classificação custodiada sem novo `classify` (uma
+`--classificacao` informada precisa ser igual) e recalcula sobre o contexto fixado. Custódia adulterada,
+de outra tentativa ou incompleta, ou contexto anterior alterado: 4; entrada ou referência diferente: 3.
+
+O `inicio` da âncora (D39) separa a série que começou sem histórico (`ausente-comprovado`) da âncora criada
+sobre histórico existente; enquanto não for `ausente-comprovado`, o snapshot sai `ok-sem-ancora-previa`.
 
 Os dados entram por arquivo JSON, nunca como texto de argumento (ADR 0008).
 
 Saídas: 0 ok ou valido; 1 invalido; 2 uso; 3 conflito; 4 corrompido;
 5 segredo ou limite; 6 erro do git, de rede, de autenticação, de hook ou da
 custódia; 7 inacessivel; 8 histórico remoto reescrito; 9 limite-correcoes;
-10 ambiguo; 11 publicação não autorizada.
+10 ambiguo; 11 publicação não autorizada; 12 pendente (reserva aberta);
+13 desatualizado; 14 sem-ancora (D19: o `store snapshot`, o `put`, o `get`, o `latest` e o `list`).
+A falha da trava da série sai com 6 e traz a causa em `diagnostico:` na saída de erro (D28).
 """
 
 import argparse
+import contextlib
+import errno
+import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -36,11 +79,13 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 
 EXIT_OK, EXIT_INVALIDO, EXIT_USO, EXIT_CONFLITO, EXIT_CORROMPIDO = 0, 1, 2, 3, 4
 EXIT_LIMITE, EXIT_GIT, EXIT_INACESSIVEL, EXIT_REESCRITO = 5, 6, 7, 8
 EXIT_LIMITE_CORRECOES, EXIT_AMBIGUO, EXIT_NAO_AUTORIZADO = 9, 10, 11
+EXIT_PENDENTE, EXIT_DESATUALIZADO, EXIT_SEM_ANCORA = 12, 13, 14
 
 MAX_OBJETO = 4 * 1024 * 1024          # Review Result e review_input
 MAX_ENVELOPE = 9 * 1024 * 1024        # envelope = resultado + entrada + identidade
@@ -55,10 +100,13 @@ BRANCH_REMOTA = "fabrica-revisoes"
 class Falha(Exception):
     """Erro com código de saída e motivo legível."""
 
-    def __init__(self, codigo, motivo):
+    def __init__(self, codigo, motivo, diagnostico=None):
         super().__init__(motivo)
         self.codigo = codigo
         self.motivo = motivo
+        # causa separada da falha de custódia (D28): `trava-contencao`, `trava-prazo-esgotado`,
+        # `trava-acesso-negado` ou `trava-falha-interna`; None nas demais
+        self.diagnostico = diagnostico
 
 
 def say(msg):
@@ -220,8 +268,8 @@ class S:
         return ("enum", frozenset(valores), nulo)
 
     @staticmethod
-    def lista(item):
-        return ("lista", item)
+    def lista(item, nulo=False):
+        return ("lista", item, nulo)
 
     @staticmethod
     def obj(campos, opcionais=None, nulo=False):
@@ -246,7 +294,7 @@ class S:
 
 def checar(valor, regra, onde, erros):
     tipo = regra[0]
-    nulo = regra[-1] if tipo in ("texto", "ident", "sha", "int", "bool", "enum", "obj", "caminho") else False
+    nulo = regra[-1] if tipo in ("texto", "ident", "sha", "int", "bool", "enum", "obj", "caminho", "lista") else False
     if tipo == "qualquer":
         return
     if valor is None:
@@ -494,6 +542,35 @@ RESULTADO = S.obj(
 CI_RUN = S.obj({"run_url": S.texto(), "head_sha": S.sha(),
                 "status": S.enum("queued", "in_progress", "completed"),
                 "conclusao": S.texto(nulo=True)})
+# Ciclo de correções (D14): `id` 1 é o ciclo inicial, sem abertura; os seguintes
+# só existem por uma solicitação humana válida, registrada em `abertura`.
+CICLO = S.obj({"id": S.inteiro(1, 999),
+               "abertura": S.obj({"comentario_id": S.inteiro(1, 2**53), "autor": S.texto(),
+                                  "criado_em": S.texto(),
+                                  "sha256_corpo": S.ident(r"^[0-9a-f]{64}$")}, nulo=True),
+               "fonte": S.enum("inicial", "solicitacao-humana")}, nulo=True)
+# Linhas `**Review Result:**` dos comentários `fabrica:revisar` (D12).
+PONTEIROS = S.lista(S.obj({"caminho": S.texto(), "sha256": S.ident(r"^[0-9a-f]{64}$")}), nulo=True)
+# Aprovação da spec lida da timeline (D16). Cada campo `null` é uma leitura que falhou.
+APROVACAO = S.obj({"evento": S.obj({"id": S.inteiro(1, 2**63, nulo=True), "ator": S.texto(),
+                                    "criado_em": S.texto()}, nulo=True),
+                   "aprovador_permissao": S.enum("admin", "maintain", "write", "triage", "read",
+                                                 "none", nulo=True),
+                   "pedido": S.obj({"comentario_id": S.inteiro(1, 2**53), "criado_em": S.texto(),
+                                    "atualizado_em": S.texto(), "commit": S.sha(nulo=True),
+                                    "blob": S.sha(nulo=True)}, nulo=True),
+                   "blob_existe": S.booleano(nulo=True),
+                   "revogada": S.booleano(nulo=True),
+                   "substituida": S.booleano(nulo=True)}, nulo=True)
+LABELS_FECHADAS = ("escalonado", "acao-externa", "precisa-info", "spec-aprovada")
+# Referência compacta à evidência de execução custodiada (D40 da SPEC-262). Aditiva e
+# opcional no esquema: os envelopes antigos continuam legíveis, sem autoridade retroativa.
+EVIDENCIA_EXECUCAO = S.obj({"sha256": S.ident(r"^[0-9a-f]{64}$"),
+                            "artefato_sha256": S.ident(r"^[0-9a-f]{64}$", nulo=True),
+                            "bruto_sha256": S.ident(r"^[0-9a-f]{64}$", nulo=True),
+                            "nonce": S.ident(r"^[0-9a-f]{32}$"),
+                            "sessao": S.ident(r"^[A-Za-z0-9._:-]{1,128}$", nulo=True),
+                            "rodada": S.inteiro(1, 999), "tentativa": S.inteiro(1, 999)}, nulo=True)
 ENTRADA = S.obj(
     {"kind": S.enum("review_input"), "version": S.qualquer(),
      "projeto": S.obj({"repo": S.ident(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"),
@@ -507,7 +584,7 @@ ENTRADA = S.obj(
                                               "fonte": S.texto(nulo=True)}, nulo=True),
      "cas_esperados": S.lista(S.ident(r"^CA[1-9][0-9]{0,3}$")),
      "execucao": S.obj({"fonte": S.texto(nulo=True), "id": S.texto(nulo=True),
-                        "status": S.texto(nulo=True)}, nulo=True),
+                        "status": S.texto(nulo=True)}, {"evidencia": EVIDENCIA_EXECUCAO}, nulo=True),
      "arvore": S.obj({"head_antes": S.sha(), "head_depois": S.sha(),
                       "status_antes": S.texto(), "status_depois": S.texto(),
                       "temporarios_permitidos": S.lista(S.caminho())}),
@@ -521,10 +598,15 @@ ENTRADA = S.obj(
                   "runs": S.lista(CI_RUN)}, nulo=True),
      "verificacoes_usuario": S.qualquer(),
      "pedidos_pendentes": S.inteiro(0, 10**6, nulo=True),
-     "labels": S.lista(S.enum("escalonado", "acao-externa")),
+     "labels": S.lista(S.texto(), nulo=True),
      "motivo_rodada": S.enum("correcao", "ci-pendente", "base", "repeticao-invalido",
                              "repeticao-teto", "primeira"),
-     "politica_publicacao": S.qualquer()})
+     "politica_publicacao": S.qualquer()},
+    # Campos aditivos da 262.1 (D10 da SPEC-262): opcionais no esquema, para os
+    # envelopes históricos da #134 continuarem válidos, e exigidos pelo gate.
+    # Quem os preenche é a coordenação (262.2); aqui só se descreve o formato.
+    {"ciclo": CICLO, "ponteiros_publicados": PONTEIROS, "aprovacao": APROVACAO,
+     "nonce": S.ident(r"^[0-9a-f]{32}$", nulo=True)})
 
 ESTADO_RECUSADO = "recusado-confidencialidade"
 ESTADOS_TENTATIVA = ("valido", "julgamento-invalido", "parcial", "malformado", "versao-desconhecida")
@@ -583,6 +665,12 @@ def checar_esquema_entrada(ent, erros):
         erros.add("versao", f"kind {ent.get('kind')!r} e version {ent.get('version')!r}")
         return
     checar(ent, ENTRADA, "entrada", erros)
+    labels = ent.get("labels")
+    if isinstance(labels, list):
+        for i, lb in enumerate(labels):
+            if lb not in LABELS_FECHADAS:
+                # nenhum código do gate sai do texto da entrada (CA8)
+                erros.add("tipo", f"entrada.labels[{i}]: rótulo fora do conjunto fechado")
     vu = ent.get("verificacoes_usuario")
     if not isinstance(vu, list):
         erros.add("tipo", "entrada.verificacoes_usuario: esperava lista")
@@ -980,6 +1068,62 @@ def execucao_confirmada(ent):
     return bool(ex and ex.get("fonte") and ex.get("id") and ex.get("status") == "succeeded")
 
 
+RE_SESSAO = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+
+
+def referencia_evidencia(ext, reserva):
+    """Referência compacta da evidência de execução (D40), ou None. `ext` é a saída do
+    `review-execution.py extract` e `reserva`, a reserva da tentativa: a referência só existe
+    com o `nonce` do arquivo igual ao da reserva. O `sha256` é calculado aqui, sobre o arquivo
+    canônico lido, e não declarado pelo produtor. Uma única implementação, usada pelo `build`
+    e pela custódia da reserva."""
+    if not isinstance(ext, dict) or not isinstance(reserva, dict) or ext.get("kind") != "review_execucao" \
+            or not RE_NONCE.match(str(ext.get("nonce") or "")) or ext.get("nonce") != reserva.get("nonce"):
+        return None
+    try:
+        sha = sha256_hex(canonico(ext))
+    except (TypeError, ValueError):
+        return None
+    dims = ext.get("dimensoes") if isinstance(ext.get("dimensoes"), dict) else {}
+
+    def valor(nome):
+        d = dims.get(nome)
+        return d.get("valor") if isinstance(d, dict) else None
+
+    cust = valor("custodia") if isinstance(valor("custodia"), dict) else {}
+    hexa = lambda v: v if isinstance(v, str) and RE_HEX64.match(v) else None
+    sessao = valor("sessao")
+    return {"sha256": sha, "artefato_sha256": hexa(cust.get("sha256_transcricao")),
+            "bruto_sha256": hexa(cust.get("sha256_bruto")), "nonce": reserva["nonce"],
+            "sessao": sessao if isinstance(sessao, str) and RE_SESSAO.match(sessao) else None,
+            "rodada": reserva["rodada"], "tentativa": reserva["tentativa"]}
+
+
+def evidencia_completa(ev, entrada):
+    """A referência existe, sem campo nulo, e é coerente com o review_input (nonce, rodada e
+    tentativa). É o que o `decide` exige para autorizar a concordância (D40)."""
+    if not isinstance(ev, dict) or not isinstance(entrada, dict):
+        return False
+    erros = Erros()
+    checar(ev, EVIDENCIA_EXECUCAO, "evidencia", erros)
+    if erros or any(ev.get(k) is None for k in ("artefato_sha256", "bruto_sha256", "sessao")):
+        return False
+    return (ev["nonce"] == entrada.get("nonce") and ev["rodada"] == entrada.get("rodada")
+            and ev["tentativa"] == entrada.get("tentativa"))
+
+
+def evidencia_vinculada(env, entrada, hist_e):
+    """Conferência da referência de D40 pelo gate, quando ela aparece na entrada atual ou na
+    julgada: completa, coerente com a entrada e ligada ao envelope (bruto, rodada e
+    tentativa). Sem a referência nas duas, devolve True: a ausência é tratada no `decide`."""
+    ev = ((entrada or {}).get("execucao") or {}).get("evidencia")
+    ev_hist = ((hist_e or {}).get("execucao") or {}).get("evidencia")
+    if ev is None and ev_hist is None:
+        return True
+    return (evidencia_completa(ev, entrada) and ev["bruto_sha256"] == env.get("sha256_bruto")
+            and (ev["rodada"], ev["tentativa"]) == (env.get("rodada"), env.get("tentativa")))
+
+
 def _validar_contra_anterior(rr, ant, erros):
     if ant is None:
         if rr["resultado_anterior"] is not None:
@@ -1244,12 +1388,18 @@ def registro_recusado(entrada):
     return json.loads(json.dumps(rec))
 
 
-def construir_envelope(bruto, entrada, anterior_rr, parcial, publicar):
+def construir_envelope(bruto, entrada, anterior_rr, parcial, publicar, classificacao=None, sem_bruto=None):
     # o segredo é procurado antes de qualquer redação, no bruto e na entrada
     if SEGREDOS.search(bruto.decode("utf-8", "replace")) or procurar_segredo(entrada):
         raise SegredoEncontrado()
     motivos, estado, resultado = [], None, None
-    if parcial:
+    if sem_bruto is not None:
+        # D43: o bruto que chega é a sequência vazia (JSON inválido): `malformado` do ADR 0027,
+        # com o motivo que separa a falha da extração do JSON inválido escrito pelo julgador
+        if bruto:
+            raise Falha(EXIT_CONFLITO, "tentativa sem bruto (D43) com bruto não vazio")
+        estado, motivos = "malformado", [MOTIVO_SEM_BRUTO, sem_bruto]
+    elif parcial:
         estado, motivos = "parcial", ["teto-de-turnos"]
     else:
         try:
@@ -1297,9 +1447,36 @@ def construir_envelope(bruto, entrada, anterior_rr, parcial, publicar):
         estado2, motivos2 = _recalcular(env, anterior_env)
         if estado2 != "valido":
             raise Falha(EXIT_LIMITE, f"a sanitização deixou o resultado incoerente: {motivos2}")
+        # D22: a evidência tem de ser coerente com o `classify` recalculado aqui, pela mesma função
+        # `classificar` do gate. Incompatível: `julgamento-invalido` com o motivo `classificacao`;
+        # a identidade e a continuidade ficam, e o gate recalcula de novo.
+        if classificacao is not None and divergencia_de_classificacao(env, entrada, classificacao):
+            env["estado"], env["motivos"] = "julgamento-invalido", [MOTIVO_CLASSIFICACAO]
     if len(canonico(env)) > MAX_ENVELOPE:
         raise Falha(EXIT_LIMITE, "envelope acima do limite")
     return env
+
+
+MOTIVO_CLASSIFICACAO = "classificacao"
+MOTIVO_SEM_BRUTO = "execucao-sem-bruto"
+
+
+def divergencia_de_classificacao(env, entrada, classificacao):
+    """Motivo da incompatibilidade com o `classify` (D22, CA7), ou None. `classificacao` é
+    `{"arquivo": <saída do classify fornecida>, "historico": [envelopes antes da tentativa],
+    "repo": <worktree>}`. O `classify` é recalculado aqui com a entrada histórica e o histórico
+    daquele momento; o arquivo só vale se for igual ao recalculado, e a decisão usa o recalculado."""
+    recalc, _ = classificar(entrada, classificacao["historico"], classificacao["repo"])
+    dado = classificacao["arquivo"]
+    if not isinstance(dado, dict) or canonico(json.loads(json.dumps(recalc))) != canonico(dado):
+        return "o arquivo não corresponde ao classify recalculado desta tentativa"
+    # como no gate: a mesma função, sobre a entrada já sanitizada do envelope
+    recalc_env, _ = classificar(env["entrada"], classificacao["historico"], classificacao["repo"])
+    if recalc_env.get("entrada_incoerente") or recalc_env.get("modo") == "bloqueado":
+        return None  # o gate decide (entrada-incoerente e o orçamento)
+    if conferir_classificacao(env["resultado"], recalc_env):
+        return "a evidência é incompatível com o classify"
+    return None
 
 
 def carregar_envelope(dados):
@@ -1358,6 +1535,10 @@ def _recalcular(env, anterior):
         return ESTADO_RECUSADO, ["segredo"]
     if env["estado"] in ("parcial", "malformado", "versao-desconhecida") or env.get("resultado") is None:
         return (env["estado"] if env["estado"] != "valido" else "malformado"), env["motivos"]
+    if env["estado"] == "julgamento-invalido" and MOTIVO_CLASSIFICACAO in env["motivos"]:
+        # D22: o `put` registrou a incompatibilidade com o `classify`. O valor gravado só restringe:
+        # a tentativa nunca volta a valer, nem como anterior válido (o gate ainda recalcula)
+        return "julgamento-invalido", list(env["motivos"])
     entrada = env["entrada"]
     erros_e = Erros()
     checar_esquema_entrada(entrada, erros_e)
@@ -1404,15 +1585,7 @@ def carregar_historico(pasta):
             envs.append(carregar_envelope(dados))
         except ErroJson as e:
             raise Falha(EXIT_CORROMPIDO, f"{nome}: {e.codigo} {e.detalhe}")
-    series = {(e["projeto"]["repo_id"], e["issue"], e["serie"]) for e in envs}
-    if len(series) > 1:
-        raise Falha(EXIT_CORROMPIDO, "o histórico mistura séries diferentes")
-    prs = {e["pr"] for e in envs if e["pr"] is not None}
-    if len(prs) > 1:
-        raise Falha(EXIT_CORROMPIDO, "a série tem mais de um PR")
-    chaves = [(e["rodada"], e["tentativa"]) for e in envs]
-    if len(set(chaves)) != len(chaves):
-        raise Falha(EXIT_CORROMPIDO, "tentativas repetidas no histórico")
+    _conferir_serie(envs)
     return envs
 
 
@@ -1479,24 +1652,6 @@ def fatos_da_transicao(repo, a, b, base_sha):
         conta = conta or c
         conflito = conflito or cf
     return conta, conflito, True
-
-
-def contar_correcoes(repo, saida, entrada):
-    """Conta as transições de head entre todas as tentativas guardadas, em
-    qualquer estado, e a transição para o head atual (D1)."""
-    heads = []
-    for env, _, _ in saida:
-        if not heads or heads[-1] != env["head"]:
-            heads.append(env["head"])
-    consumidas, nao_demonstradas = 0, 0
-    for a, b in zip(heads, heads[1:]):
-        conta, _, dem = fatos_da_transicao(repo, a, b, entrada["base"]["sha"])
-        consumidas += int(conta)
-        nao_demonstradas += int(not dem)
-    atual = None
-    if heads:
-        atual = fatos_da_transicao(repo, heads[-1], entrada["head"], entrada["base"]["sha"])
-    return consumidas, atual, nao_demonstradas
 
 
 def classificar(entrada, envelopes, repo, anterior_explicito=None):
@@ -1645,99 +1800,437 @@ def classificar(entrada, envelopes, repo, anterior_explicito=None):
 # Gate (CA8)
 # ---------------------------------------------------------------------------
 
+
 VERDE = {"success", "skipped", "neutral"}
+CATALOGO_VERSAO = 1
+CATALOGO_GRUPOS = (
+    ("resultado-e-execucao", ("resultado-invalido", "execucao-nao-confirmada", "veredito", "modo-nao-suportado")),
+    ("rodada-e-historico", ("rodada", "tentativa", "rodada-superada", "tentativa-superada",
+                            "tentativa-pendente", "resultado-nao-registrado", "historico-nao-verificado",
+                            "historico-inacessivel", "historico-corrompido", "historico-reescrito",
+                            "historico-ambiguo", "historico-lacuna", "historico-desatualizado",
+                            "historico-sem-ancora")),
+    ("identidade", ("projeto", "issue", "serie", "pr", "head", "base")),
+    ("spec", ("spec-nao-aprovada", "spec-indeterminada", "spec-diverge", "cas-incompletos")),
+    ("evidencia", ("evidencia-incompativel",)),
+    ("ci", ("ci-ausente", "ci-pendente", "ci-vermelho", "ci-outro-head", "ci-indeterminado",
+            "sem-ci-sem-verificacao")),
+    ("base", ("base-sobreposicao", "base-conflito")),
+    ("fluxo", ("piso", "dod", "pedido-pendente", "escalonado", "acao-externa", "precisa-info",
+               "limite-correcoes", "entrada-incoerente")),
+)
+# Campos da entrada que não mudam entre o julgamento e o gate (o resto da
+# observação é fresca: base.sha, base.drift, ci, verificacoes_usuario,
+# pedidos_pendentes, labels, politica_publicacao e ponteiros_publicados).
+CAMPOS_DIVERGENTES = ("cas_esperados", "execucao", "arvore", "ambiente_atual", "dod_blob",
+                      "motivo_rodada", "ciclo")
+CAMPOS_INCOMPLETOS = ("base.drift", "pedidos_pendentes", "ciclo", "labels")
+CATALOGO_CODIGOS = frozenset(
+    [c for _, cs in CATALOGO_GRUPOS for c in cs]
+    + [f"entrada-divergente:{c}" for c in CAMPOS_DIVERGENTES]
+    + [f"entrada-incompleta:{c}" for c in CAMPOS_INCOMPLETOS])
+IMPLICACOES = (("rodada", ("resultado-invalido",)),
+               ("resultado-nao-registrado", ("resultado-invalido",)),
+               ("historico-*", ("resultado-invalido",)))
+# Códigos de bloqueio fora do catálogo que a composição descartou (só os testes leem)
+FORA_DO_CATALOGO = []
 
 
-def avaliar_gate(env, entrada, envelopes, repo):
-    bloqueios = set()
+def catalogo():
+    return {"versao": CATALOGO_VERSAO,
+            "grupos": [{"grupo": g, "codigos": list(cs)} for g, cs in CATALOGO_GRUPOS],
+            "parametrizados": {"entrada-divergente": list(CAMPOS_DIVERGENTES),
+                               "entrada-incompleta": list(CAMPOS_INCOMPLETOS)},
+            "implicacoes": [{"codigo": c, "implica": list(i)} for c, i in IMPLICACOES]}
 
-    def falta(campo):
-        bloqueios.add(f"entrada-incompleta:{campo}")
 
-    # identidade da rodada julgada (D12): o envelope tem de ser da rodada que a
-    # coordenação espera; a autorização nunca passa de uma rodada para outra
+def compor_bloqueios(codigos):
+    """Composição final: implicações fixas e fechamento no catálogo. Um código
+    fora do catálogo nunca sai (falha fechada: vira resultado-invalido)."""
+    saida = set()
+    for c in codigos:
+        if c in CATALOGO_CODIGOS:
+            saida.add(c)
+        else:
+            FORA_DO_CATALOGO.append(c)
+            saida.add("resultado-invalido")
+    if any(c.startswith("historico-") or c in ("rodada", "resultado-nao-registrado") for c in saida):
+        saida.add("resultado-invalido")
+    return sorted(saida)
+
+
+def _sha_env(env):
+    return sha256_hex(canonico(env))
+
+
+def _chave(env):
+    return (env["rodada"], env["tentativa"])
+
+
+def _entrada_comparavel(entrada, hist_e):
+    """A entrada atual passada pela mesma sanitização do envelope, para comparar
+    com a `entrada` gravada nele."""
+    ent = json.loads(json.dumps(entrada))
+    remover_integridade_sensivel(ent, "", [], declaradas_nao_sensiveis(hist_e))
+    return sanitizar(ent, hist_e.get("projeto", {}).get("repo") or entrada["projeto"]["repo"], "", [])
+
+
+def _ciclo_de(env):
+    ent = env.get("entrada") if isinstance(env, dict) else None
+    ciclo = ent.get("ciclo") if isinstance(ent, dict) else None
+    if isinstance(ciclo, dict) and isinstance(ciclo.get("id"), int):
+        return ciclo
+    return {"id": 1, "abertura": None, "fonte": "inicial"}
+
+
+def _ciclo_incoerente(ciclo, anteriores):
+    """Motivo da incoerência do ciclo declarado contra o histórico (D14), ou None.
+    O gate confere a forma e a coerência com o histórico: só a coordenação
+    (262.2) tem como provar a solicitação humana."""
+    if ciclo["fonte"] == "inicial" and (ciclo["id"] != 1 or ciclo["abertura"] is not None):
+        return "ciclo inicial com id diferente de 1 ou com abertura"
+    if ciclo["fonte"] == "solicitacao-humana" and (ciclo["id"] < 2 or ciclo["abertura"] is None):
+        return "ciclo aberto sem solicitação válida registrada"
+    ciclos = [_ciclo_de(e) for e in anteriores]
+    ids = [c["id"] for c in ciclos]
+    if ids != sorted(ids):
+        return "o histórico tem ciclo que diminui"
+    maior = ids[-1] if ids else 1
+    if not ids and ciclo["id"] != 1:
+        return "ciclo sem correspondência no histórico vazio"
+    if ciclo["id"] < maior:
+        return "o ciclo diminuiu"
+    if ciclo["id"] > maior + 1:
+        return "o ciclo pula números"
+    usados = [c["abertura"] for c in ciclos if c["abertura"]]
+    if ciclo["id"] == maior:
+        atual = next((c["abertura"] for c in ciclos if c["id"] == maior), None) if ids else None
+        if ids and atual != ciclo["abertura"]:
+            return "a abertura do ciclo difere da registrada no histórico"
+    else:
+        ab = ciclo["abertura"]
+        if ab is None:
+            return "ciclo novo sem solicitação registrada"
+        if any(u["comentario_id"] == ab["comentario_id"] or u["sha256_corpo"] == ab["sha256_corpo"]
+               for u in usados):
+            return "solicitação já usada por outro ciclo ou com corpo repetido"
+    return None
+
+
+def contar_correcoes_ciclos(repo, saida, entrada):
+    """Transições de head entre todas as tentativas (D1 da SPEC-134), por ciclo
+    (D14 da SPEC-262): cada transição pertence ao ciclo da primeira tentativa
+    do head novo. Devolve (total, por_ciclo, atual, nao_demonstradas)."""
+    heads = []
+    for env, _, _ in saida:
+        if not heads or heads[-1][0] != env["head"]:
+            heads.append((env["head"], _ciclo_de(env)["id"]))
+    total, nao_dem, por_ciclo = 0, 0, {}
+    for (a, _), (b, cid) in zip(heads, heads[1:]):
+        conta, _, dem = fatos_da_transicao(repo, a, b, entrada["base"]["sha"])
+        total += int(conta)
+        por_ciclo[cid] = por_ciclo.get(cid, 0) + int(conta)
+        nao_dem += int(not dem)
+    atual = None
+    if heads:
+        atual = fatos_da_transicao(repo, heads[-1][0], entrada["head"], entrada["base"]["sha"])
+    return total, por_ciclo, atual, nao_dem
+
+
+def contar_correcoes(repo, saida, entrada):
+    """Conta as transições de head entre todas as tentativas guardadas, em
+    qualquer estado, e a transição para o head atual (D1)."""
+    total, _, atual, nao_dem = contar_correcoes_ciclos(repo, saida, entrada)
+    return total, atual, nao_dem
+
+
+def _expectativa_da_classificacao(rr, classif):
+    """Listas de evidências invalidadas e não reutilizadas que o `classify`
+    exige do resultado, dado o modo dele. Ignora as evidências de tentativas
+    inválidas (informativas)."""
+    inval, naoreut = {}, {}
+    for ev in classif.get("evidencias") or []:
+        classe = ev.get("classe")
+        if classe == "de-resultado-invalido":
+            continue
+        if classe == "invalidada":
+            inval[ev["id"]] = sorted(set(ev.get("regras") or []), key=lambda r: int(r[1:]))
+        elif classe == "reutilizavel":
+            if rr.get("modo") == "completa":
+                naoreut[ev["id"]] = "rodada-completa"
+        else:
+            naoreut[ev["id"]] = ev.get("motivo")
+    return inval, naoreut
+
+
+def conferir_classificacao(rr, classif):
+    """Confere a evidência do resultado contra a saída do `classify` (CA7).
+    Devolve a lista de divergências; vazia quando coerente."""
+    if not isinstance(classif, dict) or not isinstance(classif.get("evidencias"), list):
+        return ["a classificação não é a saída do classify"]
+    div = []
+    inval, naoreut = _expectativa_da_classificacao(rr, classif)
+    atuais = {i["id"]: sorted(set(i["regras"]), key=lambda r: int(r[1:])) for i in rr["evidencias_invalidadas"]}
+    if atuais != inval:
+        div.append("evidencias_invalidadas diferem das invalidadas pelo classify")
+    atuais_n = {i["id"]: i["motivo"] for i in rr["evidencias_nao_reutilizadas"]}
+    if atuais_n != naoreut:
+        div.append("evidencias_nao_reutilizadas diferem das do classify")
+    if rr["modo"] == "completa" and any(e.get("reaproveitada_de") is not None for e in rr["evidencias"]):
+        div.append("evidência reaproveitada numa rodada completa")
+    proibidas = set(inval) | set(naoreut)
+    citadas = set()
+    for c in rr["cas"]:
+        citadas |= set(c["evidencias"])
+    for d in rr["dod"]:
+        citadas |= set(d["evidencias"])
+    for a in rr["achados"]:
+        citadas |= set(a["evidencias"])
+        for h in a["historico"]:
+            if h["rodada"] == rr["rodada"]:
+                citadas |= set(h.get("evidencias") or [])
+    if citadas & proibidas:
+        div.append("prova atual cita evidência anterior invalidada ou não reutilizável")
+    return div
+
+
+def _historico_antes(serie_envs, env):
+    return [e for e in serie_envs if _chave(e) < _chave(env)]
+
+
+def _codigos_classificacao(env, serie_envs, repo):
+    """Recalcula o `classify` da tentativa (entrada histórica e o histórico
+    anterior a ela; é o mesmo `classificar` do store, sem segunda
+    implementação) e devolve os códigos do gate."""
+    cod = set()
+    try:
+        classif, _ = classificar(env["entrada"], _historico_antes(serie_envs, env), repo)
+    except Falha as f:
+        if f.codigo == EXIT_AMBIGUO:
+            cod.add("historico-ambiguo")
+        elif f.codigo == EXIT_CONFLITO:
+            cod.add("historico-lacuna")
+        else:
+            cod.add("resultado-invalido")
+        return cod
+    if classif.get("entrada_incoerente"):
+        cod.add("entrada-incoerente")
+        return cod
+    if classif.get("modo") == "bloqueado":
+        # a rodada julgada seria a terceira correção do ciclo: o orçamento do gate decide
+        return cod
+    if conferir_classificacao(env["resultado"], classif):
+        cod.add("evidencia-incompativel")
+    return cod
+
+
+RE_TS = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+PERMISSOES_APROVADOR = ("admin", "maintain", "write")
+
+
+def _codigos_spec(rr, entrada, hist_e, labels):
+    """Aprovação normativa (D16), só a avaliação determinística. A label nunca
+    basta, a branch candidata nunca é fonte, e registro insuficiente bloqueia.
+    A permissão de escrita só diz que o login pode escrever; não prova que ele
+    seja uma pessoa."""
+    aprovada = entrada["spec_aprovada"]
+    if aprovada is None or not aprovada.get("fonte"):
+        return {"spec-indeterminada"}
+    ap = entrada.get("aprovacao")
+    spec_julgada = rr["spec"] if rr is not None else (hist_e or {}).get("spec")
+    spec_atual = dict(entrada["spec"])
+    spec_atual.pop("aprovada", None)
+    diverge = False
+    if isinstance(spec_julgada, dict):
+        julg = dict(spec_julgada)
+        julg.pop("aprovada", None)
+        if _identidade_spec(julg) != _identidade_spec(spec_atual):
+            diverge = True
+        if rr is not None and not _aprovada_confere(rr["spec"], aprovada):
+            diverge = True
+    if not _aprovada_confere(spec_atual, aprovada):
+        diverge = True
+    # D16: cada conferência que falha por falta de registro dá spec-indeterminada
+    if not isinstance(ap, dict):
+        return {"spec-indeterminada"} | ({"spec-diverge"} if diverge else set())
+    ev, ped = ap.get("evento"), ap.get("pedido")
+    indet = False
+    if not isinstance(ev, dict) or not RE_TS.match(ev.get("criado_em") or "") or not ev.get("ator"):
+        indet = True
+    if ap.get("aprovador_permissao") not in PERMISSOES_APROVADOR:
+        indet = True
+    if not isinstance(ped, dict) or not RE_TS.match(ped.get("criado_em") or "") \
+            or not RE_TS.match(ped.get("atualizado_em") or ""):
+        indet = True
+    if not indet:
+        # pedido anterior ao evento e sem edição posterior a ele
+        if not ped["criado_em"] < ev["criado_em"] or not ped["atualizado_em"] < ev["criado_em"]:
+            indet = True
+        if aprovada["blob"] is None and entrada["spec"].get("tipo") == "completa":
+            indet = True
+        if entrada["spec"].get("tipo") == "completa":
+            if ped.get("commit") is None:
+                indet = True
+            if ped.get("blob") != aprovada.get("blob"):
+                diverge = True  # o blob do pedido é o aprovado; o declarado difere dele
+        elif ped.get("comentario_id") != aprovada.get("comentario_id"):
+            indet = True
+    if ap.get("blob_existe") is not True and entrada["spec"].get("tipo") == "completa":
+        indet = True
+    cod = set()
+    if indet:
+        cod.add("spec-indeterminada")
+    if ap.get("revogada") is None or ap.get("substituida") is None:
+        cod.add("spec-indeterminada")
+    elif ap["revogada"] or ap["substituida"]:
+        cod.add("spec-nao-aprovada")
+    if labels is not None and "spec-aprovada" not in labels:
+        cod.add("spec-nao-aprovada")
+    if diverge:
+        cod.add("spec-diverge")
+    return cod
+
+
+def _por_rodada_ambiguo(saida):
+    """Dois válidos diferentes na mesma rodada são ambíguos (qualquer rodada)."""
+    por = {}
+    for e, est, _ in saida:
+        if est == "valido":
+            por.setdefault(e["rodada"], set()).add(sha256_hex(canonico(dict(e, tentativa=0))))
+    return any(len(v) > 1 for v in por.values())
+
+
+def avaliar_gate(env, entrada, envelopes, repo, verificacao=None):
+    """Decisão do gate. `verificacao` é o resultado da verificação do snapshot
+    ({"codigos": {...}, "abandonadas": [(rodada, tentativa)]}); sem ela (o
+    `--historico` antigo), o histórico é `nao-verificado`."""
+    if verificacao is None:
+        verificacao = {"codigos": {"historico-nao-verificado"}, "abandonadas": []}
+    b = set(verificacao["codigos"])
+    falta = lambda campo: b.add(f"entrada-incompleta:{campo}")
+    hist_e = env.get("entrada") if isinstance(env.get("entrada"), dict) else None
+    rr = env.get("resultado")
+
+    # --- continuidade e posição do envelope na série ---------------------------
+    alvo = _sha_env(env)
+    no_historico = any(_sha_env(e) == alvo for e in envelopes)
+    mesma_chave = [e for e in envelopes if _chave(e) == _chave(env) and _sha_env(e) != alvo]
+    serie_envs = list(envelopes) if (no_historico or mesma_chave) else list(envelopes) + [env]
+    if not no_historico:
+        b.add("resultado-nao-registrado")
+    if mesma_chave:
+        b.add("historico-ambiguo")
+    if lacuna_de_rodadas(serie_envs, env["rodada"]) or lacuna_de_rodadas(envelopes, entrada["rodada"]):
+        b.add("historico-lacuna")
+    saida, validos = revalidar_serie(serie_envs)
+    if _por_rodada_ambiguo(saida):
+        b.add("historico-ambiguo")
+    # só a última tentativa autoriza (I1): rodada e tentativa superadas
+    chaves = [_chave(e) for e in serie_envs] + [_chave(env)] + [tuple(c) for c in verificacao["abandonadas"]]
+    maxima = max(chaves)
+    if env["rodada"] < maxima[0]:
+        b.add("rodada-superada")
+    elif env["rodada"] == maxima[0] and env["tentativa"] < maxima[1]:
+        b.add("tentativa-superada")
+
+    # --- identidade (I2, I3, I9, I10) ------------------------------------------
     if env["rodada"] != entrada["rodada"]:
-        bloqueios.update(("rodada", "resultado-invalido"))
-    # continuidade a partir da identidade do envelope: o histórico mais o
-    # próprio envelope, quando ele ainda não está lá, sem buraco até a rodada dele
-    alvo_env = sha256_hex(canonico(env))
-    no_historico = any(sha256_hex(canonico(e)) == alvo_env for e in envelopes)
-    serie_julgada = list(envelopes) if no_historico else list(envelopes) + [env]
-    if lacuna_de_rodadas(serie_julgada, env["rodada"]) or lacuna_de_rodadas(envelopes, entrada["rodada"]):
-        bloqueios.add("historico-lacuna")
-    saida, validos = revalidar_serie(envelopes)
-    chave = (env["rodada"], env["tentativa"])
+        b.add("rodada")
+    if entrada["tentativa"] is None or env["tentativa"] != entrada["tentativa"]:
+        b.add("tentativa")
+    if env["projeto"] != entrada["projeto"]:
+        b.add("projeto")
+    if env["issue"] != entrada["issue"]:
+        b.add("issue")
+    if env["serie"] != entrada["serie"]:
+        b.add("serie")
+    if entrada["pr"] is None:
+        b.add("pr")
+    elif env["pr"] not in (None, entrada["pr"]):
+        b.add("pr")
+    if env["head"] != entrada["head"]:
+        b.add("head")
+    if hist_e is not None:
+        base_julgada = hist_e.get("base") or {}
+        if base_julgada.get("ref") != entrada["base"]["ref"] or \
+                base_julgada.get("merge_base") != entrada["base"]["merge_base"]:
+            b.add("base")
+        comp = _entrada_comparavel(entrada, hist_e)
+        for campo in CAMPOS_DIVERGENTES:
+            if canonico(hist_e.get(campo)) != canonico(comp.get(campo)):
+                b.add(f"entrada-divergente:{campo}")
+    else:
+        b.add("base")
+
+    # --- validade recalculada (I7) ---------------------------------------------
     estado_atual = None
     for e, est, _ in saida:
-        if (e["rodada"], e["tentativa"]) == chave and sha256_hex(canonico(e)) == sha256_hex(canonico(env)):
+        if _chave(e) == _chave(env) and _sha_env(e) == alvo:
             estado_atual = est
     if estado_atual is None:
-        # a tentativa não está no histórico: revalida contra o anterior dela
         try:
             ant = selecionar_anterior(saida, validos_antes(validos, env["rodada"]))
         except Falha:
             ant = None
-            bloqueios.add("resultado-invalido")
+            b.add("historico-ambiguo")
         estado_atual, _ = _recalcular(env, ant)
-    rr = env.get("resultado")
-    if estado_atual != "valido" or rr is None:
-        bloqueios.add("resultado-invalido")
-    hist_entrada = env.get("entrada") or {}
-    execucao = hist_entrada.get("execucao") if isinstance(hist_entrada, dict) else None
-    if not execucao or not execucao.get("fonte") or not execucao.get("id") or execucao.get("status") != "succeeded":
-        bloqueios.add("execucao-nao-confirmada")
-    if not execucao_confirmada(entrada):
-        bloqueios.add("execucao-nao-confirmada")
-    if env["projeto"] != entrada["projeto"]:
-        bloqueios.add("projeto")
-    if env["issue"] != entrada["issue"]:
-        bloqueios.add("issue")
-    if entrada["pr"] is None:
-        bloqueios.add("pr")
-    elif env["pr"] not in (None, entrada["pr"]):
-        bloqueios.add("pr")
-    if env["head"] != entrada["head"]:
-        bloqueios.add("head")
-    base_julgada = (env.get("entrada") or {}).get("base") or {}
-    if base_julgada.get("ref") != entrada["base"]["ref"] or \
-            base_julgada.get("merge_base") != entrada["base"]["merge_base"]:
-        bloqueios.add("base")
+    valido = estado_atual == "valido" and rr is not None
+    if not valido:
+        b.add("resultado-invalido")
+
+    # --- execução (I8) ---------------------------------------------------------
+    exec_hist = (hist_e or {}).get("execucao")
+    if not execucao_confirmada(hist_e) or not execucao_confirmada(entrada):
+        b.add("execucao-nao-confirmada")
+    elif (exec_hist["fonte"], exec_hist["id"]) != (entrada["execucao"]["fonte"], entrada["execucao"]["id"]):
+        b.add("execucao-nao-confirmada")
+    if not evidencia_vinculada(env, entrada, hist_e):
+        b.add("execucao-nao-confirmada")  # D40: referência incompleta, incoerente ou de outro bruto
+
+    # --- resultado: veredito, modo, piso, DoD, CAs (I12, I13, I18) -------------
+    labels = entrada["labels"]
     if rr is not None:
         if rr["veredito"] != "aprovar" or rr["head"] != entrada["head"]:
-            bloqueios.add("veredito")
+            b.add("veredito")
+        if rr["modo"] != "completa":
+            b.add("modo-nao-suportado")
         if not all(rr["piso"].values()):
-            bloqueios.add("piso")
+            b.add("piso")
         if any(d["estado"] not in ("atendido", "excecao-aprovada", "nao-se-aplica") for d in rr["dod"]):
-            bloqueios.add("dod")
+            b.add("dod")
         if sorted(_ids(rr["cas"])) != sorted(entrada["cas_esperados"]):
-            bloqueios.add("cas-incompletos")
-        aprovada = entrada["spec_aprovada"]
-        if aprovada is None or not aprovada.get("fonte"):
-            bloqueios.add("spec-indeterminada")
-        else:
-            spec_atual = dict(entrada["spec"])
-            spec_atual.pop("aprovada", None)
-            if not _aprovada_confere(rr["spec"], aprovada) or \
-                    _identidade_spec(rr["spec"]) != _identidade_spec(spec_atual):
-                bloqueios.add("spec-diverge")
+            b.add("cas-incompletos")
     else:
-        bloqueios.add("veredito")
-    # CI (R06)
+        b.add("veredito")
+    b |= _codigos_spec(rr, entrada, hist_e, labels)
+
+    # --- classificação e coerência do ciclo (I14, I20) -------------------------
+    if valido and hist_e is not None:
+        b |= _codigos_classificacao(env, serie_envs, repo)
+    ciclo = entrada.get("ciclo")
+    if ciclo is None:
+        falta("ciclo")
+    else:
+        motivo = _ciclo_incoerente(ciclo, _historico_antes(serie_envs, env))
+        if motivo:
+            b.add("entrada-incoerente")
+
+    # --- restrições operacionais (I15 a I18) -----------------------------------
     ci = entrada["ci"]
     if ci is None:
-        bloqueios.add("ci-indeterminado")
+        b.add("ci-indeterminado")
     else:
         sit = ci["situacao"]
         if sit == "indeterminado":
-            bloqueios.add("ci-indeterminado")
+            b.add("ci-indeterminado")
         elif sit == "obrigatorio":
             do_head = [r for r in ci["runs"] if r["head_sha"] == entrada["head"]]
             if not do_head:
-                bloqueios.add("ci-outro-head" if ci["runs"] else "ci-ausente")
+                b.add("ci-outro-head" if ci["runs"] else "ci-ausente")
             elif any(r["status"] != "completed" for r in do_head):
-                bloqueios.add("ci-pendente")
+                b.add("ci-pendente")
             elif any(r["conclusao"] not in VERDE for r in do_head):
-                bloqueios.add("ci-vermelho")
+                b.add("ci-vermelho")
         elif sit == "sem-ci":
             # projeto comprovadamente sem CI: como no fluxo atual, só o CA que
             # esperava o CI precisa da verificação do usuário no head
@@ -1745,33 +2238,45 @@ def avaliar_gate(env, entrada, envelopes, repo):
             usuario = [v for v in entrada["verificacoes_usuario"]
                        if v.get("tipo") == "usuario" and v.get("head") == entrada["head"]]
             if pendente and not usuario:
-                bloqueios.add("sem-ci-sem-verificacao")
+                b.add("sem-ci-sem-verificacao")
     drift = entrada["base"]["drift"]
     tipo_drift = drift.split()[0] if drift.split() else ""
     if tipo_drift == "sobreposicao":
-        bloqueios.add("base-sobreposicao")
+        b.add("base-sobreposicao")
     elif tipo_drift == "conflito":
-        bloqueios.add("base-conflito")
+        b.add("base-conflito")
     elif tipo_drift not in ("em-dia", "atras-sem-sobreposicao"):
         falta("base.drift")
     if entrada["pedidos_pendentes"] is None:
         falta("pedidos_pendentes")
     elif entrada["pedidos_pendentes"] > 0:
-        bloqueios.add("pedido-pendente")
-    for lb in entrada["labels"]:
-        bloqueios.add(lb)
-    # correções já consumidas pelas transições entre as tentativas guardadas;
-    # um head atual diferente do julgado já bloqueia por "head"
-    consumidas, _, _ = contar_correcoes(repo, saida, entrada)
+        b.add("pedido-pendente")
+    if labels is None:
+        falta("labels")
+    else:
+        for lb in ("escalonado", "acao-externa", "precisa-info"):
+            if lb in labels:
+                b.add(lb)
+
+    # --- orçamento: total da issue e do ciclo, separados (I19) -----------------
+    total, por_ciclo, _, _ = contar_correcoes_ciclos(repo, saida, entrada)
+    cid = ciclo["id"] if ciclo is not None else _ciclo_de(env)["id"]
+    no_ciclo = por_ciclo.get(cid, 0)
     escalonar = False
     abertos = rr is not None and any(a["estado"] == "aberto" and a["severidade"] in ("bloqueante", "importante")
                                      for a in rr["achados"])
-    if consumidas >= MAX_CORRECOES and (abertos or rr is None or estado_atual != "valido"):
-        bloqueios.add("limite-correcoes")
+    if no_ciclo >= MAX_CORRECOES and (abertos or rr is None or estado_atual != "valido"):
+        b.add("limite-correcoes")
         escalonar = True
+
+    bloqueios = compor_bloqueios(b)
     return {"pronto_revisao": not bloqueios, "avaliado_em_head": entrada["head"],
-            "bloqueios": sorted(bloqueios), "escalonar": escalonar,
-            "correcoes_consumidas": consumidas}
+            "rodada": env["rodada"], "tentativa": env["tentativa"],
+            "bloqueios": bloqueios, "escalonar": escalonar,
+            "correcoes_total_issue": total, "correcoes_ciclo": no_ciclo,
+            "ciclo": {"id": cid, "fonte": ciclo["fonte"] if ciclo is not None else None},
+            "catalogo_versao": CATALOGO_VERSAO}
+
 
 
 # ---------------------------------------------------------------------------
@@ -1810,41 +2315,439 @@ def md_codigo(s):
     return f"{cerca} {s} {cerca}"
 
 
-def projetar(env_ou_rr):
-    rr = env_ou_rr.get("resultado") if env_ou_rr.get("kind") == "review_attempt" else env_ou_rr
+# ---------------------------------------------------------------------------
+# Projeção sanitizada (D17, CA18)
+#
+# Toda projeção nova sai só por aqui, e o Markdown do julgador nunca é publicado. A saída
+# é montada campo a campo, por TIPO de campo, com lista de permissão: cada valor passa por
+# um filtro do seu tipo (enum canônico, identidade tipada, número, caminho do repositório,
+# código, texto livre ou saída de comando). O que o filtro não reconhece vira um marcador,
+# nunca o valor. Não há lista de prefixos de credenciais como única defesa: um campo que
+# não está na lista de permissão não é lido, e uma chave estruturada nunca é impressa.
+# ---------------------------------------------------------------------------
+
+RE_ID_ACHADO = r"^A[1-9][0-9]{0,5}$"
+RE_ID_CA = r"^CA[1-9][0-9]{0,3}$"
+RE_ID_EVIDENCIA = r"^E[1-9][0-9]{0,5}$"
+RE_ID_EXPANSAO = r"^X[1-9][0-9]{0,5}$"
+RE_ID_DOD = r"^D[1-9][0-9]{0,3}$"
+RE_CODIGO = re.compile(r"^[a-z0-9][a-z0-9:._-]{0,63}$")
+RE_CAMINHO_PROJETO = re.compile(r"^[A-Za-z0-9._@+-][A-Za-z0-9._@+ /-]{0,299}(?::[0-9]{1,7}(?:[-:][0-9]{1,7})?)?$")
+RE_ABS_GERAL = re.compile(r"(?<![A-Za-z0-9_.~/-])/(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]*")
+RE_WWW = re.compile(r"(?i)\bwww\.[^\s\"'<>`]+")
+RE_TOKEN_LONGO = re.compile(r"(?<![A-Za-z0-9+=])[A-Za-z0-9+=]{32,}(?![A-Za-z0-9+=])")
+ENUM_ESTADO_CA = ("atendido", "nao-atendido", "parcial", "depois-do-merge", "depois-do-merge-injustificado", "pendente-ci")
+ENUM_ESTADO_ACHADO = ("aberto", "resolvido", "retirado")
+ENUM_SEVERIDADE = ("bloqueante", "importante", "sugestao")
+ENUM_VEREDITO = ("aprovar", "corrigir", "incompleta")
+ENUM_MODO = ("completa", "incremental")
+ENUM_TIPO_EXPANSAO = ("impacto-transitivo", "mudanca-de-contrato", "risco-de-seguranca", "ca-indireto", "base")
+ENUM_TIPO_EVIDENCIA = tuple(_EV_TIPOS)
+ENUM_NATUREZA = ("existencia", "comportamento")
+ENUM_ESTADO_TENTATIVA = ESTADOS_TENTATIVA + (ESTADO_RECUSADO,)
+SEM_VALOR = "<valor-invalido>"
+
+
+def _f_enum(v, validos):
+    return v if isinstance(v, str) and v in validos else SEM_VALOR
+
+
+def _f_id(v, regex):
+    return v if isinstance(v, str) and re.match(regex, v) and not SEGREDOS.search(v) else "<id-invalido>"
+
+
+def _f_int(v):
+    return str(v) if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 10**12 else "<n-invalido>"
+
+
+def _f_sha(v, n=None):
+    if isinstance(v, str) and RE_SHA.match(v):
+        return v[:n] if n else v
+    return "<sha-invalido>"
+
+
+def _f_codigo(v):
+    return v if isinstance(v, str) and RE_CODIGO.match(v) and not SEGREDOS.search(v) else "<codigo-redigido>"
+
+
+def _f_caminho(v):
+    """Caminho do repositório (publicado em código): relativo, sem `..`, sem URL e sem segredo."""
+    if (isinstance(v, str) and RE_CAMINHO_PROJETO.match(v) and not SEGREDOS.search(v) and "://" not in v
+            and ".." not in v.split(":")[0].split("/") and not v.startswith(("/", "~"))):
+        if not any(_token_suspeito(t.group(0)) for t in RE_TOKEN_LONGO.finditer(v)):
+            return v
+    return "<caminho-redigido>"
+
+
+def _token_suspeito(t):
+    return not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", t) and bool(re.search(r"[A-Za-z]", t) and re.search(r"\d", t))
+
+
+def redigir_livre(s, repo=None):
+    """Texto livre publicável: com padrão de segredo, recusado; senão sem e-mail, IP, URL externa,
+    caminho absoluto nem token longo (a tabela de D17)."""
+    if not isinstance(s, str):
+        return SEM_VALOR
+    if SEGREDOS.search(s):
+        return "<recusado-segredo>"
+    s = _redigir_texto(s, repo)
+    s = RE_WWW.sub("<url-redigida>", s)
+    s = RE_ABS_GERAL.sub("<caminho-externo>", s)
+    s = RE_TOKEN_LONGO.sub(lambda m: "<token-redigido>" if _token_suspeito(m.group(0)) else m.group(0), s)
+    return s
+
+
+def _f_texto(v, restrito, repo=None):
+    if restrito:
+        return "<restrito>"
+    return redigir_livre(v, repo)
+
+
+def _f_saida(v, privado, repo=None):
+    """Saída de comando, trecho de log e mensagem de erro: só o tamanho e o SHA-256 fora de um
+    repositório private com política; dentro dele, redigida e truncada."""
+    if not isinstance(v, str):
+        return SEM_VALOR
+    dados = v.encode("utf-8", "replace")
+    if not privado:
+        return f"saída omitida ({len(dados)} bytes, sha256 {sha256_hex(dados)})"
+    return redigir_livre(v[:500], repo) + ("…" if len(v) > 500 else "")
+
+
+def _f_url(v, repo):
+    return v if isinstance(v, str) and repo and v.startswith(f"https://github.com/{repo}/") \
+        and not SEGREDOS.search(v) and RE_URL.fullmatch(v) else "<url-redigida>"
+
+
+def mensagem_segura(texto, limite=300):
+    """Mensagem de erro ou diagnóstico para uma saída nova: sem segredo, sem URL, e-mail, IP nem
+    caminho absoluto, e curta."""
+    return redigir_livre(str(texto))[:limite]
+
+
+def contexto_privado(caminho):
+    """True só com a política legível, válida, `publicar: true` e `visibilidade: private`. Qualquer
+    outra coisa (ausente, ilegível, público, desconhecido) é o lado restritivo da tabela de D17."""
+    if not caminho:
+        return False
+    try:
+        validar_politica_publicacao(carregar_arquivo(caminho, 64 * 1024))
+        return True
+    except (Falha, ErroJson):
+        return False
+
+
+def projetar(env_ou_rr, privado=False, repo=None, detalhes=False):
+    """Projeção Markdown sanitizada (D17). `privado` é o resultado de `contexto_privado`."""
+    ehenv = isinstance(env_ou_rr, dict) and env_ou_rr.get("kind") == "review_attempt"
+    rr = env_ou_rr.get("resultado") if ehenv else env_ou_rr
+    if repo is None and ehenv and isinstance(env_ou_rr.get("projeto"), dict):
+        repo = env_ou_rr["projeto"].get("repo")
     linhas = []
     if rr is None:
-        linhas.append("### Revisão automática")
-        linhas.append("")
-        linhas.append(f"Tentativa sem resultado válido: {md_texto(env_ou_rr.get('estado'))} "
-                      f"({md_texto(', '.join(env_ou_rr.get('motivos') or []))}).")
+        falha = env_ou_rr.get("falha") if isinstance(env_ou_rr.get("falha"), dict) else {}
+        motivos = ", ".join(_f_codigo(m) for m in (env_ou_rr.get("motivos") or []) if isinstance(m, str))
+        linhas += ["### Revisão automática", "",
+                   f"Tentativa sem resultado válido: {md_texto(_f_enum(env_ou_rr.get('estado'), ENUM_ESTADO_TENTATIVA))} "
+                   f"({md_texto(motivos)})."]
+        if isinstance(falha.get("tamanho_bruto"), int) and not isinstance(falha.get("tamanho_bruto"), bool):
+            linhas.append(f"Tamanho do bruto: {_f_int(falha['tamanho_bruto'])} bytes (o conteúdo não é publicado).")
         return "\n".join(linhas) + "\n"
+    restritos = set() if privado else _restritos_de_seguranca(rr)
+    # a projeção usa os ponteiros do envelope (`/resultado/...`); o texto livre de `seguranca` e o
+    # que ele cita só sai com a política em repositório private (D17)
+    txt = lambda v, ptr: md_texto(_f_texto(v, ptr in restritos, repo))
+    cod = lambda v: md_codigo(v)
     linhas += ["### Revisão automática", "",
-               f"Rodada {int(rr['rodada'])} ({md_texto(rr['modo'])}) no head {md_codigo(rr['head'])}. "
-               f"Veredito: **{md_texto(rr['veredito'])}**.", ""]
+               f"Rodada {_f_int(rr['rodada'])} ({md_texto(_f_enum(rr['modo'], ENUM_MODO))}) no head "
+               f"{cod(_f_sha(rr['head']))}. Veredito: **{md_texto(_f_enum(rr['veredito'], ENUM_VEREDITO))}**.", ""]
     linhas += ["| ID | Estado | Evidências | Head |", "|---|---|---|---|"]
     for c in rr["cas"]:
-        linhas.append(f"| {md_texto(c['id'])} | {md_texto(c['estado'])} | "
-                      f"{md_texto(', '.join(c['evidencias']))} | {md_codigo(c['head'][:12])} |")
+        evs = ", ".join(_f_id(e, RE_ID_EVIDENCIA) for e in c["evidencias"])
+        linhas.append(f"| {md_texto(_f_id(c['id'], RE_ID_CA))} | {md_texto(_f_enum(c['estado'], ENUM_ESTADO_CA))} | "
+                      f"{md_texto(evs)} | {cod(_f_sha(c['head'], 12))} |")
     linhas += ["", "| Achado | Severidade | Categoria | Estado | Local | Head do último evento |",
                "|---|---|---|---|---|---|"]
     for a in rr["achados"]:
         ultimo = a["historico"][-1]["head"] if a["historico"] else rr["head"]
-        linhas.append(f"| {md_texto(a['id'])} | {md_texto(a['severidade'])} | {md_texto(a['categoria'])} | "
-                      f"{md_texto(a['estado'])} | {md_codigo(a['local'])} | {md_codigo(ultimo[:12])} |")
+        linhas.append(f"| {md_texto(_f_id(a['id'], RE_ID_ACHADO))} | "
+                      f"{md_texto(_f_enum(a['severidade'], ENUM_SEVERIDADE))} | "
+                      f"{md_texto(_f_enum(a['categoria'], CATEGORIAS))} | "
+                      f"{md_texto(_f_enum(a['estado'], ENUM_ESTADO_ACHADO))} | {cod(_f_caminho(a['local']))} | "
+                      f"{cod(_f_sha(ultimo, 12))} |")
     if rr["expansoes"]:
         linhas += ["", "**Expansões:**"]
-        for x in rr["expansoes"]:
-            linhas.append(f"- {md_texto(x['id'])} ({md_texto(x['tipo'])}): {md_texto(x['motivo'])}")
+        for i, x in enumerate(rr["expansoes"]):
+            linhas.append(f"- {md_texto(_f_id(x['id'], RE_ID_EXPANSAO))} "
+                          f"({md_texto(_f_enum(x['tipo'], ENUM_TIPO_EXPANSAO))}): "
+                          f"{txt(x['motivo'], f'/resultado/expansoes/{i}/motivo')}")
     reap = sum(1 for e in rr["evidencias"] if e["reaproveitada_de"] is not None)
     por_regra = {}
     for i in rr["evidencias_invalidadas"]:
         for r in i["regras"]:
-            por_regra[r] = por_regra.get(r, 0) + 1
+            if isinstance(r, str) and re.fullmatch(r"I[1-9][0-9]?", r):
+                por_regra[r] = por_regra.get(r, 0) + 1
     regras = ", ".join(f"{r}: {n}" for r, n in sorted(por_regra.items(), key=lambda kv: int(kv[0][1:]))) or "nenhuma"
     linhas += ["", f"Evidências reaproveitadas: {reap}. Invalidadas por regra: {md_texto(regras)}. "
                    f"Não reutilizadas: {len(rr['evidencias_nao_reutilizadas'])}."]
+    if detalhes:
+        linhas += _projetar_detalhes(rr, privado, repo, restritos)
     return "\n".join(linhas) + "\n"
+
+
+def _projetar_detalhes(rr, privado, repo, restritos):
+    """Texto livre, evidências e saídas, cada um pelo filtro do seu tipo (D17)."""
+    linhas = ["", "#### Achados: motivo do último evento", "", "| Achado | Categoria | Motivo |", "|---|---|---|"]
+    for i, a in enumerate(rr["achados"]):
+        if a["historico"]:
+            j = len(a["historico"]) - 1
+            motivo = md_texto(_f_texto(a["historico"][-1]["motivo"], f"/resultado/achados/{i}/historico/{j}/motivo" in restritos, repo))
+        else:
+            motivo = ""
+        linhas.append(f"| {md_texto(_f_id(a['id'], RE_ID_ACHADO))} | {md_texto(_f_enum(a['categoria'], CATEGORIAS))} | {motivo} |")
+    linhas += ["", "#### Evidências", "", "| ID | Tipo | Natureza | Escopo | Resultado |", "|---|---|---|---|---|"]
+    for i, ev in enumerate(rr["evidencias"]):
+        ptr = lambda campo: f"/resultado/evidencias/{i}/{campo}" in restritos
+        tipo = ev.get("tipo")
+        if tipo == "comando":
+            res = (f"exit {_f_int(ev['exit_code'])}; comando {md_codigo(_f_texto(ev['comando'], ptr('comando'), repo))}; "
+                   f"{md_texto(_f_saida(ev['resumo'], privado and not ptr('resumo'), repo))}")
+        elif tipo == "ci":
+            res = (f"conclusão {md_texto(_f_codigo(ev['conclusao']))}; {md_texto(_f_url(ev['run_url'], repo))}")
+        elif tipo == "usuario":
+            res = (f"comando {md_codigo(_f_texto(ev['comando'], ptr('comando'), repo))}; "
+                   f"{md_texto(_f_saida(ev['saida'], privado and not ptr('saida'), repo))}")
+        elif tipo == "leitura":
+            res = f"{md_codigo(_f_caminho(ev['local']))}; {md_texto(_f_texto(ev['trecho'], ptr('trecho'), repo))}"
+        elif tipo == "anotacao-implementar":
+            res = (f"teste {md_codigo(_f_texto(ev['teste'], ptr('teste'), repo))}; "
+                   f"{md_texto(_f_saida(ev['erro'], privado and not ptr('erro'), repo))}")
+        else:
+            res = SEM_VALOR
+        esc = ", ".join(_f_caminho(c) for c in ev.get("escopo") or [])
+        linhas.append(f"| {md_texto(_f_id(ev['id'], RE_ID_EVIDENCIA))} | {md_texto(_f_enum(tipo, ENUM_TIPO_EVIDENCIA))} | "
+                      f"{md_texto(_f_enum(ev['natureza'], ENUM_NATUREZA))} | {md_texto(esc)} | {res} |")
+    for titulo, campo in (("Pendências", "pendencias"), ("Não encontrado", "nao_encontrado")):
+        if rr.get(campo):
+            linhas += ["", f"**{titulo}:**"]
+            linhas += [f"- {md_texto(_f_texto(t, False, repo))}" for t in rr[campo]]
+    return linhas
+
+
+# ---------------------------------------------------------------------------
+# Projeção da reconciliação (D13, CA15)
+#
+# A reconciliação aparece na projeção seguinte e na seção "Para a sua revisão" do corpo do PR
+# como `reconciliada: <nonce>, <motivo>`. A lista só sai de um snapshot verificado contra a
+# custódia (o vigente, íntegro, da série do envelope projetado e com o histórico em ordem) e
+# conferido contra as reservas `abandonada` e os motivos atuais da custódia. O arquivo
+# `<nonce>.motivo` nunca é publicado: só o motivo redigido pela tabela de D17. A linha é
+# informativa: não é resultado válido, não resolve achado, não é aprovação, não muda orçamento
+# nem gate, e nenhum leitor da fábrica a usa como autorização.
+# ---------------------------------------------------------------------------
+
+TITULO_PARA_REVISAO = "## Para a sua revisão"
+PREFIXO_RECONCILIADA = "- reconciliada: "
+NOTA_RECONCILIADAS = ("Reservas fechadas como abandonadas pela reconciliação humana (D13): não são resultado "
+                      "válido, não resolvem achado, não são aprovação e não mudam o orçamento nem o gate.")
+SNAPSHOT_PROJETAVEL = ("ok", "ok-sem-ancora-previa")
+RE_FONTE_SNAPSHOT = re.compile(r"^(?:local|origem-[0-9a-f]{16})$")
+RE_FECHA_ISSUE = re.compile(r"(?i)^(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?) #[0-9]")
+# Delimitadores do bloco gerado no corpo do PR. São só a fronteira do texto que o `render --corpo`
+# reescreve: não têm o prefixo dos marcadores da fábrica, nenhum leitor os usa como autorização e o
+# conteúdo entre eles é sempre refeito a partir da custódia verificada.
+INICIO_BLOCO_RECONCILIADAS = "<!-- reconciliadas: início do bloco gerado pelo review-result.py -->"
+FIM_BLOCO_RECONCILIADAS = "<!-- reconciliadas: fim do bloco gerado pelo review-result.py -->"
+RE_TITULO_PARA_REVISAO = re.compile(r"^ {0,3}## Para a sua revisão[ \t]*$")
+RE_TITULO_ATE_2 = re.compile(r"^ {0,3}#{1,2}(?:[ \t]|$)")
+RE_SUBTITULO = re.compile(r"^ {0,3}#{3,6}(?:[ \t]|$)")
+RE_CERCA = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
+MAX_CORPO = 1024 * 1024
+MAX_MOTIVO = 500
+
+
+def _inteiro(v, maximo):
+    return isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= maximo
+
+
+def reconciliadas_verificadas(pasta, custodia, dados_env, env):
+    """As reconciliações da série, só de um snapshot que vale para uso operacional. Falha
+    fechada, sem projetar nada: 4 (manifesto, arquivos, custódia ou reservas que não conferem),
+    3 (envelope de outra série ou fora do snapshot), 13 (snapshot que não é o vigente da
+    custódia, ou reconciliação posterior a ele) e o código do estado do snapshot quando o
+    histórico não está em ordem. Devolve a lista ordenada por rodada e tentativa."""
+    raiz = raiz_custodia(custodia)
+    try:
+        nomes = sorted(os.listdir(pasta))
+        with open(os.path.join(pasta, MANIFESTO), "rb") as f:
+            dados_m = f.read(MAX_OBJETO + 1)
+        man = carregar_bytes(dados_m, MAX_OBJETO)
+    except (OSError, ErroJson):
+        raise Falha(EXIT_CORROMPIDO, "snapshot sem manifesto legível: nenhuma reconciliação é projetada")
+    if not (isinstance(man, dict) and man.get("kind") == "review_snapshot" and man.get("version") == 1
+            and _inteiro(man.get("issue"), 10**9) and isinstance(man.get("serie"), str)
+            and isinstance(man.get("fonte"), str) and RE_FONTE_SNAPSHOT.match(man["fonte"])
+            and isinstance(man.get("execucao"), dict) and isinstance(man["execucao"].get("id"), str)
+            and isinstance(man.get("custodia"), dict) and isinstance(man.get("arquivos"), dict)
+            and isinstance(man.get("reconciliadas"), list) and isinstance(man.get("abandonadas"), list)):
+        raise Falha(EXIT_CORROMPIDO, "manifesto do snapshot fora do formato: nenhuma reconciliação é projetada")
+    issue, serie, destino = man["issue"], man["serie"], man["fonte"]
+    if env.get("issue") != issue or env.get("serie") != serie:
+        raise Falha(EXIT_CONFLITO, "o envelope projetado é de outra série que a do snapshot")
+    if sha256_hex(dados_env) not in man["arquivos"].values():
+        raise Falha(EXIT_CONFLITO, "o envelope projetado não está no snapshot")
+    # integridade: os envelopes da pasta são exatamente os do manifesto, sem arquivo a mais
+    hashes = {}
+    try:
+        for nome in nomes:
+            if nome == MANIFESTO:
+                continue
+            if not NOME_ARQUIVO.match(nome):
+                raise Falha(EXIT_CORROMPIDO, "arquivo a mais no snapshot: nenhuma reconciliação é projetada")
+            with open(os.path.join(pasta, nome), "rb") as f:
+                hashes[nome] = sha256_hex(f.read(MAX_ENVELOPE + 1))
+    except OSError:
+        raise Falha(EXIT_CORROMPIDO, "envelope do snapshot ilegível: nenhuma reconciliação é projetada")
+    if hashes != man["arquivos"]:
+        raise Falha(EXIT_CORROMPIDO, "os envelopes do snapshot não conferem com o manifesto")
+    with trava_serie(raiz, issue, serie):
+        # fonte e atualidade: a custódia indicada é a do snapshot, e ele é o vigente dela
+        if man["custodia"].get("sha256") != sha256_hex(os.path.realpath(raiz).encode()):
+            raise Falha(EXIT_CORROMPIDO, "o snapshot é de outra custódia")
+        fdr = _abrir_dir_seguro(raiz, ["fabrica", "revisoes"])
+        try:
+            reg = ler_relativo(fdr, _nome_registro_snapshot(issue, serie, destino), MAX_OBJETO)
+        finally:
+            os.close(fdr)
+        try:
+            reg = carregar_bytes(reg, MAX_OBJETO) if reg is not None else None
+        except ErroJson:
+            reg = None
+        if not isinstance(reg, dict) or reg.get("id") != man["execucao"]["id"]:
+            raise Falha(EXIT_DESATUALIZADO, "o snapshot não é o vigente da custódia (outra execução ou mais antigo)")
+        if reg.get("sha256_manifesto") != sha256_hex(dados_m):
+            raise Falha(EXIT_CORROMPIDO, "o manifesto difere do que a custódia registrou")
+        if man.get("estado") not in SNAPSHOT_PROJETAVEL:
+            raise Falha(SAIDA_DO_ESTADO.get(man.get("estado")) or EXIT_CORROMPIDO,
+                        f"snapshot {_f_codigo(man.get('estado'))}: nenhuma reconciliação é projetada")
+        # as reservas abandonadas e os motivos atuais da custódia
+        atuais = {}
+        for r in ler_reservas(raiz, issue, serie):
+            if r["estado"] == "abandonada":
+                atuais[r["nonce"]] = (r["rodada"], r["tentativa"],
+                                      _ler_lateral(raiz, issue, serie, f"{r['nonce']}.motivo"))
+    vistas = {}
+    for c in man["reconciliadas"]:
+        if not (isinstance(c, dict) and set(c) == {"nonce", "rodada", "tentativa", "motivo"}
+                and isinstance(c["nonce"], str) and RE_NONCE.match(c["nonce"]) and c["nonce"] not in vistas
+                and _inteiro(c["rodada"], 999) and _inteiro(c["tentativa"], 999)
+                and isinstance(c["motivo"], str) and 0 < len(c["motivo"]) <= MAX_MOTIVO):
+            raise Falha(EXIT_CORROMPIDO, "reconciliada fora do formato ou repetida no manifesto")
+        vistas[c["nonce"]] = (c["rodada"], c["tentativa"], c["motivo"])
+    if sorted([r, t] for r, t, _ in vistas.values()) != sorted(man["abandonadas"]):
+        raise Falha(EXIT_CORROMPIDO, "as reconciliadas do manifesto divergem das abandonadas")
+    for nonce, valor in vistas.items():
+        if atuais.get(nonce) != valor:
+            raise Falha(EXIT_CORROMPIDO, "uma reconciliada do manifesto não confere com a reserva abandonada da custódia")
+    if set(atuais) - set(vistas):
+        raise Falha(EXIT_DESATUALIZADO, "há reconciliação posterior ao snapshot: tire um snapshot novo")
+    return [{"nonce": n, "rodada": v[0], "tentativa": v[1], "motivo": v[2]}
+            for n, v in sorted(vistas.items(), key=lambda kv: (kv[1][0], kv[1][1], kv[0]))]
+
+
+def linhas_reconciliadas(lista, repo=None):
+    """`reconciliada: <nonce>, <motivo>`, com o motivo redigido pela tabela de D17 (sem e-mail,
+    IP, URL externa, caminho absoluto nem token; recusado com padrão de segredo) e escapado
+    para não abrir HTML, estrutura Markdown, menção, referência nem marcador da fábrica."""
+    if not lista:
+        return []
+    linhas = [NOTA_RECONCILIADAS, ""]
+    for c in lista:
+        motivo = md_texto(redigir_livre(c["motivo"], repo)) or SEM_VALOR
+        linhas.append(f"{PREFIXO_RECONCILIADA}{md_codigo(_f_id(c['nonce'], RE_NONCE.pattern))}, {motivo}")
+    return linhas
+
+
+def _estrutura_markdown(linhas):
+    """Para cada linha, se ela é texto estrutural (fora de cerca de código e de comentário HTML).
+    Cerca: 3 ou mais crases ou tils, com até 3 espaços; fecha com o mesmo caractere, pelo menos
+    o mesmo comprimento e nada depois. Cerca ou comentário sem fechamento torna a estrutura
+    ambígua: devolve None."""
+    estrutural, cerca, comentario = [], None, False
+    for linha in linhas:
+        if cerca is not None:
+            m = RE_CERCA.match(linha)
+            estrutural.append(False)
+            if m and m.group(2)[0] == cerca[0] and len(m.group(2)) >= len(cerca) and not m.group(3).strip():
+                cerca = None
+            continue
+        if comentario:
+            estrutural.append(False)
+            comentario = "-->" not in linha
+            continue
+        m = RE_CERCA.match(linha)
+        if m and not (m.group(2)[0] == "`" and "`" in m.group(3)):
+            cerca = m.group(2)
+            estrutural.append(False)
+            continue
+        t = linha.strip()
+        if t.startswith("<!--") and "-->" not in t[4:] and len(linha) - len(linha.lstrip(" ")) <= 3:
+            comentario = True
+            estrutural.append(False)
+            continue
+        estrutural.append(True)
+    if cerca is not None or comentario:
+        return None
+    return estrutural
+
+
+def reescrever_para_revisao(corpo, linhas):
+    """Corpo do PR com o bloco gerado das reconciliações, em "## Para a sua revisão", refeito a
+    partir das linhas verificadas. Só o texto entre os delimitadores do bloco muda; sem bloco, ele
+    é inserido no fim do texto direto da seção (antes da primeira subseção). Títulos, `Fixes #n`,
+    delimitadores e linhas `- reconciliada:` dentro de cercas de código ou comentários HTML não
+    são estrutura. Linhas em branco, finais de linha e o texto do mantenedor fora do bloco ficam
+    como estão, e o texto manual nunca vale como reconciliação. Estrutura ambígua (cerca aberta,
+    nenhuma ou mais de uma seção, delimitador fora da seção, repetido ou fora de ordem): saída 2,
+    nada alterado. Sem mudança a fazer, o corpo volta byte a byte igual."""
+    final_nl = corpo.endswith("\n")
+    texto = (corpo[:-1] if final_nl else corpo).split("\n")
+    nucleo = [l[:-1] if l.endswith("\r") else l for l in texto]
+    cr = "\r" if any(l.endswith("\r") for l in texto) else ""
+    estrutural = _estrutura_markdown(nucleo)
+    if estrutural is None:
+        raise Falha(EXIT_USO, "o corpo tem uma cerca de código ou um comentário HTML sem fechamento; nada foi alterado")
+    idx = [i for i, l in enumerate(nucleo) if estrutural[i] and RE_TITULO_PARA_REVISAO.match(l)]
+    if len(idx) != 1:
+        raise Falha(EXIT_USO, "o corpo precisa ter exatamente uma seção '## Para a sua revisão'; nada foi alterado")
+    ini = idx[0] + 1
+    fim = next((j for j in range(ini, len(nucleo)) if estrutural[j]
+                and (RE_TITULO_ATE_2.match(nucleo[j]) or RE_FECHA_ISSUE.match(nucleo[j]))), len(nucleo))
+    inicios = [i for i, l in enumerate(nucleo) if estrutural[i] and l.strip() == INICIO_BLOCO_RECONCILIADAS]
+    fins = [i for i, l in enumerate(nucleo) if estrutural[i] and l.strip() == FIM_BLOCO_RECONCILIADAS]
+    if len(inicios) > 1 or len(fins) > 1 or len(inicios) != len(fins):
+        raise Falha(EXIT_USO, "o bloco gerado das reconciliações está incompleto ou repetido; nada foi alterado")
+    if inicios and not (ini <= inicios[0] < fins[0] < fim):
+        raise Falha(EXIT_USO, "o bloco gerado das reconciliações está fora de 'Para a sua revisão' ou fora de ordem; "
+                              "nada foi alterado")
+    novas = [l + cr for l in linhas]
+    if inicios:
+        a, b = inicios[0], fins[0]
+        if texto[a + 1:b] == novas:
+            return corpo
+        texto = texto[:a + 1] + novas + texto[b:]
+    else:
+        if not linhas:
+            return corpo
+        limite = next((j for j in range(ini, fim) if estrutural[j] and RE_SUBTITULO.match(nucleo[j])), fim)
+        p = limite
+        while p > ini and not nucleo[p - 1].strip():
+            p -= 1
+        bloco = [cr, INICIO_BLOCO_RECONCILIADAS + cr] + novas + [FIM_BLOCO_RECONCILIADAS + cr]
+        if p < len(texto) and nucleo[p].strip():
+            bloco.append(cr)
+        texto = texto[:p] + bloco + texto[p:]
+    return "\n".join(texto) + ("\n" if final_nl else "")
 
 
 # ---------------------------------------------------------------------------
@@ -2075,19 +2978,27 @@ def _ref_local(real):
     return f"refs/fabrica/{sha256_hex(real.encode())[:16]}"
 
 
-def buscar_remoto(trabalho, real):
+class _RedeLocal:
+    """Os comandos de rede do git contra um remoto bare local (a única forma real nesta etapa)."""
+    alvo = None
+
+    def rodar(self, args):
+        return subprocess.run(["git", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env_git())
+
+
+REDE_LOCAL = _RedeLocal()
+
+
+def buscar_remoto(trabalho, real, rede=REDE_LOCAL):
     """Busca a branch. Devolve o tip ou None (ausente). Erro: inacessível."""
-    ls = subprocess.run(["git", "--git-dir", trabalho, "ls-remote", real,
-                         f"refs/heads/{BRANCH_REMOTA}"], stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE, env=env_git())
+    ls = rede.rodar(["--git-dir", trabalho, "ls-remote", real, f"refs/heads/{BRANCH_REMOTA}"])
     if ls.returncode != 0:
         raise Falha(EXIT_INACESSIVEL, f"não consegui ler o remoto: {ls.stderr.decode('utf-8', 'replace').strip()[:200]}")
     if not ls.stdout.strip():
         return None
     ref = _ref_local(real)
-    fe = subprocess.run(["git", "--git-dir", trabalho, "fetch", "--quiet", "--no-tags", real,
-                         f"+refs/heads/{BRANCH_REMOTA}:{ref}"], stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE, env=env_git())
+    fe = rede.rodar(["--git-dir", trabalho, "fetch", "--quiet", "--no-tags", real,
+                     f"+refs/heads/{BRANCH_REMOTA}:{ref}"])
     if fe.returncode != 0:
         raise Falha(EXIT_INACESSIVEL, f"fetch falhou: {fe.stderr.decode('utf-8', 'replace').strip()[:200]}")
     return git(["--git-dir", trabalho, "rev-parse", ref]).stdout.decode().strip()
@@ -2103,13 +3014,26 @@ def _tip_visto(raiz, real):
         raise
 
 
-def _gravar_tip(fd, real, tip):
+def _gravar_tip(raiz, trabalho, real, tip):
+    """Grava o tip visto do remoto dentro da trava do destino (D26/D28), relendo o valor
+    vigente: o tip só anda para a frente, e uma gravação antiga (ancestral do vigente)
+    ou sem prova de descendência não o substitui."""
     nome = sha256_hex(real.encode()) + ".tip"
-    tmp = f".{nome}.{os.getpid()}.{os.urandom(6).hex()}"
-    fdw = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=fd)
-    with os.fdopen(fdw, "w") as f:
-        f.write(tip + "\n")
-    os.replace(tmp, nome, src_dir_fd=fd, dst_dir_fd=fd)
+    with trava_destino(raiz, real):
+        fd, visto = _tip_visto(raiz, real)
+        try:
+            if visto and visto != tip:
+                if not (git_existe(trabalho, visto) and git_existe(trabalho, tip)
+                        and git_ancestral(trabalho, visto, tip) is True):
+                    return False
+            tmp = f".{nome}.{os.getpid()}.{os.urandom(6).hex()}"
+            fdw = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=fd)
+            with os.fdopen(fdw, "w") as f:
+                f.write(tip + "\n")
+            os.replace(tmp, nome, src_dir_fd=fd, dst_dir_fd=fd)
+            return True
+        finally:
+            os.close(fd)
 
 
 def verificar_cadeia(trabalho, tip):
@@ -2160,22 +3084,27 @@ def envelopes_da_serie(arquivos, issue, serie):
     return envs
 
 
-def abrir_remoto(raiz, url):
-    real = validar_remoto(url)
+def abrir_remoto(raiz, url, rede=REDE_LOCAL):
+    """Lê e confere a branch do remoto. Não é leitura pura: atualiza o cache de observação na
+    custódia (o repositório de trabalho, a ref local buscada e o `remotos/<hash>.tip`, este sob a
+    trava do destino e só para a frente). O cache só restringe (rollback e reescrita); não reserva,
+    não publica, não muda âncora nem registro e não autoriza nenhum destino."""
+    real = validar_remoto(url) if rede is REDE_LOCAL else rede.alvo
     trabalho = _repo_trabalho(raiz)
     fd, visto = _tip_visto(raiz, real)
-    try:
-        tip = buscar_remoto(trabalho, real)
-        if visto:
-            if tip is None:
-                raise Falha(EXIT_REESCRITO, "a branch remota sumiu depois de vista")
-            if not git_existe(trabalho, visto) or git_ancestral(trabalho, visto, tip) is not True:
-                raise Falha(EXIT_REESCRITO, "o histórico remoto foi reescrito desde a última leitura")
-        arquivos = verificar_cadeia(trabalho, tip)
-        if tip:
-            _gravar_tip(fd, real, tip)
-    finally:
-        os.close(fd)
+    os.close(fd)
+    tip = buscar_remoto(trabalho, real, rede)
+    if visto:
+        if tip is None:
+            raise Falha(EXIT_REESCRITO, "a branch remota sumiu depois de vista")
+        if not git_existe(trabalho, visto) or git_ancestral(trabalho, visto, tip) is not True:
+            # rollback para um ancestral do tip visto: desatualizado (D19); outra coisa: reescrito
+            if git_existe(trabalho, visto) and git_ancestral(trabalho, tip, visto) is True:
+                raise Falha(EXIT_DESATUALIZADO, "o remoto voltou para um ancestral do tip visto (desatualizado)")
+            raise Falha(EXIT_REESCRITO, "o histórico remoto foi reescrito desde a última leitura")
+    arquivos = verificar_cadeia(trabalho, tip)
+    if tip:
+        _gravar_tip(raiz, trabalho, real, tip)
     return real, trabalho, tip, arquivos
 
 
@@ -2185,9 +3114,21 @@ def _falha_injetada(ponto):
         raise Falha(EXIT_GIT, f"interrompido (teste) {ponto}")
 
 
-def publicar(raiz, url, env):
+REFSPEC_DESTINO = f"refs/heads/{BRANCH_REMOTA}"
+RE_REFSPEC = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64}):" + re.escape(REFSPEC_DESTINO) + r"$")
+
+
+def validar_refspec(refspec):
+    """O push vai para um único refspec `<commit>:refs/heads/fabrica-revisoes`: sem `+`
+    (force), sem tags, sem outra ref e sem apagar (D17)."""
+    if not isinstance(refspec, str) or not RE_REFSPEC.match(refspec):
+        raise Falha(EXIT_NAO_AUTORIZADO, f"refspec fora de {REFSPEC_DESTINO}: o push foi recusado", "ref-incorreta")
+    return refspec
+
+
+def publicar(raiz, url, env, rede=REDE_LOCAL, antes_do_push=None):
     for tentativa_push in range(3):
-        real, trabalho, tip, arquivos = abrir_remoto(raiz, url)
+        real, trabalho, tip, arquivos = abrir_remoto(raiz, url, rede)
         series = envelopes_da_serie(arquivos, env["issue"], env["serie"])
         prs = {e["pr"] for e in series if e["pr"] is not None}
         if env["pr"] is not None and prs and prs != {env["pr"]}:
@@ -2212,20 +3153,19 @@ def publicar(raiz, url, env):
         caminho = caminho_tentativa(env)
         commit = _commit_um_arquivo(trabalho, tip, caminho, dados, env)
         _falha_injetada("apos-commit")
-        push = subprocess.run(["git", "--git-dir", trabalho, "push", "--quiet", "--porcelain",
-                               real, f"{commit}:refs/heads/{BRANCH_REMOTA}"],
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env_git())
+        refspec = validar_refspec(f"{commit}:{REFSPEC_DESTINO}")
+        if antes_do_push is not None:
+            antes_do_push()  # D17: identidade e visibilidade lidas no instante do push
+        push = rede.rodar(["--git-dir", trabalho, "push", "--quiet", "--porcelain", real, refspec])
         if push.returncode == 0:
-            efetivo = subprocess.run(["git", "--git-dir", real, "rev-parse", f"refs/heads/{BRANCH_REMOTA}"],
-                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env_git())
-            if efetivo.stdout.decode().strip() != commit:
-                raise Falha(EXIT_GIT, "o destino efetivo do push não tem o commit gravado")
+            # a verificação posterior lê o destino de novo: sem o commit no ref, não foi publicado
+            efetivo = rede.rodar(["--git-dir", trabalho, "ls-remote", real, REFSPEC_DESTINO])
+            lido = efetivo.stdout.decode("utf-8", "replace").split()[:1] if efetivo.returncode == 0 else []
+            if lido != [commit]:
+                raise Falha(EXIT_GIT, "publicacao-nao-confirmada: o destino efetivo do push não tem o commit gravado",
+                            "publicacao-nao-confirmada")
             _falha_injetada("apos-push")
-            fd, _ = _tip_visto(raiz, real)
-            try:
-                _gravar_tip(fd, real, commit)
-            finally:
-                os.close(fd)
+            _gravar_tip(raiz, trabalho, real, commit)
             return {"caminho": caminho, "tentativa": env["tentativa"], "idempotente": False,
                     "commit": commit, "sha256": sha256_hex(dados)}
         texto = (push.stdout + push.stderr).decode("utf-8", "replace")
@@ -2240,7 +3180,7 @@ def publicar(raiz, url, env):
             "(incorrect old value provided)"))
         if not rejeitado_ff:
             raise Falha(EXIT_GIT, f"push recusado sem corrida: {texto.strip()[:300]}")
-        novo = buscar_remoto(trabalho, real)
+        novo = buscar_remoto(trabalho, real, rede)
         if novo == tip:
             raise Falha(EXIT_GIT, "push recusado, mas o remoto não avançou")
     raise Falha(EXIT_GIT, "push recusado 3 vezes com o remoto avançando")
@@ -2262,6 +3202,166 @@ def _commit_um_arquivo(trabalho, tip, caminho, dados, env):
     if tip:
         args += ["-p", tip]
     return git(args, entrada=msg.encode()).stdout.decode().strip()
+
+
+# ---------------------------------------------------------------------------
+# Publicação `https` controlada (D5, D17, D30)
+#
+# Nesta etapa o `https` só existe como contrato offline: o transporte é injetado
+# (os testes usam um simulado, com um `gh` falso e remotos bare locais) e o
+# transporte real recusa. A linha de comando continua só com remoto local. Nenhuma
+# rede, nenhuma credencial e nenhum push real acontecem aqui; a prova operacional é
+# condicionada à autorização específica do usuário.
+# ---------------------------------------------------------------------------
+
+RE_ORIGEM_HTTPS = re.compile(r"^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+?)(?:\.git)?$")
+PREFIXO_HTTPS = ["-c", "http.followRedirects=false", "-c", "protocol.allow=never",
+                 "-c", "protocol.https.allow=always", "-c", "core.hooksPath=/dev/null",
+                 "-c", "push.followTags=false", "-c", "credential.helper=",
+                 "-c", "credential.https://github.com.helper=!gh auth git-credential"]
+# chaves de configuração do clone do projeto que desviariam o destino, o proxy ou a credencial
+RE_CONFIG_PROIBIDA = re.compile(
+    r"^(url\..*\.(insteadof|pushinsteadof)|http(\..*)?\.proxy|http\.followredirects|core\.sshcommand|"
+    r"core\.gitproxy|core\.hookspath|credential(\..*)?\.helper|remote\.[^.]*\.(pushurl|proxy)|"
+    r"protocol(\..*)?\.allow)$", re.I)
+AMBIENTE_PROIBIDO = ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_SYSTEM", "GIT_SSH", "GIT_SSH_COMMAND",
+                     "GIT_PROXY_COMMAND", "GIT_ASKPASS", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR", "GIT_ALLOW_PROTOCOL")
+
+
+def env_https():
+    """Ambiente do git na publicação `https`: sem configuração global nem de sistema, sem prompt
+    e só o protocolo https. O proxy do dispatcher (ADR 0021), se houver, vem do ambiente e não do git."""
+    return env_git({"GIT_ALLOW_PROTOCOL": "https"})
+
+
+def _transporte_https_real(cmd, env):
+    raise Falha(EXIT_NAO_AUTORIZADO, "o transporte https real está fora desta etapa (262.2): "
+                "a prova operacional exige autorização específica", "https-real-proibido")
+
+
+class RedeHttps:
+    """Os comandos de rede do git por um transporte injetado, com a configuração fixa de D17:
+    só https, sem redirecionamento, sem hooks e só o credential helper do `gh` para o github.com.
+    Confere cada comando antes de entregá-lo ao transporte: o push é um único refspec, sem force,
+    sem tags, sem `--all`, `--mirror` ou `--delete`, para o destino já validado."""
+
+    def __init__(self, alvo, transporte=None):
+        self.alvo = alvo
+        self.transporte = transporte or _transporte_https_real
+
+    def rodar(self, args):
+        args = list(args)
+        i = 2 if args[:1] == ["--git-dir"] else 0
+        cmd, resto = args[:i], args[i:]
+        if not resto or resto[0] not in ("ls-remote", "fetch", "push"):
+            raise Falha(EXIT_NAO_AUTORIZADO, "comando git fora do permitido na rede https", "comando-nao-permitido")
+        pos = [x for x in resto[1:] if not x.startswith("-")]
+        opcoes = [x for x in resto[1:] if x.startswith("-")]
+        if resto[0] == "push":
+            if set(opcoes) - {"--quiet", "--porcelain"} or len(pos) != 2 or pos[0] != self.alvo:
+                raise Falha(EXIT_NAO_AUTORIZADO, "push https só com um destino e um refspec, sem force nem tags",
+                            "push-nao-permitido")
+            validar_refspec(pos[1])
+        elif resto[0] == "fetch":
+            if set(opcoes) - {"--quiet", "--no-tags"} or len(pos) != 2 or pos[0] != self.alvo \
+                    or not pos[1].startswith(f"+{REFSPEC_DESTINO}:refs/fabrica/"):
+                raise Falha(EXIT_NAO_AUTORIZADO, "fetch https fora do permitido", "fetch-nao-permitido")
+        else:
+            if opcoes or len(pos) != 2 or pos[0] != self.alvo or pos[1] != REFSPEC_DESTINO:
+                raise Falha(EXIT_NAO_AUTORIZADO, "ls-remote https fora do permitido", "ls-remote-nao-permitido")
+        return self.transporte(["git", *cmd, *PREFIXO_HTTPS, *resto], env_https())
+
+
+def validar_politica_publicacao(pol):
+    """A política precisa autorizar explicitamente (`publicar: true` e `visibilidade: private`
+    declaradas em `.fabrica/revisoes.json` de `origin/main`); ausente ou diferente, não publica."""
+    erros = Erros()
+    if isinstance(pol, dict):
+        checar(pol, POLITICA, "politica", erros)
+    if not isinstance(pol, dict) or erros or pol.get("publicar") is not True or pol.get("visibilidade") != "private":
+        raise Falha(EXIT_NAO_AUTORIZADO, "publicação não autorizada: exige publicar: true e visibilidade private",
+                    "politica")
+    return pol
+
+
+def origem_https(wt):
+    """`full_name` do `origin` do clone, só se o `remote.origin.url` for exatamente
+    `https://github.com/<dono>/<repo>(.git)` e nenhuma regra de reescrita o desviar."""
+    bruto = git(["config", "--get", "remote.origin.url"], cwd=wt, ok=(0, 1)).stdout.decode().strip()
+    efetivo = git(["remote", "get-url", "origin"], cwd=wt, ok=(0, 1, 2, 128)).stdout.decode().strip()
+    m = RE_ORIGEM_HTTPS.match(bruto)
+    if not m:
+        raise Falha(EXIT_NAO_AUTORIZADO, "o origin não é https://github.com/<dono>/<repo>", "destino")
+    if efetivo != bruto:
+        raise Falha(EXIT_NAO_AUTORIZADO, "uma regra de reescrita (url.*.insteadOf) desvia o origin", "config-git")
+    return m.group(1)
+
+
+def conferir_git_controlado(raiz, wt, ambiente=None):
+    """Nada herdado desvia o destino, o proxy do git ou a credencial (D17): a configuração
+    local do clone, o ambiente e a custódia (sem hooks, só as chaves do `git init`)."""
+    ambiente = os.environ if ambiente is None else ambiente
+    ruins = sorted(k for k in ambiente if k in AMBIENTE_PROIBIDO or k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")))
+    if ruins:
+        raise Falha(EXIT_NAO_AUTORIZADO, f"configuração git no ambiente: {', '.join(ruins)}", "config-git")
+    chaves = git(["config", "--local", "--name-only", "--list"], cwd=wt, ok=(0, 1)).stdout.decode().split()
+    ruins = sorted({k for k in chaves if RE_CONFIG_PROIBIDA.match(k)})
+    if ruins:
+        raise Falha(EXIT_NAO_AUTORIZADO, f"configuração git não permitida no clone: {', '.join(ruins)}", "config-git")
+    _repo_trabalho(raiz)  # a custódia: só as chaves do `git init` e sem hooks (exit 6)
+
+
+def conferir_repositorio(env, full_name, gh_bin=None):
+    """Lê `gh api repos/<dono>/<repo>` no instante do push: o `id` tem de ser o `repo_id` da
+    entrada, o `full_name` o do origin e a `visibility` exatamente `private`. Erro de leitura
+    ou valor desconhecido nunca vale como `private`."""
+    binario = gh_bin or os.environ.get("FABRICA_GH_BIN", "gh")
+    try:
+        proc = subprocess.run([binario, "api", f"repos/{full_name}"], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=30)
+        info = json.loads(proc.stdout.decode("utf-8")) if proc.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        info = None
+    if not isinstance(info, dict) or not isinstance(info.get("visibility"), str):
+        raise Falha(EXIT_NAO_AUTORIZADO, "visibilidade do repositório desconhecida: nada é publicado", "visibilidade")
+    if info["visibility"] != "private":
+        raise Falha(EXIT_NAO_AUTORIZADO, f"repositório {info['visibility']}: só um repositório private recebe a publicação",
+                    "visibilidade")
+    if isinstance(info.get("id"), bool) or info.get("id") != env["projeto"]["repo_id"]:
+        raise Falha(EXIT_NAO_AUTORIZADO, "o id do repositório difere do repo_id da entrada", "identidade")
+    nome = info.get("full_name")
+    if not isinstance(nome, str) or nome.lower() != full_name.lower() or nome.lower() != env["projeto"]["repo"].lower():
+        raise Falha(EXIT_NAO_AUTORIZADO, "o full_name do repositório difere do origin (renomeado ou redirecionado)",
+                    "destino")
+
+
+def publicar_https(raiz, wt, env, politica, transporte=None, gh_bin=None, ambiente=None):
+    """Publica o envelope na `fabrica-revisoes` do `origin` https do projeto. Todas as condições
+    de D17 valem, e qualquer falha deixa a publicação fora (11, ou 6 na verificação posterior),
+    sem afetar o registro local: política, identidade e visibilidade lidas agora, destino, só
+    https sem redirecionamento, um único refspec, git controlado e verificação do destino."""
+    validar_politica_publicacao(politica)
+    conferir_git_controlado(raiz, wt, ambiente)
+    nome = origem_https(wt)
+    url = f"https://github.com/{nome}.git"
+    rede = RedeHttps(url, transporte)
+    return publicar(raiz, url, env, rede, antes_do_push=lambda: conferir_repositorio(env, nome, gh_bin))
+
+
+def reserva_para_publicacao(res, politica):
+    """Contrato offline da publicação de reservas (D13, D30): a reserva só tem identidades e
+    segue a política dos envelopes. Devolve só os campos do formato fixado: nunca o bruto
+    custodiado nem o motivo da reconciliação, que ficam em arquivos laterais locais."""
+    validar_politica_publicacao(politica)
+    erros = Erros()
+    checar(res, RESERVA, "reserva", erros)
+    if erros or res.get("version") != 1:
+        raise Falha(EXIT_CORROMPIDO, "reserva fora do formato")
+    campos = ("kind", "version", "nonce", "issue", "serie", "rodada", "tentativa", "estado", "envelope_sha256")
+    pub = {k: res[k] for k in campos}
+    if res.get("lancada_em"):
+        pub["lancada_em"] = res["lancada_em"]
+    return pub
 
 
 def guardar_bruto(raiz, env, bruto):
@@ -2312,7 +3412,9 @@ def ler_locais(raiz, issue, serie, destino="local"):
 
 def guardar_local(raiz, env, destino="local"):
     """Registro sanitizado local. Sem tentativa (sem publicação), aloca a
-    próxima da rodada com escrita exclusiva; conteúdo idêntico é idempotente."""
+    próxima da rodada com escrita exclusiva; conteúdo idêntico é idempotente.
+    Sempre dentro da trava da série (D26)."""
+    _exigir_trava(raiz, env["issue"], env["serie"])
     existentes = ler_locais(raiz, env["issue"], env["serie"], destino)
     alvo = sha256_hex(canonico(dict(env, tentativa=0)))
     for e in existentes:
@@ -2337,6 +3439,1169 @@ def guardar_local(raiz, env, destino="local"):
         raise Falha(EXIT_LIMITE, "tentativas demais na rodada")
     finally:
         os.close(fd)
+
+
+# ---------------------------------------------------------------------------
+# Trava local por série (D26 da SPEC-262)
+#
+# A substituição atômica da âncora não impede que duas atualizações
+# concorrentes percam uma observação (lê, une, grava: a segunda grava por cima
+# da primeira). Toda leitura-união-gravação da âncora e das reservas de uma
+# série acontece dentro de `trava_serie`: um `flock` exclusivo num arquivo da
+# custódia (`revisoes/trava-<issue>-<série>.lock`).
+#
+# - Aquisição: tenta sem bloquear e repete até o tempo limite
+#   (`REVIEW_RESULT_TRAVA_TEMPO`, em segundos; padrão 60). Esgotado, sai com
+#   EXIT_GIT (6, falha da custódia) e a mensagem "trava da série ocupada".
+#   O diagnóstico (D28) separa `trava-contencao` (tempo 0, sem espera),
+#   `trava-prazo-esgotado`, `trava-acesso-negado` e `trava-falha-interna`
+#   (inclusive escrever fora da trava); a saída continua 6.
+# - Liberação: o `finally` fecha o descritor, e o sistema operacional também
+#   libera o `flock` quando o processo morre (`kill -9`, queda, SIGTERM). Não
+#   existe trava órfã: o arquivo fica na custódia, vazio e sem efeito, e não
+#   guarda dono nem prazo.
+# - Reentrância: o mesmo processo pode pedir a trava de novo (`put` chama
+#   `atualizar_ancora`); só a primeira aquisição toca o arquivo.
+# - Escopo: processos do mesmo clone e da mesma custódia, em sistema de
+#   arquivos local. Entre clones, máquinas e runners não há exclusão (D12 e
+#   D26): a convergência depende dos ponteiros publicados e do `put` remoto.
+# ---------------------------------------------------------------------------
+
+TRAVA_TEMPO_PADRAO = 60.0
+_TRAVAS_NA_MAO = {}
+
+
+def _tempo_da_trava():
+    bruto = os.environ.get("REVIEW_RESULT_TRAVA_TEMPO")
+    if bruto is None:
+        return TRAVA_TEMPO_PADRAO
+    try:
+        tempo = float(bruto)
+    except ValueError:
+        tempo = -1.0
+    if not (0.0 <= tempo <= 3600.0):
+        raise Falha(EXIT_USO, "REVIEW_RESULT_TRAVA_TEMPO deve ser um número de segundos entre 0 e 3600")
+    return tempo
+
+
+def _falha_trava(erro, nome):
+    """Separa a causa da falha ao abrir o arquivo da trava (D28): acesso negado ou falha interna."""
+    if erro.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+        return Falha(EXIT_GIT, f"acesso negado à trava da série ({nome}): {erro.strerror}",
+                     "trava-acesso-negado")
+    return Falha(EXIT_GIT, f"falha interna ao abrir a trava da série ({nome}): {erro.strerror}",
+                 "trava-falha-interna")
+
+
+@contextlib.contextmanager
+def _trava_arquivo(raiz, chave, nome):
+    """Trava exclusiva por `flock` num arquivo da custódia (D26). A identidade é o caminho
+    resolvido da custódia mais a chave; só a primeira aquisição no processo toca o arquivo.
+    Nunca espera sem limite e nunca remove a trava de outro processo (D28)."""
+    chave = (os.path.realpath(raiz),) + tuple(chave)
+    if chave in _TRAVAS_NA_MAO:
+        _TRAVAS_NA_MAO[chave] += 1
+        try:
+            yield
+        finally:
+            _TRAVAS_NA_MAO[chave] -= 1
+        return
+    tempo = _tempo_da_trava()
+    fdd = _abrir_dir_seguro(raiz, ["fabrica", "revisoes"])
+    try:
+        try:
+            fd = os.open(nome, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
+                         0o600, dir_fd=fdd)
+        except OSError as e:
+            raise _falha_trava(e, nome)
+    finally:
+        os.close(fdd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            raise Falha(EXIT_GIT, f"custódia insegura: {nome} não é um arquivo do usuário", "trava-acesso-negado")
+        limite = time.monotonic() + tempo
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as e:
+                if e.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                    raise Falha(EXIT_GIT, f"falha interna ao obter a trava da série: {e.strerror}",
+                                "trava-falha-interna")
+                if time.monotonic() >= limite:
+                    if tempo == 0:
+                        raise Falha(EXIT_GIT, "trava da série ocupada por outro processo (sem espera); "
+                                              "nada foi alterado", "trava-contencao")
+                    raise Falha(EXIT_GIT, f"trava da série ocupada (esperei {tempo:g} s; prazo esgotado); "
+                                          "nada foi alterado", "trava-prazo-esgotado")
+                time.sleep(0.005 + 0.01 * (os.getpid() % 5))
+        _TRAVAS_NA_MAO[chave] = 1
+        try:
+            yield
+        finally:
+            _TRAVAS_NA_MAO.pop(chave, None)
+    finally:
+        os.close(fd)
+
+
+def trava_serie(raiz, issue, serie):
+    return _trava_arquivo(raiz, ("serie", issue, serie), f"trava-{issue}-{codificar_serie(serie)}.lock")
+
+
+def trava_destino(raiz, real):
+    """Trava do `.tip` do remoto (D26/D28): por destino, sempre depois da trava da série."""
+    return _trava_arquivo(raiz, ("destino", real), f"trava-destino-{sha256_hex(real.encode())[:32]}.lock")
+
+
+def _exigir_trava(raiz, issue, serie):
+    """Toda escrita da âncora, das reservas e do registro do snapshot acontece dentro da
+    trava da série (D26). Fora dela é erro interno: nada é gravado."""
+    if (os.path.realpath(raiz), "serie", issue, serie) not in _TRAVAS_NA_MAO:
+        raise Falha(EXIT_GIT, "escrita fora da trava da série (erro interno); nada foi alterado",
+                    "trava-falha-interna")
+
+
+# ---------------------------------------------------------------------------
+# Snapshot verificado, âncora local e reservas (D12 e D13 da SPEC-262)
+#
+# O manifesto e os hashes internos provam só a coerência interna de um
+# snapshot. A atualidade se ancora na âncora local (marca d'água por série,
+# gravada só pelo store), nos ponteiros publicados e no tip remoto. A proteção
+# vale contra corrupção, truncamento acidental, corrida e uma coordenação que
+# erra; não vale contra um processo do mesmo UID que reescreve, de forma
+# coordenada, a custódia, a âncora e os comentários (limite declarado).
+# ---------------------------------------------------------------------------
+
+ESTADOS_SNAPSHOT = ("ok", "ok-sem-ancora-previa", "ausente-comprovado", "inacessivel", "corrompido",
+                    "reescrito", "ambiguo", "lacuna", "pendente", "desatualizado", "sem-ancora")
+SNAPSHOT_AUTORIZAVEIS = ("ok", "ok-sem-ancora-previa", "ausente-comprovado")
+CODIGO_DO_ESTADO = {"inacessivel": "historico-inacessivel", "corrompido": "historico-corrompido",
+                    "reescrito": "historico-reescrito", "ambiguo": "historico-ambiguo",
+                    "lacuna": "historico-lacuna", "pendente": "tentativa-pendente",
+                    "desatualizado": "historico-desatualizado", "sem-ancora": "historico-sem-ancora"}
+SAIDA_DO_ESTADO = {"ok": EXIT_OK, "ok-sem-ancora-previa": EXIT_OK, "ausente-comprovado": EXIT_OK,
+                   "inacessivel": EXIT_INACESSIVEL, "corrompido": EXIT_CORROMPIDO,
+                   "reescrito": EXIT_REESCRITO, "ambiguo": EXIT_AMBIGUO, "lacuna": EXIT_CONFLITO,
+                   "pendente": EXIT_PENDENTE, "desatualizado": EXIT_DESATUALIZADO,
+                   "sem-ancora": EXIT_SEM_ANCORA}
+# prioridade quando mais de um estado se aplica (o mais grave primeiro)
+PRIORIDADE_ESTADO = ("inacessivel", "reescrito", "corrompido", "desatualizado", "ambiguo", "lacuna",
+                     "pendente", "sem-ancora")
+ESTADOS_RESERVA = ("reservada", "lancada", "concluida", "persistindo", "persistida", "fechada", "abandonada")
+RESERVA_ABERTA = ("reservada", "lancada", "concluida", "persistindo", "persistida")
+# Formato mínimo do arquivo de reserva que o snapshot reconhece. Quem grava e
+# transita os estados é o `store reserve` (262.2); aqui só se lê.
+RESERVA = S.obj({"kind": S.enum("review_reserva"), "version": S.qualquer(),
+                 "nonce": S.ident(r"^[0-9a-f]{32}$"),
+                 "issue": S.inteiro(1, 10**9), "serie": S.texto(),
+                 "rodada": S.inteiro(1, 999), "tentativa": S.inteiro(1, 999),
+                 "estado": S.enum(*ESTADOS_RESERVA),
+                 "envelope_sha256": S.ident(r"^[0-9a-f]{64}$", nulo=True)},
+                # aditivo (parte C): instante UTC em que a reserva passou a `lancada`
+                {"lancada_em": S.ident(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", nulo=True)})
+NOME_ARQUIVO = re.compile(r"^r([0-9]{3})-t([0-9]{3})-([0-9a-f]{40}|[0-9a-f]{64})\.json$")
+RE_PONTEIRO = re.compile(r"(?:^|/)(?:r([0-9]{3})-t([0-9]{3})-|r([0-9]{3})/t([0-9]{3})-)([0-9a-f]{40}|[0-9a-f]{64})\.json$")
+MANIFESTO = "manifesto.json"
+
+
+def _sha_conjunto(pares):
+    """SHA-256 do conjunto: lista ordenada de [rodada, tentativa, sha256 do arquivo]."""
+    return sha256_hex(canonico(sorted([list(p) for p in pares])))
+
+
+def _gravar_atomico(fd, nome, dados):
+    """Substituição atômica: temporário exclusivo e rename."""
+    tmp = f".{nome}.{os.getpid()}.{os.urandom(6).hex()}.tmp"
+    fdw = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=fd)
+    try:
+        with os.fdopen(fdw, "wb") as f:
+            f.write(dados)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, nome, src_dir_fd=fd, dst_dir_fd=fd)
+    except BaseException:
+        try:
+            os.unlink(tmp, dir_fd=fd)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def _nome_ancora(issue, serie, destino):
+    base = f"ancora-{issue}-{codificar_serie(serie)}"
+    return f"{base}.json" if destino == "local" else f"{base}-{destino}.json"
+
+
+def _nome_registro_snapshot(issue, serie, destino):
+    return f"snapshot-{issue}-{codificar_serie(serie)}-{destino}.json"
+
+
+def ler_ancora(raiz, issue, serie, destino="local"):
+    """(âncora, bytes) ou (None, None). Âncora ilegível ou fora do formato: corrompido."""
+    fd = _abrir_dir_seguro(raiz, ["fabrica", "revisoes"])
+    try:
+        dados = ler_relativo(fd, _nome_ancora(issue, serie, destino), MAX_OBJETO)
+    finally:
+        os.close(fd)
+    if dados is None:
+        return None, None
+    try:
+        anc = carregar_bytes(dados, MAX_OBJETO)
+        ok = (isinstance(anc, dict) and anc.get("kind") == "review_ancora" and anc.get("version") == 1
+              and anc.get("issue") == issue and anc.get("serie") == serie
+              and isinstance(anc.get("maior"), dict) and isinstance(anc.get("tentativas"), list)
+              and all(isinstance(t, list) and len(t) == 3 and isinstance(t[0], int) and isinstance(t[1], int)
+                      and isinstance(t[2], str) for t in anc["tentativas"])
+              and anc.get("sha256_conjunto") == _sha_conjunto([tuple(t) for t in anc["tentativas"]])
+              and isinstance(anc.get("ponteiros", []), list)
+              and all(isinstance(p, list) and len(p) == 2 and all(isinstance(x, str) for x in p)
+                      for p in anc.get("ponteiros", []))
+              and anc.get("inicio", INICIO_SEM_PROVA) in INICIOS_ANCORA)
+    except ErroJson:
+        ok = False
+    if not ok:
+        raise Falha(EXIT_CORROMPIDO, "âncora ilegível ou fora do formato")
+    return anc, dados
+
+
+def _tip_avanca(raiz, antigo, novo):
+    """O tip da âncora só anda para a frente: vale o novo se não havia antigo,
+    se é o mesmo ou se descende do antigo. Atualização antiga (ancestral) ou
+    sem prova de descendência mantém o antigo (a dúvida não regride a âncora)."""
+    if novo is None or antigo is None or novo == antigo:
+        return novo if novo is not None else antigo
+    try:
+        trabalho = _repo_trabalho(raiz)
+        if git_existe(trabalho, antigo) and git_existe(trabalho, novo) \
+                and git_ancestral(trabalho, antigo, novo) is True:
+            return novo
+    except Falha:
+        pass
+    return antigo
+
+
+# Início da âncora (D39 da SPEC-262): `ausente-comprovado` quando a série começou sem
+# histórico; `sem-ancora-previa` quando a âncora foi criada sobre um histórico já existente.
+# A âncora antiga sem o campo vale como `sem-ancora-previa` (conservador), e as atualizações
+# preservam o início: nem uma segunda leitura nem um `put` seguinte o tornam comprovado.
+INICIO_COMPROVADO, INICIO_SEM_PROVA = "ausente-comprovado", "sem-ancora-previa"
+INICIOS_ANCORA = (INICIO_COMPROVADO, INICIO_SEM_PROVA)
+
+
+def inicio_da_ancora(anc):
+    return (anc or {}).get("inicio", INICIO_SEM_PROVA)
+
+
+def _montar_ancora(issue, serie, destino, atuais, anterior, tip, ponteiros=None, raiz=None, inicio=None):
+    """Âncora = união das tentativas e dos ponteiros já vistos e dos presentes:
+    uma tentativa ancorada nunca sai dela, a marca d'água nunca diminui e o
+    tip nunca recua. Um ponteiro com o mesmo caminho e outro SHA-256 não
+    substitui o visto primeiro (o conflito aparece na comparação do gate).
+    O `inicio` vem da âncora anterior; só a primeira gravação o recebe (D39)."""
+    tent = {(r, t): sha for r, t, sha in (anterior["tentativas"] if anterior else [])}
+    for chave, sha in atuais.items():
+        if tent.setdefault(chave, sha) != sha:
+            raise Falha(EXIT_CORROMPIDO, f"a tentativa r{chave[0]}t{chave[1]} ancorada tem outro conteúdo")
+    pares = sorted((r, t, sha) for (r, t), sha in tent.items())
+    maior = max(tent) if tent else None
+    pont = {c: sh for c, sh in ((anterior or {}).get("ponteiros") or [])}
+    for p in ponteiros or []:
+        pont.setdefault(p["caminho"], p["sha256"])
+    antigo = (anterior or {}).get("tip")
+    return {"kind": "review_ancora", "version": 1, "issue": issue, "serie": serie, "fonte": destino,
+            "maior": {"rodada": maior[0], "tentativa": maior[1]} if maior else None,
+            "envelopes": len(pares), "tentativas": [list(p) for p in pares],
+            "sha256_conjunto": _sha_conjunto(pares),
+            "ponteiros": [[c, sh] for c, sh in sorted(pont.items())],
+            "tip": _tip_avanca(raiz, antigo, tip) if raiz else (tip if tip is not None else antigo),
+            "inicio": inicio_da_ancora(anterior) if anterior else (inicio or INICIO_SEM_PROVA)}
+
+
+def atualizar_ancora(raiz, issue, serie, destino, envs, tip=None, ponteiros=None, inicio=None):
+    """Grava a âncora da série (só o store escreve). Leitura, união e gravação
+    dentro da trava da série (D26); a gravação é uma substituição atômica."""
+    with trava_serie(raiz, issue, serie):
+        anterior, _ = ler_ancora(raiz, issue, serie, destino)
+        atuais = {_chave(e): sha256_hex(canonico(e)) for e in envs}
+        nova = _montar_ancora(issue, serie, destino, atuais, anterior, tip, ponteiros, raiz, inicio)
+        _exigir_trava(raiz, issue, serie)
+        fd = _abrir_dir_seguro(raiz, ["fabrica", "revisoes"])
+        try:
+            _gravar_atomico(fd, _nome_ancora(issue, serie, destino), canonico(nova))
+        finally:
+            os.close(fd)
+        return nova
+
+
+def ler_reservas(raiz, issue, serie):
+    """Reservas da série. Arquivo fora do formato: corrompido."""
+    fd = _abrir_dir_seguro(raiz, ["fabrica", "revisoes", f"issue-{issue}", f"serie-{codificar_serie(serie)}",
+                                  "reservas"])
+    try:
+        saida = []
+        for nome in sorted(os.listdir(fd)):
+            if not nome.endswith(".json") or nome.startswith("."):
+                continue
+            dados = ler_relativo(fd, nome, MAX_OBJETO)
+            erros = Erros()
+            try:
+                res = carregar_bytes(dados, MAX_OBJETO)
+                checar(res, RESERVA, "reserva", erros)
+            except ErroJson:
+                erros.add("json", "reserva ilegível")
+            if erros or res.get("version") != 1 or res["nonce"] + ".json" != nome \
+                    or res["issue"] != issue or res["serie"] != serie:
+                raise Falha(EXIT_CORROMPIDO, f"reserva fora do formato: {nome}")
+            saida.append(res)
+        return saida
+    finally:
+        os.close(fd)
+
+
+# ---------------------------------------------------------------------------
+# Reservas e máquina de estados (D13 da SPEC-262, D14 da SPEC-134)
+#
+#   reservada -> lancada -> concluida -> persistindo -> persistida -> fechada
+#   qualquer estado aberto -> abandonada (só `store reconcile`)
+#
+# Toda mudança acontece dentro da trava da série, com substituição atômica do
+# arquivo da reserva. Repetir o estado atual é um no-op; pular, voltar ou sair
+# de `fechada` e `abandonada` é erro (EXIT_CONFLITO). Uma interrupção deixa a
+# reserva no último estado gravado, sempre aberto (pendente), então nunca
+# restaura uma autorização anterior. Arquivos laterais, fora do formato fixado
+# da reserva: `<nonce>.bruto` (SHA-256 do bruto custodiado) e `<nonce>.motivo`.
+# ---------------------------------------------------------------------------
+
+ORDEM_RESERVA = ("reservada", "lancada", "concluida", "persistindo", "persistida", "fechada")
+RE_NONCE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _dir_reservas(raiz, issue, serie):
+    return _abrir_dir_seguro(raiz, ["fabrica", "revisoes", f"issue-{issue}",
+                                    f"serie-{codificar_serie(serie)}", "reservas"])
+
+
+def _agora_utc():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _ler_lateral(raiz, issue, serie, nome):
+    fd = _dir_reservas(raiz, issue, serie)
+    try:
+        dados = ler_relativo(fd, nome, 4096)
+    finally:
+        os.close(fd)
+    return dados.decode("utf-8", "replace").strip() if dados is not None else None
+
+
+def _gravar_lateral(raiz, issue, serie, nome, texto):
+    """Escrita exclusiva e idempotente; conteúdo diferente é conflito."""
+    _exigir_trava(raiz, issue, serie)
+    fd = _dir_reservas(raiz, issue, serie)
+    try:
+        escrever_exclusivo(fd, nome, (texto + "\n").encode())
+    finally:
+        os.close(fd)
+
+
+def reserva_por_nonce(raiz, issue, serie, nonce):
+    if not RE_NONCE.match(nonce or ""):
+        raise Falha(EXIT_USO, "nonce deve ter 32 hexadecimais minúsculos")
+    for r in ler_reservas(raiz, issue, serie):
+        if r["nonce"] == nonce:
+            return r
+    raise Falha(EXIT_USO, f"não há reserva {nonce} na série")
+
+
+def _transitar(raiz, res, novo, envelope_sha256=None):
+    """Uma transição da tabela de D13, dentro da trava. Devolve a reserva."""
+    atual = res["estado"]
+    if atual == novo:
+        if envelope_sha256 and res.get("envelope_sha256") not in (None, envelope_sha256):
+            raise Falha(EXIT_CONFLITO, "a reserva já aponta para outro envelope")
+        return res
+    if novo == "abandonada":
+        ok = atual in RESERVA_ABERTA
+    else:
+        ok = atual in ORDEM_RESERVA and novo in ORDEM_RESERVA \
+            and ORDEM_RESERVA.index(novo) == ORDEM_RESERVA.index(atual) + 1
+    if not ok:
+        raise Falha(EXIT_CONFLITO, f"transição inválida da reserva: {atual} -> {novo}")
+    nova = dict(res, estado=novo)
+    if novo == "lancada":
+        nova["lancada_em"] = _agora_utc()
+    if envelope_sha256:
+        if res.get("envelope_sha256") not in (None, envelope_sha256):
+            raise Falha(EXIT_CONFLITO, "a reserva já aponta para outro envelope")
+        nova["envelope_sha256"] = envelope_sha256
+    _exigir_trava(raiz, res["issue"], res["serie"])
+    fd = _dir_reservas(raiz, res["issue"], res["serie"])
+    try:
+        _gravar_atomico(fd, f"{res['nonce']}.json", canonico(nova))
+    finally:
+        os.close(fd)
+    _falha_injetada(f"reserva-apos-{novo}")
+    return nova
+
+
+def _avancar(raiz, res, alvo, envelope_sha256=None):
+    """Passo do `put`: avança até `alvo`; se a reserva já está nele ou além (repetição
+    idempotente), só confere que o envelope declarado é o mesmo."""
+    if ORDEM_RESERVA.index(res["estado"]) >= ORDEM_RESERVA.index(alvo):
+        if envelope_sha256 and res.get("envelope_sha256") not in (None, envelope_sha256):
+            raise Falha(EXIT_CONFLITO, "a reserva já aponta para outro envelope")
+        return res
+    return _transitar(raiz, res, alvo, envelope_sha256)
+
+
+def _proxima_tentativa(envs, reservas, rodada):
+    return max([e["tentativa"] for e in envs if e["rodada"] == rodada]
+               + [r["tentativa"] for r in reservas if r["rodada"] == rodada], default=0) + 1
+
+
+def _envelopes_para_reserva(raiz, remoto, issue, serie):
+    if remoto:
+        _, _, _, arquivos = abrir_remoto(raiz, remoto)
+        return envelopes_da_serie(arquivos, issue, serie)
+    return ler_locais(raiz, issue, serie)
+
+
+def reservar(raiz, entrada, remoto=None):
+    """`store reserve`: aloca a tentativa com escrita exclusiva e grava `reservada`."""
+    issue, serie, rodada = entrada["issue"], entrada["serie"], entrada["rodada"]
+    with trava_serie(raiz, issue, serie):
+        ler_ancora(raiz, issue, serie, destino_local(validar_remoto(remoto) if remoto else None))
+        envs = _envelopes_para_reserva(raiz, remoto, issue, serie)
+        reservas = ler_reservas(raiz, issue, serie)
+        _conferir_serie(envs)
+        nonce = entrada.get("nonce") or os.urandom(16).hex()
+        if any(r["nonce"] == nonce for r in reservas):
+            raise Falha(EXIT_CONFLITO, "já existe uma reserva com este nonce (use --retomar)")
+        if any(e["projeto"] != entrada["projeto"] for e in envs):
+            raise Falha(EXIT_CONFLITO, "a série pertence a outro projeto")
+        if lacuna_de_rodadas(envs, rodada):
+            raise Falha(EXIT_CONFLITO, f"lacuna nas rodadas: {lacuna_de_rodadas(envs, rodada)}")
+        if envs and rodada < max(e["rodada"] for e in envs):
+            raise Falha(EXIT_CONFLITO, f"rodada {rodada} abaixo da maior já guardada")
+        proxima = _proxima_tentativa(envs, reservas, rodada)
+        pedida = entrada.get("tentativa")
+        if pedida is not None and (any(_chave(e) == (rodada, pedida) for e in envs)
+                                   or any((r["rodada"], r["tentativa"]) == (rodada, pedida) for r in reservas)):
+            raise Falha(EXIT_CONFLITO, f"a tentativa r{rodada}t{pedida} já foi reservada ou guardada")
+        abertas = [r for r in reservas if r["estado"] in RESERVA_ABERTA]
+        if abertas:
+            raise Falha(EXIT_PENDENTE, f"reserva aberta ({abertas[0]['nonce']}): só a reconciliação a fecha")
+        if pedida is not None and pedida != proxima:
+            raise Falha(EXIT_CONFLITO, f"a próxima tentativa da rodada {rodada} é {proxima}, não {pedida}")
+        if proxima > 999:
+            raise Falha(EXIT_LIMITE, "tentativas demais na rodada")
+        res = {"kind": "review_reserva", "version": 1, "nonce": nonce, "issue": issue, "serie": serie,
+               "rodada": rodada, "tentativa": proxima, "estado": "reservada", "envelope_sha256": None}
+        _exigir_trava(raiz, issue, serie)
+        fd = _dir_reservas(raiz, issue, serie)
+        try:
+            escrever_exclusivo(fd, f"{nonce}.json", canonico(res))
+        finally:
+            os.close(fd)
+        _falha_injetada("reserva-apos-reservada")
+        return res
+
+
+def _custodiar_bruto(raiz, issue, serie, nonce, bruto):
+    """Copia o bruto para a custódia local (nunca enviado). Com padrão de segredo,
+    só o SHA-256 fica, marcado `segredo`: o bruto não é guardado (D17) e o `put`
+    recebe o bruto de novo para registrar a recusa."""
+    sha = sha256_hex(bruto)
+    segredo = bool(SEGREDOS.search(bruto.decode("utf-8", "replace")))
+    if not segredo:
+        guardar_bruto(raiz, {"issue": issue, "sha256_bruto": sha}, bruto)
+    _falha_injetada("reserva-apos-bruto")
+    _gravar_lateral(raiz, issue, serie, f"{nonce}.bruto", f"{sha} segredo" if segredo else sha)
+    return sha
+
+
+def bruto_da_reserva(raiz, res):
+    """(sha, segredo, bytes|None) do bruto custodiado, ou None sem custódia."""
+    txt = _ler_lateral(raiz, res["issue"], res["serie"], f"{res['nonce']}.bruto")
+    if txt is None:
+        return None
+    sha, _, marca = txt.partition(" ")
+    if not RE_HEX64.match(sha):
+        raise Falha(EXIT_CORROMPIDO, "registro do bruto da reserva fora do formato")
+    if marca == "segredo":
+        return sha, True, None
+    fd = _abrir_dir_seguro(raiz, ["fabrica", "revisoes-brutos", f"issue-{res['issue']}"])
+    try:
+        dados = ler_relativo(fd, f"{sha}.bruto", MAX_BRUTO)
+    finally:
+        os.close(fd)
+    if dados is None or sha256_hex(dados) != sha:
+        raise Falha(EXIT_CORROMPIDO, "o bruto custodiado da reserva sumiu ou mudou")
+    return sha, False, dados
+
+
+# ---------------------------------------------------------------------------
+# Classificação e evidência de execução custodiadas na reserva (D38 e D40)
+#
+# Na passagem a `concluida`, as entradas da classificação já existem (o review_input
+# com a execução e a saída do `classify`). A custódia guarda, em arquivos laterais
+# fora do formato publicado da reserva e com escrita exclusiva:
+#   <nonce>.classificacao  classificação canônica e SHA-256, SHA-256 da entrada
+#                          canônica e o contexto (tentativas anteriores à reservada);
+#   <nonce>.execucao       a referência compacta da evidência de execução (D40).
+# O `put --reserva` usa o que foi custodiado, sem novo julgamento nem novo `classify`,
+# e recalcula a classificação sobre o contexto fixado (o hash prova só a custódia).
+# ---------------------------------------------------------------------------
+
+CAMPOS_CLASSIFICACAO_CUSTODIADA = {"kind", "version", "nonce", "issue", "serie", "rodada", "tentativa",
+                                   "entrada_sha256", "contexto", "classificacao", "classificacao_sha256"}
+
+
+def contexto_da_tentativa(envs, rodada, tentativa):
+    """Tentativas anteriores à `(rodada, tentativa)`, com o SHA-256 de cada envelope e do conjunto."""
+    pares = sorted((e["rodada"], e["tentativa"], sha256_hex(canonico(e))) for e in envs
+                   if _chave(e) < (rodada, tentativa))
+    return {"tentativas": [list(p) for p in pares], "sha256_conjunto": _sha_conjunto(pares)}
+
+
+def _ler_lateral_json(raiz, issue, serie, nome):
+    fd = _dir_reservas(raiz, issue, serie)
+    try:
+        dados = ler_relativo(fd, nome, MAX_OBJETO)
+    finally:
+        os.close(fd)
+    if dados is None:
+        return None
+    try:
+        return carregar_bytes(dados, MAX_OBJETO)
+    except ErroJson:
+        raise Falha(EXIT_CORROMPIDO, f"custódia ilegível: {nome}")
+
+
+def _gravar_lateral_json(raiz, issue, serie, nome, obj):
+    """Escrita exclusiva e idempotente (mesmo conteúdo canônico); diferente é conflito."""
+    _exigir_trava(raiz, issue, serie)
+    fd = _dir_reservas(raiz, issue, serie)
+    try:
+        escrever_exclusivo(fd, nome, canonico(obj))
+    finally:
+        os.close(fd)
+
+
+def ler_classificacao_custodiada(raiz, res):
+    """A classificação custodiada da reserva (D38), ou None se a reserva não tem. Adulterada,
+    incompleta ou de outra tentativa: corrompida (4), e a reserva fica aberta."""
+    doc = _ler_lateral_json(raiz, res["issue"], res["serie"], f"{res['nonce']}.classificacao")
+    if doc is None:
+        return None
+    ctx = doc.get("contexto") if isinstance(doc, dict) else None
+    try:
+        ok = (isinstance(doc, dict) and set(doc) == CAMPOS_CLASSIFICACAO_CUSTODIADA
+              and doc["kind"] == "review_classificacao_custodiada" and doc["version"] == 1
+              and all(doc[k] == res[k] for k in ("nonce", "issue", "serie", "rodada", "tentativa"))
+              and isinstance(doc["entrada_sha256"], str) and bool(RE_HEX64.match(doc["entrada_sha256"]))
+              and isinstance(ctx, dict) and set(ctx) == {"tentativas", "sha256_conjunto"}
+              and isinstance(ctx["tentativas"], list)
+              and all(isinstance(t, list) and len(t) == 3 and isinstance(t[0], int) and isinstance(t[1], int)
+                      and isinstance(t[2], str) for t in ctx["tentativas"])
+              and ctx["sha256_conjunto"] == _sha_conjunto([tuple(t) for t in ctx["tentativas"]])
+              and isinstance(doc["classificacao"], dict)
+              and doc["classificacao_sha256"] == sha256_hex(canonico(doc["classificacao"])))
+    except (TypeError, ValueError):
+        ok = False
+    if not ok:
+        raise Falha(EXIT_CORROMPIDO, "a classificação custodiada da reserva está adulterada, incompleta "
+                                     "ou é de outra tentativa")
+    return doc
+
+
+def ler_execucao_custodiada(raiz, res):
+    """A referência da evidência de execução custodiada (D40), ou None. Fora do formato ou de
+    outra tentativa: corrompida (4)."""
+    doc = _ler_lateral_json(raiz, res["issue"], res["serie"], f"{res['nonce']}.execucao")
+    if doc is None:
+        return None
+    ref = doc.get("referencia") if isinstance(doc, dict) else None
+    erros = Erros()
+    if isinstance(ref, dict):
+        checar(ref, EVIDENCIA_EXECUCAO, "referencia", erros)
+    ok = (isinstance(doc, dict) and set(doc) == {"kind", "version", "referencia"}
+          and doc["kind"] == "review_execucao_custodiada" and doc["version"] == 1
+          and isinstance(ref, dict) and not erros
+          and (ref["nonce"], ref["rodada"], ref["tentativa"]) == (res["nonce"], res["rodada"], res["tentativa"]))
+    if not ok:
+        raise Falha(EXIT_CORROMPIDO, "a evidência de execução custodiada da reserva está adulterada, incompleta "
+                                     "ou é de outra tentativa")
+    return ref
+
+
+def _custodias_da_conclusao(raiz, res, bruto, entrada, classificacao, execucao, remoto):
+    """Monta (sem gravar) os arquivos laterais de D38 e D40. Tudo é conferido antes da primeira
+    escrita: uma recusa não deixa custódia parcial nova."""
+    docs, ref = [], None
+    if execucao is not None:
+        ref = referencia_evidencia(execucao, res)
+        if ref is None:
+            raise Falha(EXIT_CONFLITO, "a evidência de execução não é desta reserva (nonce) ou está fora do formato")
+        if ref["bruto_sha256"] is not None and ref["bruto_sha256"] != sha256_hex(bruto):
+            raise Falha(EXIT_CONFLITO, "a evidência de execução cita outro bruto que o custodiado")
+        docs.append((f"{res['nonce']}.execucao", {"kind": "review_execucao_custodiada", "version": 1,
+                                                    "referencia": ref}))
+    if classificacao is not None:
+        if entrada is None:
+            raise Falha(EXIT_USO, "--classificacao na custódia exige --entrada")
+        if (entrada["issue"], entrada["serie"], entrada["rodada"]) != (res["issue"], res["serie"], res["rodada"]) \
+                or entrada.get("tentativa") not in (None, res["tentativa"]) \
+                or entrada.get("nonce") not in (None, res["nonce"]):
+            raise Falha(EXIT_CONFLITO, "a entrada não corresponde à reserva (série, rodada, tentativa ou nonce)")
+        ev = (entrada.get("execucao") or {}).get("evidencia")
+        if (ref is not None or ev is not None) and canonico(ev) != canonico(ref):
+            raise Falha(EXIT_CONFLITO, "a referência da evidência de execução da entrada difere da custodiada")
+        envs = _envelopes_para_reserva(raiz, remoto, res["issue"], res["serie"])
+        docs.append((f"{res['nonce']}.classificacao", {
+            "kind": "review_classificacao_custodiada", "version": 1, "nonce": res["nonce"],
+            "issue": res["issue"], "serie": res["serie"], "rodada": res["rodada"], "tentativa": res["tentativa"],
+            "entrada_sha256": sha256_hex(canonico(entrada)),
+            "contexto": contexto_da_tentativa(envs, res["rodada"], res["tentativa"]),
+            "classificacao": classificacao, "classificacao_sha256": sha256_hex(canonico(classificacao))}))
+    return docs
+
+
+# ---------------------------------------------------------------------------
+# Tentativa inválida sem bruto (D43)
+#
+# A reserva `lancada` cujo `extract` não produziu bruto só passa a `concluida` com todas as
+# condições da D43: atribuição inequívoca, retorno positivo à sessão pai, artefato custodiado
+# e relido pelo mesmo leitor, candidato único, falha da lista fechada e recuperação idempotente.
+# A custódia guarda o bruto vazio, a referência D40 (`<nonce>.execucao`, com o SHA-256 do
+# artefato e sem bruto) e, fora do formato publicado, `<nonce>.artefato`: a cópia do artefato
+# nativo (0600, escrita exclusiva, nunca publicada). O motivo não é guardado: o `put --reserva`
+# relê a cópia pelo mesmo leitor e grava o envelope `malformado` com `execucao-sem-bruto`.
+# Sem alguma condição, a reserva fica `lancada` e só a reconciliação humana a fecha.
+# ---------------------------------------------------------------------------
+
+SHA256_VAZIO = hashlib.sha256(b"").hexdigest()
+_LEITOR_EXECUCAO = []
+
+
+def leitor_execucao():
+    """O módulo `review-execution.py` ao lado deste script: a D43 relê o artefato com o mesmo
+    leitor do `extract` (uma implementação só)."""
+    if not _LEITOR_EXECUCAO:
+        caminho = os.path.join(os.path.dirname(os.path.abspath(__file__)), "review-execution.py")
+        spec = importlib.util.spec_from_file_location("fabrica_review_execution", caminho)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _LEITOR_EXECUCAO.append(mod)
+    return _LEITOR_EXECUCAO[0]
+
+
+def _nao_d43(motivo):
+    return Falha(EXIT_PENDENTE, f"a D43 não se aplica: {motivo}; a reserva fica lancada e só a reconciliação a fecha")
+
+
+def verificar_d43(res, execucao, artefato):
+    """Confere as condições da D43 sobre a saída do `extract` e os bytes do artefato nativo.
+    Devolve o motivo. Execução de outro nonce ou que não é do `extract`: 3.
+    Qualquer condição ausente: 12, sem efeito."""
+    rx = leitor_execucao()
+    if not isinstance(execucao, dict) or execucao.get("kind") != "review_execucao":
+        raise Falha(EXIT_CONFLITO, "--execucao não é a saída do extract")
+    if execucao.get("nonce") != res["nonce"]:
+        raise Falha(EXIT_CONFLITO, "a execução é de outro nonce que o da reserva")
+    if execucao.get("harness") != "claude-code":
+        raise _nao_d43("a D43 vale só para o leitor do Claude Code")
+    if execucao.get("status") is not None:
+        raise _nao_d43("o status da execução não é null")
+    motivos = execucao.get("motivos")
+    if not (isinstance(motivos, list) and motivos and all(isinstance(m, str) for m in motivos)
+            and set(motivos) <= set(rx.MOTIVOS_SEM_BRUTO)):
+        raise _nao_d43("os motivos da execução não são só da lista fechada")
+    dims = execucao.get("dimensoes") if isinstance(execucao.get("dimensoes"), dict) else {}
+
+    def valor(nome):
+        d = dims.get(nome)
+        return d.get("valor") if isinstance(d, dict) else None
+
+    cust = valor("custodia") if isinstance(valor("custodia"), dict) else {}
+    sha_t = cust.get("sha256_transcricao")
+    if cust.get("sha256_bruto") is not None or not (isinstance(sha_t, str) and RE_HEX64.match(sha_t)):
+        raise _nao_d43("a execução não tem o hash do artefato, ou tem bruto")
+    agente, sessao, atrib = valor("identidade"), valor("sessao"), valor("reserva")
+    if not (isinstance(agente, str) and agente and isinstance(sessao, str) and sessao):
+        raise _nao_d43("atribuição ao agente ou à sessão não comprovada")
+    lanc = rx.instante(res.get("lancada_em"))
+    prim = rx.instante(atrib.get("primeiro_timestamp")) if isinstance(atrib, dict) else None
+    if not (isinstance(atrib, dict) and atrib.get("nonce") == res["nonce"] and lanc is not None
+            and atrib.get("lancada_em") == res["lancada_em"] and prim is not None and prim > lanc):
+        raise _nao_d43("atribuição à reserva lancada não comprovada")
+    uni, conc, trunc = valor("unicidade"), valor("conclusao"), valor("truncamento")
+    if not (isinstance(uni, dict) and uni.get("subagentes") == 1):
+        raise _nao_d43("candidato único não comprovado")
+    if not (isinstance(conc, dict) and conc.get("retorno_ao_pai") is True):
+        raise _nao_d43("sem encerramento positivo (retorno à sessão pai)")
+    if not (isinstance(trunc, dict) and trunc.get("artefato_truncado") is False):
+        raise _nao_d43("completude do artefato não comprovada")
+    if len(artefato) > MAX_BRUTO:
+        raise _nao_d43("artefato acima do limite da custódia")
+    if sha256_hex(artefato) != sha_t:
+        raise _nao_d43("o artefato informado não é o da execução (SHA-256 diferente)")
+    at = rx.atribuicao_do_artefato(artefato, res["nonce"])
+    if at is None or at["motivo"] is None or set(motivos) != {at["motivo"]} or at["agente"] != agente \
+            or at["sessao"] != sessao or at["primeiro_timestamp"] != atrib.get("primeiro_timestamp"):
+        raise _nao_d43("a releitura do artefato não reproduz a atribuição e o motivo da execução")
+    return at["motivo"]
+
+
+def _custodiar_artefato(raiz, issue, serie, nonce, artefato):
+    _exigir_trava(raiz, issue, serie)
+    fd = _dir_reservas(raiz, issue, serie)
+    try:
+        escrever_exclusivo(fd, f"{nonce}.artefato", artefato)
+    finally:
+        os.close(fd)
+    _falha_injetada("reserva-apos-artefato")
+
+
+def _artefato_custodiado(raiz, res):
+    fd = _dir_reservas(raiz, res["issue"], res["serie"])
+    try:
+        return ler_relativo(fd, f"{res['nonce']}.artefato", MAX_BRUTO)
+    finally:
+        os.close(fd)
+
+
+def ler_sem_bruto(raiz, res):
+    """O motivo da tentativa sem bruto da reserva (D43), ou None se ela não tem a cópia do
+    artefato. A cópia vale só com a referência D40 custodiada sem bruto e com o mesmo SHA-256,
+    e com a releitura pelo mesmo leitor reproduzindo uma falha da lista fechada; senão,
+    corrompida (4), e a reserva fica aberta."""
+    dados = _artefato_custodiado(raiz, res)
+    if dados is None:
+        return None
+    ref = ler_execucao_custodiada(raiz, res)
+    if ref is None or ref["bruto_sha256"] is not None or ref["artefato_sha256"] != sha256_hex(dados):
+        raise Falha(EXIT_CORROMPIDO, "a cópia custodiada do artefato não é a da evidência de execução da reserva")
+    at = leitor_execucao().atribuicao_do_artefato(dados, res["nonce"])
+    if at is None or at["motivo"] is None:
+        raise Falha(EXIT_CORROMPIDO, "a releitura da cópia custodiada não reproduz a tentativa sem bruto")
+    return at["motivo"]
+
+
+def marcar_reserva(raiz, issue, serie, nonce, estado, bruto=None, entrada=None, classificacao=None,
+                   execucao=None, remoto=None, artefato=None):
+    """`store reserve --marcar lancada|concluida`. Na passagem a `concluida`, custodia
+    também a classificação (D38) e a referência da evidência de execução (D40), se dadas.
+    Com `artefato` (`--sem-bruto`), é a passagem da D43: sem bruto, só com todas as condições."""
+    with trava_serie(raiz, issue, serie):
+        res = reserva_por_nonce(raiz, issue, serie, nonce)
+        extras = classificacao is not None or execucao is not None or artefato is not None
+        if extras and estado != "concluida":
+            raise Falha(EXIT_USO, "a classificação e a evidência de execução só são custodiadas em --marcar concluida")
+        if extras and res["estado"] not in ("lancada", "concluida"):
+            raise Falha(EXIT_CONFLITO, f"a custódia da classificação vale só antes do put (reserva {res['estado']})")
+        if estado == "concluida":
+            sem_bruto = artefato is not None
+            if sem_bruto:
+                if bruto is not None:
+                    raise Falha(EXIT_USO, "--sem-bruto não aceita --bruto")
+                if execucao is None or entrada is None or classificacao is None:
+                    raise Falha(EXIT_USO, "--sem-bruto exige --execucao, --artefato, --entrada e --classificacao")
+                verificar_d43(res, execucao, artefato)
+                bruto = b""
+            if bruto is None:
+                raise Falha(EXIT_USO, "--marcar concluida exige --bruto")
+            docs = _custodias_da_conclusao(raiz, res, bruto, entrada, classificacao, execucao, remoto)
+            if res["estado"] == "concluida" and sem_bruto != (ler_sem_bruto(raiz, res) is not None):
+                raise Falha(EXIT_CONFLITO, "a reserva já foi concluída de outro modo (com ou sem bruto)")
+            if not sem_bruto and _artefato_custodiado(raiz, res) is not None:
+                raise Falha(EXIT_CONFLITO, "a reserva já começou a passagem sem bruto (D43): repita-a ou reconcilie")
+            if sem_bruto:
+                _custodiar_artefato(raiz, issue, serie, nonce, artefato)
+            if res["estado"] == "lancada":
+                _custodiar_bruto(raiz, issue, serie, nonce, bruto)
+            elif res["estado"] == "concluida":
+                custodiado = bruto_da_reserva(raiz, res)
+                if custodiado is None or custodiado[0] != sha256_hex(bruto):
+                    raise Falha(EXIT_CONFLITO, "a reserva já tem outro bruto custodiado")
+            for nome, doc in docs:
+                _gravar_lateral_json(raiz, issue, serie, nome, doc)
+                _falha_injetada(f"reserva-apos-{nome.split('.')[-1]}")
+        return _transitar(raiz, res, estado)
+
+
+def retomar_reserva(raiz, issue, serie, nonce, artefato=None, bruto=None):
+    """`store reserve --retomar`: recuperação da tabela de D13. Devolve (reserva, ação, saída)."""
+    with trava_serie(raiz, issue, serie):
+        res = reserva_por_nonce(raiz, issue, serie, nonce)
+        est = res["estado"]
+        if est == "reservada":
+            return res, "lancar", EXIT_OK
+        if est == "lancada":
+            if artefato == "achado":
+                if bruto is None:
+                    raise Falha(EXIT_USO, "--artefato achado exige --bruto")
+                return marcar_reserva(raiz, issue, serie, nonce, "concluida", bruto), "put", EXIT_OK
+            return res, "reconciliar", EXIT_PENDENTE
+        if est == "concluida":
+            if bruto_da_reserva(raiz, res) is None:
+                raise Falha(EXIT_CORROMPIDO, "reserva concluida sem bruto custodiado")
+            return res, "put", EXIT_OK
+        if est in ("persistindo", "persistida"):
+            return res, "put", EXIT_OK
+        if est == "fechada":
+            return res, "nenhuma", EXIT_OK
+        raise Falha(EXIT_CONFLITO, "reserva abandonada: reserve de novo")
+
+
+def reconciliar(raiz, issue, serie, nonce, motivo):
+    """`store reconcile`: só fecha a reserva como `abandonada`. Não cria resultado,
+    não autoriza, não reinicia orçamento: nenhum envelope nem a âncora mudam; o
+    registro mínimo é a própria reserva, que entra nas transições do gate."""
+    if not motivo or len(motivo) > 500 or RE_CONTROLE_ESTRITO.search(motivo) or not motivo.strip():
+        raise Falha(EXIT_USO, "--motivo deve ter de 1 a 500 caracteres, sem controle")
+    if SEGREDOS.search(motivo):
+        raise Falha(EXIT_LIMITE, "o motivo contém um padrão de segredo")
+    with trava_serie(raiz, issue, serie):
+        res = reserva_por_nonce(raiz, issue, serie, nonce)
+        if res["estado"] == "fechada":
+            raise Falha(EXIT_CONFLITO, "a reserva já está fechada: não há o que reconciliar")
+        _gravar_lateral(raiz, issue, serie, f"{nonce}.motivo", motivo.strip())
+        return _transitar(raiz, res, "abandonada")
+
+
+def _conferir_serie(envs):
+    """Consistência interna da série lida (várias séries, PRs ou chaves repetidas)."""
+    series = {(e["projeto"]["repo_id"], e["issue"], e["serie"]) for e in envs}
+    if len(series) > 1:
+        raise Falha(EXIT_CORROMPIDO, "o histórico mistura séries diferentes")
+    prs = {e["pr"] for e in envs if e["pr"] is not None}
+    if len(prs) > 1:
+        raise Falha(EXIT_CORROMPIDO, "a série tem mais de um PR")
+    chaves = [_chave(e) for e in envs]
+    if len(set(chaves)) != len(chaves):
+        raise Falha(EXIT_CORROMPIDO, "tentativas repetidas no histórico")
+
+
+def _abrir_remoto_snapshot(raiz, url, tip_ancorado):
+    """Como `abrir_remoto`, mas devolve o estado em vez de falhar quando o tip
+    voltou para um ancestral (rollback: desatualizado) ou foi reescrito."""
+    real = validar_remoto(url)
+    trabalho = _repo_trabalho(raiz)
+    fd, visto = _tip_visto(raiz, real)
+    os.close(fd)
+    tip = buscar_remoto(trabalho, real)
+    estado = None
+    for ref in sorted({r for r in (visto, tip_ancorado) if r}):
+        if tip is None:
+            estado = "reescrito"
+        elif ref != tip:
+            if git_existe(trabalho, ref) and git_ancestral(trabalho, tip, ref) is True:
+                estado = estado or "desatualizado"
+            elif not git_existe(trabalho, ref) or git_ancestral(trabalho, ref, tip) is not True:
+                estado = "reescrito"
+    arquivos = verificar_cadeia(trabalho, tip)
+    if tip and estado is None:
+        _gravar_tip(raiz, trabalho, real, tip)
+    return real, tip, arquivos, estado
+
+
+def conferir_historico_ancorado(raiz, issue, serie, destino, envs, tip=None, remoto=False):
+    """Confere o histórico lido pelo `store put`, `get` e `latest` contra a âncora (D19),
+    com os mesmos estados do snapshot: tentativa ancorada ausente ou diferente é
+    `corrompido` (4); tip remoto atrás do ancorado, `desatualizado` (13); tip fora da
+    descendência, `reescrito` (8); histórico local sem âncora, `sem-ancora` (14). Um remoto
+    sem âncora local não é `sem-ancora` (o snapshot a cria: `ok-sem-ancora-previa`)."""
+    anc, _ = ler_ancora(raiz, issue, serie, destino)
+    if anc is None:
+        if envs and not remoto:
+            raise Falha(EXIT_SEM_ANCORA, "o histórico local não tem âncora: só o `store snapshot` a reconstrói")
+        return None
+    if remoto and anc.get("tip") and tip != anc["tip"]:
+        trabalho = _repo_trabalho(raiz)
+        if tip is None or not git_existe(trabalho, anc["tip"]):
+            raise Falha(EXIT_REESCRITO, "o tip remoto não contém o tip ancorado")
+        if git_ancestral(trabalho, tip, anc["tip"]) is True:
+            raise Falha(EXIT_DESATUALIZADO, "o remoto está atrás do tip ancorado (desatualizado)")
+        if git_ancestral(trabalho, anc["tip"], tip) is not True:
+            raise Falha(EXIT_REESCRITO, "o tip remoto não descende do tip ancorado")
+    atuais = {_chave(e): sha256_hex(canonico(e)) for e in envs}
+    ancorado = {(r, t): sha for r, t, sha in anc["tentativas"]}
+    maior = (anc["maior"]["rodada"], anc["maior"]["tentativa"]) if anc["maior"] else None
+    for chave, sha in ancorado.items():
+        if atuais.get(chave) != sha:
+            raise Falha(EXIT_CORROMPIDO, f"a tentativa ancorada r{chave[0]}t{chave[1]} falta ou foi alterada")
+    for chave in atuais:
+        if chave not in ancorado and maior and chave <= maior:
+            raise Falha(EXIT_CORROMPIDO, f"a tentativa r{chave[0]}t{chave[1]} está fora da âncora")
+    return anc
+
+
+def produzir_snapshot(raiz, issue, serie, remoto, saida):
+    with trava_serie(raiz, issue, serie):
+        return _produzir_snapshot(raiz, issue, serie, remoto, saida)
+
+
+def _produzir_snapshot(raiz, issue, serie, remoto, saida):
+    """`store snapshot` (dentro da trava da série, D26): lê o histórico da série (registro local ou remoto), confere
+    contra a âncora e as reservas, grava os envelopes e o manifesto em `saida` e
+    registra na custódia qual execução produziu o snapshot vigente. Devolve o manifesto."""
+    destino, tip, real, estados, motivos, envs = "local", None, None, set(), [], []
+    anc, anc_bytes = None, None
+    try:
+        if remoto:
+            real = validar_remoto(remoto)
+            destino = destino_local(real)
+        anc, anc_bytes = ler_ancora(raiz, issue, serie, destino)
+        if remoto:
+            real, tip, arquivos, est_remoto = _abrir_remoto_snapshot(raiz, remoto, (anc or {}).get("tip"))
+            if est_remoto:
+                estados.add(est_remoto)
+                motivos.append(f"remoto-{est_remoto}")
+            envs = envelopes_da_serie(arquivos, issue, serie)
+        else:
+            envs = ler_locais(raiz, issue, serie)
+        _conferir_serie(envs)
+    except Falha as f:
+        if f.codigo == EXIT_NAO_AUTORIZADO:
+            raise
+        estados.add({EXIT_CORROMPIDO: "corrompido", EXIT_REESCRITO: "reescrito"}.get(f.codigo, "inacessivel"))
+        motivos.append(f"leitura-{f.codigo}")
+        envs = []
+    atuais = {_chave(e): sha256_hex(canonico(e)) for e in envs}
+    pendente_abandonadas = []
+    reconciliadas = []
+    if not estados:
+        if anc is not None:
+            ancorado = {(r, t): sha for r, t, sha in anc["tentativas"]}
+            maior_anc = (anc["maior"]["rodada"], anc["maior"]["tentativa"]) if anc["maior"] else None
+            for chave, sha in ancorado.items():
+                if atuais.get(chave) != sha:
+                    estados.add("corrompido")
+                    motivos.append(f"ancorada-ausente-ou-diferente-r{chave[0]}t{chave[1]}")
+            for chave in atuais:
+                if chave not in ancorado and maior_anc and chave <= maior_anc:
+                    estados.add("corrompido")
+                    motivos.append(f"fora-da-ancora-r{chave[0]}t{chave[1]}")
+            if _sha_conjunto([(r, t, s) for (r, t), s in atuais.items()]) != anc["sha256_conjunto"] \
+                    and "corrompido" not in estados and not (set(atuais) - set(ancorado)):
+                estados.add("corrompido")
+                motivos.append("sha256-do-conjunto-diverge")
+        saida_envs, validos = revalidar_serie(envs)
+        if _por_rodada_ambiguo(saida_envs):
+            estados.add("ambiguo")
+        if lacuna_de_rodadas(envs):
+            estados.add("lacuna")
+        try:
+            reservas = ler_reservas(raiz, issue, serie)
+        except Falha:
+            estados.add("corrompido")
+            motivos.append("reserva-fora-do-formato")
+            reservas = []
+        if any(r["estado"] in RESERVA_ABERTA for r in reservas):
+            estados.add("pendente")
+        # reserva fechada com envelope declarado: o envelope precisa estar no histórico
+        for r in reservas:
+            if r["estado"] == "fechada" and r["envelope_sha256"] and r["envelope_sha256"] not in atuais.values():
+                estados.add("corrompido")
+                motivos.append(f"reserva-fechada-sem-envelope-{r['nonce'][:8]}")
+        # ponteiros já vistos (D21): cada um precisa ter o envelope, com o mesmo SHA-256
+        if anc is not None:
+            for caminho, sha in anc.get("ponteiros", []):
+                m = RE_PONTEIRO.search(caminho)
+                if not m:
+                    estados.add("corrompido")
+                    motivos.append("ponteiro-ancorado-fora-do-formato")
+                    continue
+                chave = (int(m.group(1) or m.group(3)), int(m.group(2) or m.group(4)))
+                if chave not in atuais:
+                    estados.add("corrompido")
+                    motivos.append(f"ponteiro-ancorado-sem-envelope-r{chave[0]}t{chave[1]}")
+                elif atuais[chave] != sha:
+                    estados.add("corrompido")
+                    motivos.append(f"ponteiro-ancorado-conflitante-r{chave[0]}t{chave[1]}")
+        pendente_abandonadas = sorted((r["rodada"], r["tentativa"]) for r in reservas if r["estado"] == "abandonada")
+        for r in sorted(reservas, key=lambda x: (x["rodada"], x["tentativa"])):
+            if r["estado"] == "abandonada":
+                reconciliadas.append({"nonce": r["nonce"], "rodada": r["rodada"], "tentativa": r["tentativa"],
+                                      "motivo": _ler_lateral(raiz, issue, serie, f"{r['nonce']}.motivo")})
+        if anc is None and envs:
+            if remoto and not estados:
+                anc = atualizar_ancora(raiz, issue, serie, destino, envs, tip, inicio=INICIO_SEM_PROVA)
+                anc_bytes = canonico(anc)
+                estados.add("ok-sem-ancora-previa")
+            else:
+                estados.add("sem-ancora")
+    estado = next((e for e in PRIORIDADE_ESTADO if e in estados), None)
+    if estado is None:
+        estado = "ok-sem-ancora-previa" if "ok-sem-ancora-previa" in estados else (
+            "ausente-comprovado" if not envs and anc is None else "ok")
+    if estado == "ok" and anc is not None and inicio_da_ancora(anc) != INICIO_COMPROVADO:
+        # D39: a âncora começou sem prova histórica; continua assim em toda leitura seguinte
+        estado = "ok-sem-ancora-previa"
+        motivos.append("ancora-inicial-sem-prova-historica")
+    # saída: pasta nova, só do dono
+    pai = os.path.dirname(os.path.abspath(saida)) or "/"
+    nome_saida = os.path.basename(os.path.abspath(saida))
+    fd = _abrir_dir_seguro(pai, [nome_saida])
+    try:
+        if os.listdir(fd):
+            raise Falha(EXIT_CONFLITO, "a pasta do snapshot já tem arquivos")
+        arquivos = {}
+        for e in sorted(envs, key=_chave):
+            dados = canonico(e)
+            escrever_exclusivo(fd, _nome_local(e), dados)
+            arquivos[_nome_local(e)] = sha256_hex(dados)
+        marca = max((_chave(e) for e in envs), default=None)
+        manifesto = {
+            "kind": "review_snapshot", "version": 1, "estado": estado, "motivos": sorted(set(motivos)),
+            "execucao": {"id": os.urandom(16).hex(), "produtor": "review-result.py store snapshot"},
+            "custodia": {"sha256": sha256_hex(os.path.realpath(raiz).encode())},
+            "issue": issue, "serie": serie, "fonte": destino, "tip": tip,
+            "remoto": {"url_sha256": sha256_hex(real.encode())} if real else None,
+            "marca_dagua": {"rodada": marca[0], "tentativa": marca[1]} if marca else None,
+            "arquivos": arquivos,
+            "sha256_conjunto": _sha_conjunto([(e["rodada"], e["tentativa"], arquivos[_nome_local(e)]) for e in envs]),
+            "ancora_vista": ({"sha256": sha256_hex(anc_bytes), "maior": anc["maior"], "tip": anc.get("tip"),
+                              "inicio": inicio_da_ancora(anc)} if anc is not None else None),
+            "abandonadas": [list(c) for c in pendente_abandonadas],
+            "reconciliadas": reconciliadas}
+        dados_m = canonico(manifesto)
+        escrever_exclusivo(fd, MANIFESTO, dados_m)
+    finally:
+        os.close(fd)
+    _exigir_trava(raiz, issue, serie)
+    fdr = _abrir_dir_seguro(raiz, ["fabrica", "revisoes"])
+    try:
+        _gravar_atomico(fdr, _nome_registro_snapshot(issue, serie, destino),
+                        canonico({"id": manifesto["execucao"]["id"], "sha256_manifesto": sha256_hex(dados_m)}))
+    finally:
+        os.close(fdr)
+    return manifesto
+
+
+def verificar_snapshot(pasta, custodia, entrada_ponteiros):
+    """Verificação do snapshot pelo gate (integridade e atualidade). Nunca lança:
+    todo erro de leitura vira código (P7). Devolve (verificacao, envelopes)."""
+    cod, envs, abandonadas = set(), [], []
+
+    def nao_verificado():
+        return {"codigos": cod | {"historico-nao-verificado"}, "abandonadas": abandonadas}, envs
+
+    try:
+        nomes = sorted(os.listdir(pasta))
+    except OSError:
+        return {"codigos": {"historico-inacessivel"}, "abandonadas": []}, []
+    # envelopes legíveis (mesmo com o snapshot suspeito, as outras etapas usam o que há)
+    brutos = {}
+    for nome in nomes:
+        if NOME_ARQUIVO.match(nome):
+            try:
+                with open(os.path.join(pasta, nome), "rb") as f:
+                    brutos[nome] = f.read(MAX_ENVELOPE + 1)
+                envs.append(carregar_envelope(brutos[nome]))
+            except (OSError, ErroJson):
+                cod.add("historico-corrompido")
+                brutos.setdefault(nome, b"")
+    try:
+        _conferir_serie(envs)
+    except Falha:
+        cod.add("historico-corrompido")
+    manifesto = None
+    if MANIFESTO not in nomes:
+        return nao_verificado()
+    try:
+        with open(os.path.join(pasta, MANIFESTO), "rb") as f:
+            dados_m = f.read(MAX_OBJETO + 1)
+        manifesto = carregar_bytes(dados_m, MAX_OBJETO)
+        ok = (isinstance(manifesto, dict) and manifesto.get("kind") == "review_snapshot"
+              and manifesto.get("version") == 1 and manifesto.get("estado") in ESTADOS_SNAPSHOT
+              and isinstance(manifesto.get("arquivos"), dict) and isinstance(manifesto.get("issue"), int)
+              and isinstance(manifesto.get("serie"), str) and isinstance(manifesto.get("execucao"), dict)
+              and isinstance(manifesto.get("custodia"), dict) and isinstance(manifesto["execucao"].get("id"), str))
+    except (OSError, ErroJson):
+        ok = False
+    if not ok:
+        cod.add("historico-corrompido")
+        return nao_verificado()
+    issue, serie, destino = manifesto["issue"], manifesto["serie"], manifesto.get("fonte") or "local"
+    # a custódia indicada é a do snapshot, e ele é o vigente dela (outra execução não vale)
+    try:
+        raiz = raiz_custodia(custodia)
+        if manifesto["custodia"].get("sha256") != sha256_hex(os.path.realpath(raiz).encode()):
+            return nao_verificado()
+        fdr = _abrir_dir_seguro(raiz, ["fabrica", "revisoes"])
+        try:
+            reg = ler_relativo(fdr, _nome_registro_snapshot(issue, serie, destino), MAX_OBJETO)
+        finally:
+            os.close(fdr)
+        reg = carregar_bytes(reg, MAX_OBJETO) if reg is not None else None
+    except (Falha, ErroJson, OSError):
+        return nao_verificado()
+    if not isinstance(reg, dict) or reg.get("id") != manifesto["execucao"]["id"]:
+        return nao_verificado()
+    if reg.get("sha256_manifesto") != sha256_hex(dados_m):
+        cod.add("historico-corrompido")
+    # manifesto contra os arquivos
+    esperado = manifesto["arquivos"]
+    if set(esperado) != set(brutos) or any(sha256_hex(brutos[n]) != h for n, h in esperado.items()):
+        cod.add("historico-corrompido")
+    extras = [n for n in nomes if n != MANIFESTO and not NOME_ARQUIVO.match(n)]
+    if extras:
+        cod.add("historico-corrompido")
+    pares = [(e["rodada"], e["tentativa"], esperado.get(_nome_local(e))) for e in envs]
+    if _sha_conjunto(pares) != manifesto.get("sha256_conjunto"):
+        cod.add("historico-corrompido")
+    abandonadas = [tuple(c) for c in manifesto.get("abandonadas") or []]
+    if manifesto["estado"] in CODIGO_DO_ESTADO:
+        cod.add(CODIGO_DO_ESTADO[manifesto["estado"]])
+    # a âncora atual contra a que o snapshot viu
+    try:
+        anc, anc_bytes = ler_ancora(raiz, issue, serie, destino)
+    except Falha:
+        cod.add("historico-corrompido")
+        anc = None
+        anc_bytes = None
+    vista = manifesto.get("ancora_vista")
+    marca = manifesto.get("marca_dagua")
+    if vista is None and anc is not None:
+        cod.add("historico-desatualizado" if manifesto["estado"] in ("ausente-comprovado", "sem-ancora")
+                else "historico-corrompido")
+    elif vista is not None and anc is None:
+        cod.add("historico-sem-ancora")
+    elif vista is not None and anc is not None and sha256_hex(anc_bytes) != vista.get("sha256"):
+        maior_atual = (anc["maior"]["rodada"], anc["maior"]["tentativa"]) if anc["maior"] else (0, 0)
+        maior_snap = (marca["rodada"], marca["tentativa"]) if marca else (0, 0)
+        if maior_atual >= maior_snap and anc["envelopes"] >= (len(envs)):
+            cod.add("historico-desatualizado")
+        else:
+            cod.add("historico-corrompido")
+    # ponteiros publicados (D12): todo ponteiro da série precisa estar no snapshot com o mesmo SHA-256
+    if entrada_ponteiros is None:
+        cod.add("historico-nao-verificado")
+    else:
+        # monotonia (D21): a observação nova nunca apaga nem contradiz a ancorada
+        atual_p = {}
+        for p in entrada_ponteiros:
+            if atual_p.setdefault(p["caminho"], p["sha256"]) != p["sha256"]:
+                cod.add("historico-corrompido")
+        for caminho, sha in (anc or {}).get("ponteiros", []):
+            if caminho not in atual_p or atual_p[caminho] != sha:
+                cod.add("historico-corrompido")
+        for p in entrada_ponteiros:
+            m = RE_PONTEIRO.search(p["caminho"])
+            if not m:
+                cod.add("historico-nao-verificado")
+                continue
+            r = int(m.group(1) or m.group(3))
+            t = int(m.group(2) or m.group(4))
+            achado = [h for n, h in esperado.items() if (NOME_ARQUIVO.match(n).group(1),
+                      NOME_ARQUIVO.match(n).group(2)) == (f"{r:03d}", f"{t:03d}")]
+            if not achado or achado[0] != p["sha256"]:
+                cod.add("historico-sem-ancora" if manifesto["estado"] == "ausente-comprovado"
+                        else "historico-corrompido")
+    return {"codigos": cod, "abandonadas": abandonadas}, envs
 
 
 # ---------------------------------------------------------------------------
@@ -2397,7 +4662,14 @@ def cmd_validate(a):
         if not ok_ant:
             print("invalido: ref-reaproveitada o anterior informado não é um resultado válido")
             return EXIT_INVALIDO
-    erros, _ = validar_resultado(rr, entrada, anterior, a.fase)
+    erros, estrutural = validar_resultado(rr, entrada, anterior, a.fase)
+    if a.classificacao and estrutural:
+        try:
+            classif = carregar_arquivo(a.classificacao, MAX_OBJETO)
+        except ErroJson as e:
+            raise Falha(EXIT_INVALIDO, f"classificacao: {e.codigo} {e.detalhe}")
+        for d in conferir_classificacao(rr, classif):
+            erros.add("classificacao", d)
     if erros:
         for c, d in erros.itens:
             print(f"invalido: {c} {d}")
@@ -2423,25 +4695,91 @@ def cmd_classify(a):
 
 
 def cmd_gate(a):
+    if a.catalogo:
+        print(json.dumps(catalogo(), ensure_ascii=False, indent=2))
+        return EXIT_OK
+    if not (a.resultado and a.entrada) or bool(a.snapshot) == bool(a.historico) \
+            or (a.snapshot and not a.custodia):
+        say("gate exige --resultado, --entrada e (--snapshot com --custodia | --historico), ou --catalogo")
+        return EXIT_USO
     env = _ler_envelope_arquivo(a.resultado)
     entrada = _ler_entrada(a.entrada)
-    envs = carregar_historico(a.historico)
-    print(json.dumps(avaliar_gate(env, entrada, envs, a.repo), ensure_ascii=False, indent=2))
+    try:
+        if a.snapshot:
+            verif, envs = verificar_snapshot(a.snapshot, a.custodia, entrada.get("ponteiros_publicados"))
+        else:
+            verif = None
+            try:
+                envs = carregar_historico(a.historico)
+            except Falha as f:
+                # erro de leitura do histórico antigo vira código (P7): nada autoriza
+                envs = []
+                verif = {"codigos": {"historico-nao-verificado", {EXIT_INACESSIVEL: "historico-inacessivel"}.get(
+                    f.codigo, "historico-corrompido")}, "abandonadas": []}
+        res = avaliar_gate(env, entrada, envs, a.repo, verif)
+    except Exception as e:  # noqa: BLE001  falha fechada: nunca uma exceção sem tratamento
+        say(f"erro interno do gate ({type(e).__name__}); não autorizado")
+        return EXIT_GIT
+    # vinculação com o decide (262.3): o SHA-256 canônico da entrada que este gate avaliou;
+    # o decide só aceita o gate da mesma entrada que ele recebe
+    res["entrada_sha256"] = sha256_hex(canonico(entrada))
+    print(json.dumps(res, ensure_ascii=False, indent=2))
     return EXIT_OK
 
 
 def cmd_render(a):
+    privado = contexto_privado(a.politica)
+    if bool(a.snapshot) != bool(a.custodia):
+        raise Falha(EXIT_USO, "--snapshot e --custodia vão juntos")
+    if a.corpo and not a.snapshot:
+        raise Falha(EXIT_USO, "--corpo exige --snapshot e --custodia")
     try:
-        obj = carregar_arquivo(a.arquivo, MAX_ENVELOPE)
+        with open(a.arquivo, "rb") as f:
+            dados = f.read(MAX_ENVELOPE + 1)
+    except OSError as e:
+        raise Falha(EXIT_USO, f"não consegui ler o arquivo: {mensagem_segura(e.strerror)}")
+    # as mensagens de erro só levam códigos: nunca o conteúdo do arquivo (D17)
+    try:
+        obj = carregar_bytes(dados, MAX_ENVELOPE)
     except ErroJson as e:
-        raise Falha(EXIT_INVALIDO, f"{e.codigo} {e.detalhe}")
+        raise Falha(EXIT_INVALIDO, f"o arquivo não é um JSON válido ({_f_codigo(e.codigo)}); nada foi projetado")
+    if not isinstance(obj, dict):
+        raise Falha(EXIT_INVALIDO, "o JSON não é um objeto; nada foi projetado")
     if obj.get("kind") == "review_attempt":
-        obj = _ler_envelope_arquivo(a.arquivo)
+        try:
+            obj = carregar_envelope(dados)
+        except ErroJson as e:
+            raise Falha(EXIT_INVALIDO, f"envelope fora do formato ({_f_codigo(e.codigo)}); nada foi projetado")
     else:
         erros, ok = validar_resultado(obj, None, None, "coordenacao")
         if not ok:
-            raise Falha(EXIT_INVALIDO, f"resultado fora do esquema: {erros.codigos()}")
-    sys.stdout.write(projetar(obj))
+            raise Falha(EXIT_INVALIDO, "resultado fora do esquema: "
+                        + ", ".join(sorted({_f_codigo(c) for c in erros.codigos()})))
+    if not a.snapshot:
+        sys.stdout.write(projetar(obj, privado, None, a.detalhes))
+        return EXIT_OK
+    # D13: a reconciliação só sai de um snapshot verificado, e só para um envelope dele
+    if obj.get("kind") != "review_attempt":
+        raise Falha(EXIT_USO, "--snapshot projeta só um envelope do snapshot")
+    repo = obj["projeto"].get("repo") if isinstance(obj.get("projeto"), dict) else None
+    linhas = linhas_reconciliadas(reconciliadas_verificadas(a.snapshot, a.custodia, dados, obj), repo)
+    if a.corpo:
+        try:
+            with open(a.corpo, "rb") as f:
+                bruto_corpo = f.read(MAX_CORPO + 1)
+            if len(bruto_corpo) > MAX_CORPO:
+                raise Falha(EXIT_LIMITE, f"corpo acima de {MAX_CORPO} bytes; nada foi alterado")
+            corpo = bruto_corpo.decode("utf-8")
+        except OSError as e:
+            raise Falha(EXIT_USO, f"não consegui ler o corpo: {mensagem_segura(e.strerror)}")
+        except UnicodeDecodeError:
+            raise Falha(EXIT_USO, "o corpo não é UTF-8; nada foi alterado")
+        sys.stdout.write(reescrever_para_revisao(corpo, linhas))
+        return EXIT_OK
+    saida = projetar(obj, privado, None, a.detalhes)
+    if linhas:
+        saida += "\n**Para a sua revisão:**\n\n" + "\n".join(linhas) + "\n"
+    sys.stdout.write(saida)
     return EXIT_OK
 
 
@@ -2462,22 +4800,377 @@ def _politica(caminho):
         pol = carregar_arquivo(caminho, 64 * 1024)
     except ErroJson as e:
         raise Falha(EXIT_NAO_AUTORIZADO, f"política ilegível: {e.codigo}")
-    erros = Erros()
-    checar(pol, POLITICA, "politica", erros)
-    if erros or pol.get("publicar") is not True or pol.get("visibilidade") != "private":
-        raise Falha(EXIT_NAO_AUTORIZADO, "publicação não autorizada: exige publicar: true e visibilidade private")
-    return pol
+    return validar_politica_publicacao(pol)
 
 
 def _historico_store(raiz, a):
     """Lê a série do remoto (com --remoto) ou do registro local."""
     if a.remoto:
-        _, _, tip, arquivos = abrir_remoto(raiz, a.remoto)
-        return envelopes_da_serie(arquivos, a.issue, a.serie), tip
-    return ler_locais(raiz, a.issue, a.serie), None
+        real, _, tip, arquivos = abrir_remoto(raiz, a.remoto)
+        envs = envelopes_da_serie(arquivos, a.issue, a.serie)
+        conferir_historico_ancorado(raiz, a.issue, a.serie, destino_local(real), envs, tip, True)
+        return envs, tip
+    envs = ler_locais(raiz, a.issue, a.serie)
+    conferir_historico_ancorado(raiz, a.issue, a.serie, "local", envs)
+    return envs, None
 
 
-def _guardar_recusado(raiz, entrada, remoto, real, lacuna):
+# ---------------------------------------------------------------------------
+# Destino da série (D11, D17 da SPEC-262): onde a série nasceu e onde a tentativa vai
+#
+# Uma série continua no destino em que nasceu: o registro local (`local`) ou o remoto
+# (o espelho `origem-<hex>` guarda a numeração dele). As provas são só as que a custódia
+# já guarda: envelopes do registro local (conferidos contra a âncora), envelopes do
+# espelho, reservas e a leitura do remoto. Uma reserva não diz o destino (ela é da série);
+# a ausência de envelope não é ausência de histórico; a falha de leitura do remoto não
+# prova nada, nem presença nem ausência. A decisão não dá autoridade nem posse: ela só
+# escolhe onde a tentativa deste clone é registrada, e a dúvida interrompe ou restringe.
+# ---------------------------------------------------------------------------
+
+ORIGENS_SERIE = ("nova", "local", "local-sem-envelope", "remoto", "indeterminada", "conflito",
+                 "destino-incompativel", "pendente", "invalida")
+SITUACOES_REMOTO = ("ausente", "presente", "inacessivel", "invalido", "transporte-indisponivel", "recusado")
+FASES_DESTINO = ("historico", "reserva", "persistencia")
+RE_ESPELHO = re.compile(r"^origem-[0-9a-f]{16}$")
+
+
+def _estado_do_codigo(codigo):
+    return {EXIT_CORROMPIDO: "corrompido", EXIT_REESCRITO: "reescrito", EXIT_DESATUALIZADO: "desatualizado",
+            EXIT_SEM_ANCORA: "sem-ancora"}.get(codigo, "inacessivel")
+
+
+def _espelhos_da_serie(raiz, issue, serie):
+    """{destino: envelopes} de cada espelho `origem-<hex>` da série no registro local."""
+    fd = _abrir_dir_seguro(raiz, ["fabrica", "revisoes", f"issue-{issue}", f"serie-{codificar_serie(serie)}"])
+    try:
+        nomes = sorted(n for n in os.listdir(fd) if RE_ESPELHO.match(n))
+    finally:
+        os.close(fd)
+    return {n: ler_locais(raiz, issue, serie, n) for n in nomes}
+
+
+def ler_fatos_destino(raiz, issue, serie, url):
+    """Os fatos que decidem o destino (dentro da trava da série). Não reserva, não publica e não muda
+    âncora nem registro local; ler o origin passa por `abrir_remoto`, que só atualiza o cache de
+    observação dele na custódia (objetos e ref de trabalho buscados e o `remotos/<hash>.tip`, que só
+    anda para a frente e só serve para recusar rollback ou reescrita, nunca para autorizar)."""
+    fatos = {"local": {"envelopes": 0, "codigo": None}, "espelho": {"atual": 0, "outros": 0},
+             "reservas": {"total": 0, "abertas": 0}, "remoto": {"situacao": None, "codigo": None}}
+    with trava_serie(raiz, issue, serie):
+        real, envs_remoto = None, []
+        if not url or not (url.startswith("file://") or url.startswith("/")):
+            fatos["remoto"]["situacao"] = "transporte-indisponivel"
+        else:
+            try:
+                real = validar_remoto(url)
+                _, _, tip, arquivos = abrir_remoto(raiz, url)
+                envs_remoto = envelopes_da_serie(arquivos, issue, serie)
+                conferir_historico_ancorado(raiz, issue, serie, destino_local(real), envs_remoto, tip, True)
+                fatos["remoto"]["situacao"] = "presente" if envs_remoto else "ausente"
+            except Falha as f:
+                sit = {EXIT_NAO_AUTORIZADO: "recusado", EXIT_INACESSIVEL: "inacessivel",
+                       EXIT_GIT: "inacessivel"}.get(f.codigo, "invalido")
+                fatos["remoto"] = {"situacao": sit, "codigo": f.codigo}
+                if real is None and sit != "recusado":
+                    # o espelho deste origin tem a mesma chave do validar_remoto, mesmo sem acesso a ele
+                    real = os.path.realpath(url[len("file://"):] if url.startswith("file://") else url)
+        try:
+            locais = ler_locais(raiz, issue, serie)
+            conferir_historico_ancorado(raiz, issue, serie, "local", locais)
+            espelhos = _espelhos_da_serie(raiz, issue, serie)
+            reservas = ler_reservas(raiz, issue, serie)
+        except Falha as f:
+            fatos["local"]["codigo"] = f.codigo
+            return fatos
+        atual = destino_local(real) if real else None
+        fatos["local"]["envelopes"] = len(locais)
+        fatos["espelho"]["atual"] = len(espelhos.get(atual, []))
+        fatos["espelho"]["outros"] = sum(len(v) for k, v in espelhos.items() if k != atual)
+        fatos["reservas"]["total"] = len(reservas)
+        fatos["reservas"]["abertas"] = sum(1 for r in reservas if r["estado"] in RESERVA_ABERTA)
+        # reserva fechada com envelope declarado: o envelope precisa estar no registro local ou num espelho
+        guardados = {sha256_hex(canonico(e)) for e in locais + [e for v in espelhos.values() for e in v]}
+        if any(r["estado"] == "fechada" and r["envelope_sha256"] and r["envelope_sha256"] not in guardados
+               for r in reservas):
+            fatos["local"]["codigo"] = EXIT_CORROMPIDO
+    return fatos
+
+
+def origem_da_serie(fatos):
+    """Função pura: de onde a série é, pelos fatos. Só envelope prova destino; a reserva
+    sozinha prova histórico (a numeração continua) e não o destino."""
+    loc, esp, res, rem = fatos["local"], fatos["espelho"], fatos["reservas"], fatos["remoto"]["situacao"]
+    if loc["codigo"] is not None:
+        return "invalida"
+    if loc["envelopes"] and (esp["atual"] or esp["outros"] or rem == "presente"):
+        return "conflito"
+    if loc["envelopes"]:
+        return "local"
+    if esp["outros"]:
+        return "destino-incompativel"
+    if esp["atual"]:
+        # o remoto que perdeu a série que o espelho guarda não concorda com ele; sem leitura, vale o espelho
+        return "conflito" if rem == "ausente" else "remoto"
+    if res["abertas"]:
+        return "pendente"
+    if res["total"]:
+        if rem == "presente":
+            return "conflito"
+        return "indeterminada" if rem in ("inacessivel", "invalido") else "local-sem-envelope"
+    if rem == "presente":
+        return "remoto"
+    return "indeterminada" if rem in ("inacessivel", "invalido") else "nova"
+
+
+def classificar_politica(pol, config_existe):
+    """(classe, causa) da politica_publicacao resolvida: `nao-pedida`, `autorizada`,
+    `incompativel` ou `indeterminada` (D11: configuração presente e fora do formato, ou
+    visibilidade que o gh não informou)."""
+    if isinstance(pol, dict):
+        if pol.get("publicar") is not True:
+            return "nao-pedida", None
+        vis = pol.get("visibilidade")
+        if vis == "private":
+            return "autorizada", None
+        if vis == "desconhecida":
+            return "indeterminada", "visibilidade-desconhecida"
+        return "incompativel", "visibilidade-incompativel"
+    if config_existe:
+        return "indeterminada", "configuracao-ilegivel"
+    return "nao-pedida", None
+
+
+def _decisao(destino, remoto, politica, autoriza, diagnostico, estado=None, saida=EXIT_OK):
+    return {"destino": destino, "remoto": remoto, "politica": politica, "autoriza": autoriza,
+            "diagnostico": diagnostico, "estado": estado, "saida": saida}
+
+
+def decidir_destino(origem, fatos, url, classe=None, causa=None, anterior=None):
+    """Função pura. Sem política (preparação): o destino da leitura dos passos 1 e 2.
+    Com política (passo 3): o destino da tentativa. Com a decisão do passo 3 (`anterior`,
+    persistência): a mesma tentativa, que só pode trocar o remoto pelo registro local."""
+    rem = fatos["remoto"]["situacao"]
+    politica = "indeterminada" if classe == "indeterminada" else "ok"
+    autoriza = classe == "autorizada"
+    if origem in ("invalida", "conflito", "destino-incompativel", "pendente"):
+        estado, diag = {"invalida": (_estado_do_codigo(fatos["local"]["codigo"]), "custodia-invalida"),
+                        "conflito": ("ambiguo", "conflito-de-historico"),
+                        "destino-incompativel": ("ambiguo", "destino-incompativel"),
+                        "pendente": ("pendente", "reserva-aberta")}[origem]
+        return _decisao("interromper", None, politica, autoriza, diag, estado, SAIDA_DO_ESTADO[estado])
+    if classe is None:
+        return _decisao("remoto", url, politica, False, None) if origem == "remoto" \
+            else _decisao("local", None, politica, False, None)
+    if anterior is not None:
+        return _decidir_na_persistencia(origem, url, politica, autoriza, causa, anterior)
+    if origem == "remoto":
+        if autoriza:
+            return _decisao("remoto", url, politica, True, None)
+        return _decisao("interromper", None, politica, False, "serie-publicada-sem-autorizacao",
+                        None, EXIT_NAO_AUTORIZADO)
+    if origem in ("local", "local-sem-envelope"):
+        return _decisao("local", None, politica, autoriza, "serie-iniciada-no-registro-local" if autoriza else causa)
+    if origem == "nova":
+        if not autoriza:
+            return _decisao("local", None, politica, False, causa)
+        if rem == "ausente":
+            return _decisao("remoto", url, politica, True, None)
+        return _decisao("local", None, politica, True,
+                        "destino-recusado" if rem == "recusado" else "transporte-indisponivel")
+    # indeterminada: nem o registro local nem o remoto provam a origem
+    diag_remoto = "remoto-inacessivel" if rem == "inacessivel" else "remoto-invalido"
+    if autoriza:
+        codigo = fatos["remoto"]["codigo"]
+        estado = "inacessivel" if rem == "inacessivel" else _estado_do_codigo(codigo)
+        return _decisao("interromper", None, politica, True, diag_remoto, estado, SAIDA_DO_ESTADO[estado])
+    return _decisao("local", None, politica, False, causa or diag_remoto)
+
+
+def _decidir_na_persistencia(origem, url, politica, autoriza, causa, ant):
+    """A política da entrada do `put` só restringe: o remoto da tentativa vira registro
+    local quando a autorização caiu (série nova), a autorização nova não publica esta
+    tentativa, e a política indeterminada vale para o resto da rodada."""
+    diag, transicao = ant["diagnostico"], None
+    destino, remoto = ant["destino"], ant["remoto"]
+    if destino == "remoto" and origem != "remoto" and not autoriza:
+        destino, remoto, transicao = "local", None, "politica-revogada-na-rodada"
+    elif destino == "local" and autoriza and not ant["autoriza"]:
+        transicao = "politica-autorizada-na-rodada" if origem in ("nova", "indeterminada") \
+            else "serie-iniciada-no-registro-local"
+    if ant["politica"] == "indeterminada":
+        politica = "indeterminada"
+    elif politica == "indeterminada":
+        diag = causa
+    return _decisao(destino, remoto, politica, autoriza, transicao or diag)
+
+
+def _config_publicacao_existe(repo):
+    proc = subprocess.run(["git", "-C", repo, "cat-file", "-e", "origin/main:.fabrica/revisoes.json"],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env_git())
+    return proc.returncode == 0
+
+
+def _transporte_suportado(url):
+    """O único transporte de publicação desta versão: o remoto bare local (file:// ou caminho absoluto)."""
+    return isinstance(url, str) and (url.startswith("file://") or url.startswith("/"))
+
+
+# As saídas possíveis de `classificar_politica`: a decisão gravada na fase `reserva` saiu de uma delas.
+CLASSES_POLITICA = (("nao-pedida", None), ("autorizada", None), ("incompativel", "visibilidade-incompativel"),
+                    ("indeterminada", "configuracao-ilegivel"), ("indeterminada", "visibilidade-desconhecida"))
+# Estados em que o `put --reserva` aceita persistir (o mesmo conjunto que ele confere).
+RESERVA_PERSISTIVEL = ("concluida", "persistindo", "persistida", "fechada")
+
+
+def _contagem(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def _fatos_no_formato(fat):
+    loc, esp, res, rem = fat["local"], fat["espelho"], fat["reservas"], fat["remoto"]
+    return (_contagem(loc["envelopes"]) and (loc["codigo"] is None or _contagem(loc["codigo"]))
+            and _contagem(esp["atual"]) and _contagem(esp["outros"])
+            and _contagem(res["total"]) and _contagem(res["abertas"]) and res["abertas"] <= res["total"]
+            and rem["situacao"] in SITUACOES_REMOTO and (rem["codigo"] is None or _contagem(rem["codigo"])))
+
+
+def _incoerencia_da_decisao(d):
+    """As invariantes da decisão gravada, pela própria função de decisão (nenhuma regra nova):
+    local não tem remoto; remoto é o origin da preparação, num transporte suportado; a situação
+    do remoto bate com a URL lida; e a decisão é uma das que `decidir_destino` produz com estes
+    fatos (na fase `historico`, a sem política; na `reserva`, a de alguma classe de política).
+    Devolve o motivo da recusa, ou None."""
+    fat, dec, url = d["fatos"], d["decisao"], d["origem_url"]
+    if dec["destino"] == "local" and dec["remoto"] is not None:
+        return "decisão local com remoto"
+    if dec["destino"] == "remoto" and dec["remoto"] is None:
+        return "decisão remota sem remoto"
+    if dec["destino"] == "remoto" and (dec["remoto"] != url or not _transporte_suportado(url)):
+        return "decisão remota fora do origin da preparação ou num transporte que não publica"
+    if (fat["remoto"]["situacao"] == "transporte-indisponivel") == _transporte_suportado(url):
+        return "situação do remoto que não corresponde à URL do origin"
+    if d["fase"] == "historico":
+        possiveis = [decidir_destino(d["origem"], fat, url)]
+    else:
+        possiveis = [decidir_destino(d["origem"], fat, url, c, k) for c, k in CLASSES_POLITICA]
+    if dec not in possiveis:
+        return "decisão que estes fatos não produzem"
+    return None
+
+
+def _ler_saida_destino(caminho):
+    """A saída anterior do `store destino` (arquivo da sessão). Fora do formato, com campos
+    incompatíveis entre si, ou com a decisão interrompida: uso."""
+    try:
+        d = carregar_arquivo(caminho, MAX_OBJETO)
+    except ErroJson as e:
+        raise Falha(EXIT_USO, f"--fatos: {e.codigo}")
+    try:
+        fat, dec = d["fatos"], d["decisao"]
+        ok = (d["kind"] == "review_destino" and d["version"] == 1 and d["fase"] in ("historico", "reserva")
+              and _contagem(d["issue"]) and d["issue"] > 0 and isinstance(d["serie"], str) and d["serie"]
+              and (d["origem_url"] is None or isinstance(d["origem_url"], str))
+              and _fatos_no_formato(fat)
+              and d["origem"] in ORIGENS_SERIE and d["origem"] == origem_da_serie(fat)
+              and dec["destino"] in ("local", "remoto", "interromper") and dec["politica"] in ("ok", "indeterminada")
+              and isinstance(dec["autoriza"], bool) and (dec["remoto"] is None or isinstance(dec["remoto"], str)))
+        if ok and dec["destino"] == "interromper":
+            raise Falha(EXIT_USO, "--fatos: a decisão anterior interrompeu a rodada")
+        motivo = _incoerencia_da_decisao(d) if ok else None
+    except (KeyError, TypeError, AttributeError):
+        ok, motivo = False, None
+    if not ok:
+        raise Falha(EXIT_USO, "--fatos não é uma saída do store destino")
+    if motivo:
+        raise Falha(EXIT_USO, f"--fatos com campos incompatíveis: {motivo}")
+    return d
+
+
+def _vincular_contexto(d, a, raiz):
+    """O consumidor compara a saída anterior com o contexto que ele mesmo conhece, sem confiar
+    só no que o arquivo declara (nenhuma posse nova nem registro novo; um processo com o mesmo
+    UID que reescreve a custódia de forma coordenada continua fora do alcance):
+    - issue, série e origin: os da chamada (`--issue`, `--serie`, `--remoto`), iguais aos da preparação;
+    - fase: sem `--reserva` é o passo 3, que lê só a saída da preparação (`historico`); com
+      `--reserva` é a persistência, que lê só a saída do passo 3 (`reserva`);
+    - operação: as reservas da série na custódia. No passo 3 elas são as que a preparação contou
+      (nada foi reservado entre os dois); na persistência, a reserva do `--reserva` é a mais
+      recente da série, está num estado que o `put` persiste, e as outras são as que a
+      preparação contou. Fatos de outra operação (antes ou depois de outra reserva) não passam."""
+    issue, serie, fat = d["issue"], d["serie"], d["fatos"]["reservas"]
+    if a.issue != issue or a.serie != serie:
+        raise Falha(EXIT_USO, "--fatos de outra issue ou série: os fatos não são os desta chamada")
+    if (a.remoto or None) != d["origem_url"]:
+        raise Falha(EXIT_USO, "--fatos de outro origin: o --remoto difere do origin da preparação")
+    if a.reserva is None and d["fase"] != "historico":
+        raise Falha(EXIT_USO, "--fatos: o passo 3 lê a saída da preparação; a do passo 3 só vale na persistência, "
+                              "com --reserva")
+    if a.reserva is not None and d["fase"] != "reserva":
+        raise Falha(EXIT_USO, "--fatos: a persistência (--reserva) lê a saída do passo 3, não a da preparação")
+    reservas = ler_reservas(raiz, issue, serie)
+    if a.reserva is not None:
+        if not RE_NONCE.match(a.reserva):
+            raise Falha(EXIT_USO, "nonce deve ter 32 hexadecimais minúsculos")
+        propria = [r for r in reservas if r["nonce"] == a.reserva]
+        if not propria:
+            raise Falha(EXIT_USO, f"não há reserva {a.reserva} na série")
+        res = propria[0]
+        if res["estado"] not in RESERVA_PERSISTIVEL:
+            raise Falha(EXIT_USO, f"--reserva {a.reserva}: a reserva está {res['estado']}, fora da persistência")
+        reservas = [r for r in reservas if r["nonce"] != a.reserva]
+        if any((r["rodada"], r["tentativa"]) > (res["rodada"], res["tentativa"]) for r in reservas):
+            raise Falha(EXIT_USO, "--fatos de outra operação: a reserva não é a mais recente da série")
+    if len(reservas) != fat["total"] or sum(r["estado"] in RESERVA_ABERTA for r in reservas) != fat["abertas"]:
+        raise Falha(EXIT_USO, "--fatos de outra operação: as reservas da série não são as que a preparação contou")
+
+
+def _store_destino(a, raiz):
+    if a.fatos:
+        if not a.politica:
+            raise Falha(EXIT_USO, "store destino --fatos pede --politica")
+        ant = _ler_saida_destino(a.fatos)
+        _vincular_contexto(ant, a, raiz)
+        try:
+            pol = carregar_bytes(open(a.politica, "rb").read(MAX_OBJETO + 1), MAX_OBJETO)
+        except (OSError, ErroJson):
+            raise Falha(EXIT_USO, "--politica ilegível")
+        if pol is not None and not isinstance(pol, dict):
+            raise Falha(EXIT_USO, "--politica deve ser a politica_publicacao (objeto ou null)")
+        classe, causa = classificar_politica(pol, _config_publicacao_existe(a.repo))
+        issue, serie, url, fatos, origem = ant["issue"], ant["serie"], ant["origem_url"], ant["fatos"], ant["origem"]
+        fase = "reserva" if ant["fase"] == "historico" else "persistencia"
+        dec = decidir_destino(origem, fatos, url, classe, causa, ant["decisao"] if fase == "persistencia" else None)
+    else:
+        if a.issue is None or not a.serie:
+            raise Falha(EXIT_USO, "store destino pede --issue e --serie (ou --fatos)")
+        if a.reserva is not None:
+            raise Falha(EXIT_USO, "store destino --reserva só vale com --fatos (persistência)")
+        issue, serie, url, fase = a.issue, a.serie, a.remoto or None, "historico"
+        fatos = ler_fatos_destino(raiz, issue, serie, url)
+        origem = origem_da_serie(fatos)
+        dec = decidir_destino(origem, fatos, url)
+    print(json.dumps({"kind": "review_destino", "version": 1, "fase": fase, "issue": issue, "serie": serie,
+                      "origem_url": url, "origem": origem, "fatos": fatos, "decisao": dec},
+                     ensure_ascii=False, indent=2))
+    if dec["destino"] == "interromper":
+        print({"serie-publicada-sem-autorizacao": "a série já foi publicada no origin e a política resolvida não "
+               "autoriza publicar: o registro local não continua a série sem misturar as numerações; nada é "
+               "reservado nem publicado (11)",
+               "conflito-de-historico": "a série tem histórico em mais de um destino: nada escolhe um deles; os "
+               "registros ficam como estão",
+               "destino-incompativel": "a série foi publicada num remoto que não é o origin configurado: nada "
+               "continua a série em outro destino",
+               "reserva-aberta": "a série tem reserva aberta: só a recuperação da reserva ou a reconciliação "
+               "humana a fecha",
+               "custodia-invalida": "a custódia da série não passou na conferência",
+               "remoto-inacessivel": "a política autoriza publicar, mas o remoto não pôde ser lido: sem prova de "
+               "que a série não existe nele, nada é reservado",
+               "remoto-invalido": "a política autoriza publicar, mas o histórico do remoto não passou na "
+               "conferência: nada é reservado"}[dec["diagnostico"]], file=sys.stderr)
+    return dec["saida"]
+
+
+def _guardar_recusado(raiz, entrada, remoto, real, lacuna, tentativa=None, inicio=None):
     """Guarda só o registro mínimo (D12) e sai com 5. Sem identidades seguras,
     ou com lacuna, ou se a escrita falhar, nada é fabricado: o avanço fica
     bloqueado pela continuidade das rodadas até haver registro."""
@@ -2494,7 +5187,12 @@ def _guardar_recusado(raiz, entrada, remoto, real, lacuna):
                 rec = dict(rec, tentativa=pub["tentativa"])
                 res.update({"publicado": True, "tentativa": pub["tentativa"],
                             "idempotente": pub["idempotente"], "commit": pub["commit"]})
+            if tentativa and not remoto:
+                rec = dict(rec, tentativa=tentativa)
             gravado = guardar_local(raiz, rec, destino_local(real))
+            atualizar_ancora(raiz, rec["issue"], rec["serie"], destino_local(real),
+                             ler_locais(raiz, rec["issue"], rec["serie"], destino_local(real)),
+                             res.get("commit"), entrada.get("ponteiros_publicados"), inicio)
             res.update({"registrado": True, "tentativa": gravado["tentativa"],
                         "local": f"{destino_local(real)}/{_nome_local(gravado)}"})
         except Falha as f:
@@ -2503,58 +5201,274 @@ def _guardar_recusado(raiz, entrada, remoto, real, lacuna):
     print(json.dumps(res, ensure_ascii=False, indent=2))
     say("a tentativa contém um padrão de segredo; o conteúdo não foi guardado"
         + ("" if res["registrado"] else " e o registro mínimo também não"))
-    return EXIT_LIMITE
+    return EXIT_LIMITE, res
 
 
-def cmd_store(a):
-    raiz = raiz_custodia(a.custodia)
-    if a.acao == "put":
-        entrada = _ler_entrada(a.entrada)
-        publicar_remoto = bool(a.remoto)
-        real = None
+def _store_put(a, raiz):
+    entrada = _ler_entrada(a.entrada)
+    with trava_serie(raiz, entrada["issue"], entrada["serie"]):
+        return _store_put_travado(a, raiz, entrada)
+
+
+def _store_put_travado(a, raiz, entrada):
+    issue, serie = entrada["issue"], entrada["serie"]
+    publicar_remoto = bool(a.remoto)
+    real = None
+    if publicar_remoto:
+        real = validar_remoto(a.remoto)
+        _politica(a.politica)
+    elif a.politica:
+        raise Falha(EXIT_USO, "--politica só faz sentido com --remoto")
+    reserva = None
+    bruto = None
+    class_cust = None
+    sem_bruto = None
+    ev_exec = (entrada.get("execucao") or {}).get("evidencia")
+    if a.reserva:
+        reserva = reserva_por_nonce(raiz, issue, serie, a.reserva)
+        if reserva["rodada"] != entrada["rodada"] or entrada["tentativa"] not in (None, reserva["tentativa"]):
+            raise Falha(EXIT_CONFLITO, "a entrada não corresponde à rodada e à tentativa da reserva")
+        if reserva["estado"] not in ("concluida", "persistindo", "persistida", "fechada"):
+            raise Falha(EXIT_CONFLITO, f"transição inválida da reserva: {reserva['estado']} -> persistindo")
+        custodiado = bruto_da_reserva(raiz, reserva)
+        if custodiado is None:
+            raise Falha(EXIT_CORROMPIDO, "reserva sem bruto custodiado")
+        bruto = custodiado[2]
+        if a.bruto:
+            try:
+                with open(a.bruto, "rb") as f:
+                    dado = f.read(MAX_BRUTO + 1)
+            except OSError as e:
+                raise Falha(EXIT_USO, f"não consegui ler o bruto: {e.strerror}")
+            if sha256_hex(dado) != custodiado[0]:
+                raise Falha(EXIT_CONFLITO, "o bruto informado difere do custodiado na reserva")
+            bruto = dado
+        if bruto is None:  # bruto com segredo: não foi guardado, precisa vir de novo
+            raise Falha(EXIT_USO, "o bruto da reserva tem padrão de segredo e não foi guardado: informe --bruto")
+        # D43: a tentativa sem bruto vale só com o registro e a cópia do artefato conferidos
+        sem_bruto = ler_sem_bruto(raiz, reserva)
+        if sem_bruto is not None and custodiado[0] != SHA256_VAZIO:
+            raise Falha(EXIT_CORROMPIDO, "a tentativa sem bruto da reserva tem um bruto custodiado")
+        if sem_bruto is None and custodiado[0] == SHA256_VAZIO:
+            ref_sb = ler_execucao_custodiada(raiz, reserva)
+            if ref_sb is not None and ref_sb["bruto_sha256"] is None:
+                raise Falha(EXIT_CORROMPIDO, "a tentativa sem bruto da reserva perdeu a cópia custodiada do artefato")
+        # D40: a referência da evidência de execução da entrada é a custodiada na reserva
+        ref_exec = ler_execucao_custodiada(raiz, reserva)
+        if canonico(ref_exec) != canonico(ev_exec):
+            raise Falha(EXIT_CONFLITO, "a referência da evidência de execução da entrada difere da custodiada "
+                                       "na reserva" if ref_exec is not None else
+                        "a entrada cita uma evidência de execução que a reserva não custodiou")
+        # D38: a recuperação usa a classificação custodiada, ligada a esta entrada
+        class_cust = ler_classificacao_custodiada(raiz, reserva)
+        if class_cust is not None:
+            if sha256_hex(canonico(entrada)) != class_cust["entrada_sha256"]:
+                raise Falha(EXIT_CONFLITO, "a entrada difere da custodiada com a classificação da reserva")
+            if a.classificacao:
+                try:
+                    informada = carregar_arquivo(a.classificacao, MAX_OBJETO)
+                except ErroJson:
+                    informada = None
+                if canonico(informada) != canonico(class_cust["classificacao"]):
+                    raise Falha(EXIT_CONFLITO, "a --classificacao informada difere da custodiada na reserva")
+    else:
+        if ev_exec is not None:
+            raise Falha(EXIT_CONFLITO, "a entrada cita uma evidência de execução sem reserva que a custodie")
+        if not a.bruto:
+            raise Falha(EXIT_USO, "store put exige --entrada e --bruto")
+        if any(r["estado"] in RESERVA_ABERTA for r in ler_reservas(raiz, issue, serie)):
+            raise Falha(EXIT_PENDENTE, "há reserva aberta na série: só a reconciliação ou o put dela segue")
+        try:
+            with open(a.bruto, "rb") as f:
+                bruto = f.read(MAX_BRUTO + 1)
+        except OSError as e:
+            raise Falha(EXIT_USO, f"não consegui ler o bruto: {e.strerror}")
+    if len(bruto) > MAX_BRUTO:
+        raise Falha(EXIT_LIMITE, f"bruto acima de {MAX_BRUTO} bytes; nada foi guardado")
+    if publicar_remoto:
+        _, _, tip_remoto, arquivos = abrir_remoto(raiz, a.remoto)
+        envs = envelopes_da_serie(arquivos, issue, serie)
+        conferir_historico_ancorado(raiz, issue, serie, destino_local(real), envs, tip_remoto, True)
+    else:
+        envs = ler_locais(raiz, issue, serie)
+        if not _so_o_proprio_envelope(raiz, issue, serie, envs, reserva):
+            conferir_historico_ancorado(raiz, issue, serie, "local", envs)
+    lacuna = lacuna_de_rodadas(envs, entrada["rodada"])
+    # D39: a âncora criada por este put só começa comprovada se não havia histórico antes dele
+    # (o envelope desta própria reserva, gravado antes de uma interrupção, não conta)
+    proprio = (reserva or {}).get("envelope_sha256")
+    outros = [e for e in envs if not (proprio and sha256_hex(canonico(e)) == proprio)]
+    inicio = INICIO_COMPROVADO if not outros else INICIO_SEM_PROVA
+    saida, validos = revalidar_serie(envs)
+    try:
+        if lacuna:
+            # o segredo vem antes: a recusa por confidencialidade mantém a saída 5
+            if SEGREDOS.search(bruto.decode("utf-8", "replace")) or procurar_segredo(entrada):
+                raise SegredoEncontrado()
+            raise Falha(EXIT_CONFLITO, f"lacuna nas rodadas: {lacuna}; nada foi guardado")
+        ant = selecionar_anterior(saida, validos_antes(validos, entrada["rodada"]))
+        anterior_rr = ant["resultado"] if ant else None
+        classif = None
+        if class_cust is not None:
+            # D38: o contexto fixado na custódia; o histórico posterior à tentativa pode ter avançado
+            ctx = contexto_da_tentativa(envs, entrada["rodada"], reserva["tentativa"])
+            if ctx["sha256_conjunto"] != class_cust["contexto"]["sha256_conjunto"]:
+                raise Falha(EXIT_CORROMPIDO, "o histórico anterior à tentativa mudou desde a custódia da classificação")
+            classif = {"arquivo": class_cust["classificacao"], "repo": a.repo,
+                       "historico": [e for e in envs if _chave(e) < (entrada["rodada"], reserva["tentativa"])]}
+        elif a.classificacao:
+            # D22: o histórico daquele momento é o anterior à tentativa (a da reserva, ou a nova)
+            limite = (entrada["rodada"], reserva["tentativa"]) if reserva else (entrada["rodada"], 10**6)
+            try:
+                dado = carregar_arquivo(a.classificacao, MAX_OBJETO)
+            except ErroJson:
+                dado = None  # não é a saída do classify: a tentativa vira julgamento-invalido
+            classif = {"arquivo": dado, "repo": a.repo,
+                       "historico": [e for e in envs if _chave(e) < limite]}
+        env = construir_envelope(bruto, entrada, anterior_rr, a.parcial, publicar_remoto, classif, sem_bruto)
+    except SegredoEncontrado:
+        del bruto
+        if reserva:
+            reserva = _avancar(raiz, reserva, "persistindo")
+        codigo, rec = _guardar_recusado(raiz, entrada, a.remoto if publicar_remoto else None, real, lacuna,
+                                        reserva["tentativa"] if reserva else None, inicio)
+        if reserva and rec["registrado"] and rec.get("tentativa") == reserva["tentativa"]:
+            sha = _sha_registro_local(raiz, entrada, real, reserva["tentativa"])
+            if sha:
+                reserva = _avancar(raiz, reserva, "persistida", sha)
+                _avancar(raiz, reserva, "fechada", sha)
+        return codigo
+    guardar_bruto(raiz, env, bruto)
+    res = {"estado": env["estado"], "motivos": env["motivos"], "publicado": False}
+    if reserva:
+        t = reserva["tentativa"]
+        env = dict(env, tentativa=t)
+        sha_env = sha256_hex(canonico(env))
+        if envs and any(sha256_hex(canonico(dict(e, tentativa=0))) == sha256_hex(canonico(dict(env, tentativa=0)))
+                        and e["rodada"] == env["rodada"] and e["tentativa"] != t for e in envs):
+            raise Falha(EXIT_CONFLITO, "conteúdo idêntico a outra tentativa da rodada")
         if publicar_remoto:
-            real = validar_remoto(a.remoto)
-            _politica(a.politica)
-        elif a.politica:
-            raise Falha(EXIT_USO, "--politica só faz sentido com --remoto")
+            existente = any(_chave(e) == (env["rodada"], t) for e in envs)
+            if not existente and t != max((e["tentativa"] for e in envs if e["rodada"] == env["rodada"]), default=0) + 1:
+                raise Falha(EXIT_CONFLITO, "a tentativa reservada difere da próxima do remoto")
+        reserva = _avancar(raiz, reserva, "persistindo", sha_env)
+    if publicar_remoto:
+        pub = publicar(raiz, a.remoto, env)
+        if reserva and pub["tentativa"] != reserva["tentativa"]:
+            raise Falha(EXIT_CONFLITO, "o remoto alocou outra tentativa que a reservada")
+        env = dict(env, tentativa=pub["tentativa"])
+        res.update(pub)
+        res["publicado"] = True
+    gravado = guardar_local(raiz, env, destino_local(real))
+    if reserva and gravado["tentativa"] != reserva["tentativa"]:
+        raise Falha(EXIT_CONFLITO, "o envelope gravado tem outra tentativa que a reservada")
+    _falha_injetada("reserva-apos-envelope")
+    atualizar_ancora(raiz, issue, serie, destino_local(real), ler_locais(raiz, issue, serie, destino_local(real)),
+                     res.get("commit"), entrada.get("ponteiros_publicados"), inicio)
+    if reserva:
+        reserva = _avancar(raiz, reserva, "persistida", sha256_hex(canonico(gravado)))
+        reserva = _avancar(raiz, reserva, "fechada", sha256_hex(canonico(gravado)))
+        res["reserva"] = {"nonce": reserva["nonce"], "estado": reserva["estado"]}
+    res["tentativa"] = gravado["tentativa"]
+    res["local"] = f"{destino_local(real)}/{_nome_local(gravado)}"
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return EXIT_OK
+
+
+def _so_o_proprio_envelope(raiz, issue, serie, envs, reserva):
+    """D38: a interrupção entre a gravação do envelope e a da âncora, na primeira rodada, deixa
+    o histórico local só com o envelope da própria reserva e sem âncora. A recuperação desse
+    caso não é `sem-ancora`: o envelope é o declarado pela reserva em `persistindo`, e a âncora
+    nasce neste put. Qualquer outro envelope, ou uma âncora existente, segue a conferência."""
+    proprio = (reserva or {}).get("envelope_sha256")
+    if not proprio or reserva["estado"] not in ("persistindo", "persistida") or not envs:
+        return False
+    if ler_ancora(raiz, issue, serie, "local")[0] is not None:
+        return False
+    return all(sha256_hex(canonico(e)) == proprio and _chave(e) == (reserva["rodada"], reserva["tentativa"])
+               for e in envs)
+
+
+def _sha_registro_local(raiz, entrada, real, tentativa):
+    for e in ler_locais(raiz, entrada["issue"], entrada["serie"], destino_local(real)):
+        if _chave(e) == (entrada["rodada"], tentativa):
+            return sha256_hex(canonico(e))
+    return None
+
+
+def _store_reserva(a, raiz):
+    if a.acao == "reconcile":
+        res = reconciliar(raiz, a.issue, a.serie, a.nonce, a.motivo)
+        print(json.dumps({"nonce": res["nonce"], "estado": res["estado"], "rodada": res["rodada"],
+                          "tentativa": res["tentativa"]}, indent=2))
+        return EXIT_OK
+    bruto = None
+    if a.bruto:
         try:
             with open(a.bruto, "rb") as f:
                 bruto = f.read(MAX_BRUTO + 1)
         except OSError as e:
             raise Falha(EXIT_USO, f"não consegui ler o bruto: {e.strerror}")
         if len(bruto) > MAX_BRUTO:
-            raise Falha(EXIT_LIMITE, f"bruto acima de {MAX_BRUTO} bytes; nada foi guardado")
-        if publicar_remoto:
-            _, _, _, arquivos = abrir_remoto(raiz, a.remoto)
-            envs = envelopes_da_serie(arquivos, entrada["issue"], entrada["serie"])
-        else:
-            envs = ler_locais(raiz, entrada["issue"], entrada["serie"])
-        lacuna = lacuna_de_rodadas(envs, entrada["rodada"])
-        saida, validos = revalidar_serie(envs)
+            raise Falha(EXIT_LIMITE, f"bruto acima de {MAX_BRUTO} bytes")
+    artefato = None
+    if a.sem_bruto:
+        if a.marcar != "concluida" or a.retomar:
+            raise Falha(EXIT_USO, "--sem-bruto só vale com --marcar concluida")
+        if not a.artefato:
+            raise Falha(EXIT_USO, "--sem-bruto exige --artefato <transcrição>")
         try:
-            if lacuna:
-                # o segredo vem antes: a recusa por confidencialidade mantém a saída 5
-                if SEGREDOS.search(bruto.decode("utf-8", "replace")) or procurar_segredo(entrada):
-                    raise SegredoEncontrado()
-                raise Falha(EXIT_CONFLITO, f"lacuna nas rodadas: {lacuna}; nada foi guardado")
-            ant = selecionar_anterior(saida, validos_antes(validos, entrada["rodada"]))
-            anterior_rr = ant["resultado"] if ant else None
-            env = construir_envelope(bruto, entrada, anterior_rr, a.parcial, publicar_remoto)
-        except SegredoEncontrado:
-            del bruto
-            return _guardar_recusado(raiz, entrada, a.remoto if publicar_remoto else None, real, lacuna)
-        guardar_bruto(raiz, env, bruto)
-        res = {"estado": env["estado"], "motivos": env["motivos"], "publicado": False}
-        if publicar_remoto:
-            pub = publicar(raiz, a.remoto, env)
-            env = dict(env, tentativa=pub["tentativa"])
-            res.update(pub)
-            res["publicado"] = True
-        gravado = guardar_local(raiz, env, destino_local(real))
-        res["tentativa"] = gravado["tentativa"]
-        res["local"] = f"{destino_local(real)}/{_nome_local(gravado)}"
-        print(json.dumps(res, ensure_ascii=False, indent=2))
-        return EXIT_OK
+            with open(a.artefato, "rb") as f:
+                artefato = f.read(MAX_BRUTO + 1)
+        except OSError as e:
+            raise Falha(EXIT_PENDENTE, f"a D43 não se aplica: não consegui ler o artefato ({e.strerror}); "
+                                       "a reserva fica lancada e só a reconciliação a fecha")
+    elif a.artefato is not None and not (a.retomar and a.artefato in ("achado", "ausente", "ambiguo")):
+        raise Falha(EXIT_USO, "--artefato vale com --retomar (achado|ausente|ambiguo) ou com --sem-bruto")
+    if a.retomar:
+        res, acao, saida = retomar_reserva(raiz, a.issue, a.serie, a.nonce, a.artefato, bruto)
+    elif a.marcar:
+        entrada = _ler_entrada(a.entrada) if a.entrada else None
+        classificacao = execucao = None
+        if a.classificacao:
+            try:
+                classificacao = carregar_arquivo(a.classificacao, MAX_OBJETO)
+            except ErroJson as e:
+                raise Falha(EXIT_USO, f"--classificacao ilegível: {e.codigo}")
+            if not isinstance(classificacao, dict):
+                raise Falha(EXIT_USO, "--classificacao não é a saída do classify")
+        if a.execucao:
+            try:
+                execucao = carregar_arquivo(a.execucao, MAX_OBJETO)
+            except ErroJson as e:
+                raise Falha(EXIT_USO, f"--execucao ilegível: {e.codigo}")
+        res = marcar_reserva(raiz, a.issue, a.serie, a.nonce, a.marcar, bruto, entrada, classificacao,
+                             execucao, a.remoto, artefato)
+        acao, saida = "ok", EXIT_OK
+    else:
+        res, acao, saida = reservar(raiz, _ler_entrada(a.entrada), a.remoto), "lancar", EXIT_OK
+    # `arquivo` (aditivo): o caminho da reserva na custódia, que o `extract --reserva` lê
+    arquivo = os.path.join(raiz, "fabrica", "revisoes", f"issue-{res['issue']}",
+                           f"serie-{codificar_serie(res['serie'])}", "reservas", f"{res['nonce']}.json")
+    print(json.dumps({"nonce": res["nonce"], "estado": res["estado"], "rodada": res["rodada"],
+                      "tentativa": res["tentativa"], "acao": acao, "arquivo": arquivo}, ensure_ascii=False, indent=2))
+    return saida
+
+
+def cmd_store(a):
+    raiz = raiz_custodia(a.custodia)
+    if a.acao == "put":
+        return _store_put(a, raiz)
+    if a.acao in ("reserve", "reconcile"):
+        return _store_reserva(a, raiz)
+    if a.acao == "destino":
+        return _store_destino(a, raiz)
+    if a.acao == "snapshot":
+        man = produzir_snapshot(raiz, a.issue, a.serie, a.remoto, a.saida)
+        print(json.dumps({"estado": man["estado"], "motivos": man["motivos"], "marca_dagua": man["marca_dagua"],
+                          "tip": man["tip"], "envelopes": len(man["arquivos"]),
+                          "execucao": man["execucao"]["id"]}, ensure_ascii=False, indent=2))
+        return SAIDA_DO_ESTADO[man["estado"]]
     envs, tip = _historico_store(raiz, a)
     if a.acao == "latest":
         if not envs:
@@ -2596,6 +5510,7 @@ def main(argv=None):
     v.add_argument("--entrada")
     v.add_argument("--anterior")
     v.add_argument("--fase", choices=("julgador", "coordenacao"), default="julgador")
+    v.add_argument("--classificacao")
     i = sub.add_parser("interval")
     i.add_argument("--anterior", required=True)
     i.add_argument("--head", required=True)
@@ -2606,12 +5521,20 @@ def main(argv=None):
     c.add_argument("--anterior")
     c.add_argument("--repo", default=".")
     g = sub.add_parser("gate")
-    g.add_argument("--resultado", required=True)
-    g.add_argument("--entrada", required=True)
-    g.add_argument("--historico", required=True)
+    g.add_argument("--resultado")
+    g.add_argument("--entrada")
+    g.add_argument("--snapshot")
+    g.add_argument("--custodia")
+    g.add_argument("--historico")
+    g.add_argument("--catalogo", action="store_true")
     g.add_argument("--repo", default=".")
     r = sub.add_parser("render")
     r.add_argument("arquivo")
+    r.add_argument("--politica")
+    r.add_argument("--detalhes", action="store_true")
+    r.add_argument("--snapshot")
+    r.add_argument("--custodia")
+    r.add_argument("--corpo")
     s = sub.add_parser("stats")
     s.add_argument("envelope")
     s.add_argument("--historico")
@@ -2621,7 +5544,9 @@ def main(argv=None):
     s.add_argument("--tokens", type=int)
     s.add_argument("--fonte-tokens")
     st = sub.add_parser("store")
-    st.add_argument("acao", choices=("put", "get", "latest", "list"))
+    st.add_argument("acao", choices=("put", "get", "latest", "list", "snapshot", "reserve", "reconcile",
+                                       "destino"))
+    st.add_argument("--fatos")
     st.add_argument("--entrada")
     st.add_argument("--bruto")
     st.add_argument("--parcial", action="store_true")
@@ -2631,16 +5556,44 @@ def main(argv=None):
     st.add_argument("--issue", type=int)
     st.add_argument("--serie")
     st.add_argument("--destino")
+    st.add_argument("--saida")
+    st.add_argument("--reserva")
+    st.add_argument("--retomar", action="store_true")
+    st.add_argument("--nonce")
+    st.add_argument("--motivo")
+    st.add_argument("--marcar", choices=("lancada", "concluida"))
+    st.add_argument("--artefato")  # com --retomar: achado|ausente|ambiguo; com --sem-bruto: a transcrição (D43)
+    st.add_argument("--sem-bruto", dest="sem_bruto", action="store_true")
+    st.add_argument("--classificacao")
+    st.add_argument("--execucao")
+    st.add_argument("--repo", default=".")
     try:
         a = p.parse_args(argv)
     except SystemExit as e:
         return EXIT_USO if e.code else EXIT_OK
     if a.cmd == "store":
-        if a.acao == "put" and not (a.entrada and a.bruto):
-            say("store put exige --entrada e --bruto")
+        if a.acao == "put" and not (a.entrada and (a.bruto or a.reserva)):
+            say("store put exige --entrada e --bruto (ou --reserva)")
             return EXIT_USO
-        if a.acao != "put" and not (a.issue and a.serie):
-            say("store latest|get|list exigem --issue e --serie")
+        if a.acao == "reconcile" and not (a.issue and a.serie and a.nonce and a.motivo):
+            say("store reconcile exige --issue, --serie, --nonce e --motivo")
+            return EXIT_USO
+        if a.acao == "reserve":
+            if a.retomar or a.marcar:
+                if not (a.issue and a.serie and a.nonce) or (a.retomar and a.marcar):
+                    say("store reserve --retomar|--marcar exige --issue, --serie e --nonce (um modo só)")
+                    return EXIT_USO
+            elif not a.entrada:
+                say("store reserve exige --entrada (ou --retomar/--marcar com --nonce)")
+                return EXIT_USO
+        if a.acao == "destino" and not (a.issue and a.serie and (a.politica or not a.fatos)):
+            say("store destino exige --issue e --serie, e com --fatos também --politica")
+            return EXIT_USO
+        if a.acao not in ("put", "reserve", "reconcile", "destino") and not (a.issue and a.serie):
+            say("store latest|get|list|snapshot exigem --issue e --serie")
+            return EXIT_USO
+        if a.acao == "snapshot" and not a.saida:
+            say("store snapshot exige --saida")
             return EXIT_USO
         if a.acao == "get" and not a.destino:
             say("store get exige --destino")
@@ -2651,6 +5604,8 @@ def main(argv=None):
         return funcoes[a.cmd](a)
     except Falha as e:
         say(e.motivo)
+        if e.diagnostico:
+            say(f"diagnostico: {e.diagnostico}")
         return e.codigo
 
 
