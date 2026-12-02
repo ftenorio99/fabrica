@@ -16,6 +16,8 @@ Num PR de `fix`, a evidência dos critérios que descrevem o bug mostra a reprod
 
 O `/fabrica:status` já resume esses pontos para cada PR que espera você.
 
+Com o núcleo de revisão em `sombra` (o modo entregue), o último comentário da revisão também traz as linhas `**Review Result:**`, `**Pedido processado:**` e `**Gate (sombra):**`, e o corpo do PR lista os achados com ID, estado e SHA. São registros: nenhuma delas pede ação sua. O [guia do Review Result](review-result.md) explica cada uma.
+
 ## Antes do merge
 Outro PR pode ter entrado na `main` depois da revisão, e o CI verde vale para a base antiga. Confira no `/fabrica:status` se o PR tem o alerta de `main` avançada ou de conflito:
 - **Com o alerta:** rode `/fabrica:revisar <nº>` no clone. A revisão atualiza a branch com a `main`, verifica de novo e devolve o PR com `pronto-revisao`, ou escala se não conseguir.
