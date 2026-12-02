@@ -1,0 +1,127 @@
+{
+  "versao": 1,
+  "grupos": [
+    {
+      "grupo": "resultado-e-execucao",
+      "codigos": [
+        "resultado-invalido",
+        "execucao-nao-confirmada",
+        "veredito",
+        "modo-nao-suportado"
+      ]
+    },
+    {
+      "grupo": "rodada-e-historico",
+      "codigos": [
+        "rodada",
+        "tentativa",
+        "rodada-superada",
+        "tentativa-superada",
+        "tentativa-pendente",
+        "resultado-nao-registrado",
+        "historico-nao-verificado",
+        "historico-inacessivel",
+        "historico-corrompido",
+        "historico-reescrito",
+        "historico-ambiguo",
+        "historico-lacuna",
+        "historico-desatualizado",
+        "historico-sem-ancora"
+      ]
+    },
+    {
+      "grupo": "identidade",
+      "codigos": [
+        "projeto",
+        "issue",
+        "serie",
+        "pr",
+        "head",
+        "base"
+      ]
+    },
+    {
+      "grupo": "spec",
+      "codigos": [
+        "spec-nao-aprovada",
+        "spec-indeterminada",
+        "spec-diverge",
+        "cas-incompletos"
+      ]
+    },
+    {
+      "grupo": "evidencia",
+      "codigos": [
+        "evidencia-incompativel"
+      ]
+    },
+    {
+      "grupo": "ci",
+      "codigos": [
+        "ci-ausente",
+        "ci-pendente",
+        "ci-vermelho",
+        "ci-outro-head",
+        "ci-indeterminado",
+        "sem-ci-sem-verificacao"
+      ]
+    },
+    {
+      "grupo": "base",
+      "codigos": [
+        "base-sobreposicao",
+        "base-conflito"
+      ]
+    },
+    {
+      "grupo": "fluxo",
+      "codigos": [
+        "piso",
+        "dod",
+        "pedido-pendente",
+        "escalonado",
+        "acao-externa",
+        "precisa-info",
+        "limite-correcoes",
+        "entrada-incoerente"
+      ]
+    }
+  ],
+  "parametrizados": {
+    "entrada-divergente": [
+      "cas_esperados",
+      "execucao",
+      "arvore",
+      "ambiente_atual",
+      "dod_blob",
+      "motivo_rodada",
+      "ciclo"
+    ],
+    "entrada-incompleta": [
+      "base.drift",
+      "pedidos_pendentes",
+      "ciclo",
+      "labels"
+    ]
+  },
+  "implicacoes": [
+    {
+      "codigo": "rodada",
+      "implica": [
+        "resultado-invalido"
+      ]
+    },
+    {
+      "codigo": "resultado-nao-registrado",
+      "implica": [
+        "resultado-invalido"
+      ]
+    },
+    {
+      "codigo": "historico-*",
+      "implica": [
+        "resultado-invalido"
+      ]
+    }
+  ]
+}

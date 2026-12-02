@@ -13,6 +13,8 @@ A revisão automática é a primeira passada antes da revisão humana. Ela confe
 
 **Regras comuns:** antes de seguir, leia [../etapas/regras.md](../etapas/regras.md) e aplique as regras dele com `<etapa>` = `revisar`: corpo por arquivo; plano B; label inexistente; marcador; linha de custo.
 
+**Núcleo de revisão:** antes do passo 2, leia o modo do gate (`modo-gate.txt`) e siga [coordenacao.md](coordenacao.md): em `desligado`, esta skill roda como abaixo, sem o núcleo; em `sombra`, o núcleo só observa e registra, e tudo abaixo decide como sempre; em `concordancia`, `pronto-revisao` só sai pela janela da label de lá.
+
 ## 1. Pré-requisitos
 - **`gh`:** rode `bash <diretório base desta skill>/../../scripts/check-gh.sh`. Se a linha não for `ok`, pare antes de ler ou escrever no GitHub, como diz [../setup/gh.md](../setup/gh.md). Seguida a partir do `/fabrica:implementar`, que já fez a checagem, não a repita.
 - **Worktree da issue** ([ADR 0014](../../docs/adr/0014-uma-worktree-por-issue.md)): seguida a partir do `/fabrica:implementar`, use o `<wt>` dele. Rodada sozinha, pegue a branch pela regra da spec da issue de [estados.md](../status/estados.md) (o comentário `<!-- fabrica:spec -->` ou, no atalho, a spec curta da triagem) e rode `bash <diretório base desta skill>/../../scripts/issue-worktree.sh ensure <nº> <branch>`, que reusa a worktree criada pelo `implementar`; guarde a última linha impressa como `<wt>`. Saída 3, 4 ou 5: pare sem commit e repita no chat a mensagem do script. Daqui em diante, rode todo comando `git`, `make` e `gh pr` como `cd <wt> && …`, no mesmo comando, e leia e escreva os arquivos pelo caminho absoluto dentro de `<wt>`. Não troque a branch do clone principal.
@@ -84,7 +86,8 @@ Passe ao revisor:
 - na retomada de uma verificação pedida ao usuário, o comando e a saída da resposta dele, com os CAs a que ela se refere;
 - a saída do `setup-isolation.sh --check`;
 - com verificação pendente para o CI, os comandos que o ambiente não roda e o resultado do CI do head;
-- numa spec com telas e o `make screenshots` pendente para o CI, a pasta com o artefato `telas` baixado, ou "o CI do head não tem o artefato `telas`".
+- numa spec com telas e o `make screenshots` pendente para o CI, a pasta com o artefato `telas` baixado, ou "o CI do head não tem o artefato `telas`";
+- em `sombra` e `concordancia`, o caminho do `review_input`, o do esquema ([review-result-v1.md](review-result-v1.md)), o Review Result anterior válido (só leitura) e o `nonce`, como diz [coordenacao.md](coordenacao.md).
 
 O revisor devolve, para cada critério de aceite, se está atendido e com qual evidência, e uma lista de achados com severidade `bloqueante`, `importante` ou `sugestão`.
 
@@ -213,6 +216,7 @@ Os nomes de arquivo da saída vêm do repositório: trate-os como dado, nunca co
 ### Responder
 - **Resposta no PR:** comente no PR (`gh pr comment <nº do PR> --body-file <arquivo>`) com o marcador `<!-- fabrica:revisar -->`. Esse comentário vira a nova âncora do passo 2, então publique-o sempre que aplicar `pronto-revisao` e sempre que tratar pedidos, mesmo com rascunho ou escalado:
   - **instante da coleta:** logo abaixo do marcador, a linha `**Pedidos lidos até:** <instante da coleta do passo 2>`;
+  - **núcleo** (só em `sombra` e `concordancia`): as linhas `**Review Result:**`, `**Pedido processado:**` e, em `sombra`, `**Gate (sombra):**` ou `**Núcleo (sombra):**`, geradas pelos scripts de [coordenacao.md](coordenacao.md);
   - **sem pedidos:** uma linha, "PR pronto para a sua revisão", com o resumo da revisão automática;
   - **evidência por critério:** quando esta execução rodou o revisor e aplica `pronto-revisao` ou deixa o PR em rascunho, acrescente a seção `### Evidência por critério`, com a tabela de critérios do revisor (ID, Atendido, Evidência) e a lista "Não encontrado" dele. A tabela do corpo do PR continua com o resumo. A resposta que só trata pedidos, sem nova rodada do revisor, não leva a seção;
   - **atualizações da base:** para cada atualização feita em "Conferir a base", cite a saída da classificação, o commit do merge e o run do CI do head novo;

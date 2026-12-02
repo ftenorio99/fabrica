@@ -1,0 +1,1 @@
+{"type":"user","sessionId":"5e55a110-0000-4000-8000-000000000001","agentId":"pai","timestamp":"2026-01-01T10:00:30.000Z","version":"2.1.0","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok","is_error":false}]},"toolUseResult":{"agentId":"outro","status":"completed"}}

@@ -82,4 +82,21 @@ grep -Eq 'commit[^;&|]*[[:space:]]-[[:alnum:]]*n' <<<"$flat" && disable "commit 
 [[ $cmd =~ (^|[^[:alnum:]_])(HOME|XDG_CONFIG_HOME)= ]] && disable "troca do ${BASH_REMATCH[2]}"
 [[ $cmd == *fabrica/githooks* ]] && disable "mexe na pasta dos hooks"
 [[ $cmd == *FABRICA_GITHOOKS_DEST* ]] && disable "variável FABRICA_GITHOOKS_DEST"
+
+# SPEC-262, CA15: o `store reconcile` do review-result.py abandona uma reserva
+# aberta e é decisão do usuário. É uma camada defensiva, NÃO uma prova de
+# autoridade humana: a fábrica não distingue o usuário do agente (mesma conta,
+# mesmo UID), e uma variável, uma cópia do script ou um `python3 -c` contornam
+# esta checagem de texto. Ela só barra o caminho óbvio, no mesmo trecho
+# (até ; & | ou o fim da linha): review-result, `store` e `reconcile`, com
+# qualquer caminho, espaços ou aspas. Falso positivo raro é aceito.
+# O pré-filtro em bash puro só passa ao grep o comando que contém os três
+# literais da expressão (review-result, store e reconcile). Todo trecho que a
+# expressão casa contém os três, então o pré-filtro não muda nenhuma decisão:
+# só evita o processo grep e a here-string nos comandos sem relação, como o de
+# 40 KB do teste de tempo do CA6.
+if [[ $flat == *review-result* && $flat == *store* && $flat == *reconcile* ]] &&
+  grep -Eq "review-result[^;&|]*[[:space:]'\"]store[[:space:]'\"]([^;&|]*[[:space:]'\"])?reconcile([[:space:]'\"=]|$)" <<<"$flat"; then
+  deny "O store reconcile abandona uma reserva e é decisão sua, não do agente. Rode você mesmo no terminal (com ! no Claude Code)."
+fi
 exit 0

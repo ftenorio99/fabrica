@@ -123,6 +123,34 @@ else
     "$(yesno grep -q 'The loader skips this agent' <<<"$out")"
 fi
 
+# --- CA19 (SPEC-262): o bloco Review Result v1, nos dois arquivos ---
+fx="$root/scripts/fixtures/review-result"
+secao() { awk '/^## Review Result \(bloco JSON\)$/ { on = 1 } on' "$1"; }
+sec="$(secao "$agent")"
+check CA19 "agents/revisor.md tem a seção do bloco Review Result" sim "$(yesno test -n "$sec")"
+check CA19 "a seção é igual no agy-agents/revisor.md" sim "$(yesno test "$sec" = "$(secao "$agy_agent")")"
+todos() { local t="$1" p; shift; for p in "$@"; do grep -qF -- "$p" <<<"$t" || { echo não; return; }; done; echo sim; }
+check CA19 "o bloco é um único \`\`\`json com kind review_result e version 1" sim \
+  "$(todos "$sec" 'um único bloco ```` ```json ````' '"kind": "review_result"' '"version": 1')"
+for campo in validade gate conta_como_correcao medicao; do
+  check CA19 "campo da coordenação $campo vai como null" sim "$(yesno grep -q "\`$campo\`" <<<"$(grep 'Campos da coordenação' <<<"$sec")")"
+done
+check CA19 "a seção manda devolver os campos da coordenação como null" sim "$(yesno grep -q 'vão como `null`' <<<"$sec")"
+check CA19 "instrução de manter os IDs do anterior (sem renumerar nem apagar)" sim \
+  "$(todos "$sec" 'mesmo `id`' 'Não renumere' 'não apague achados')"
+check CA19 "o anterior é só leitura, e o bloco não é gravado em arquivo" sim \
+  "$(todos "$sec" 'leia-o só como referência' 'não grave o bloco em arquivo')"
+check CA19 "rodada sempre completa" sim "$(yesno grep -q '"modo": "completa"' <<<"$sec")"
+check CA19 "sem review_input recebido, sem bloco (modo desligado: legado igual)" sim "$(yesno grep -q 'Sem `review_input` recebido, não escreva o bloco' <<<"$sec")"
+check CA19 "o julgador continua sem Write nem Edit" não "$(yesno grep -qE '^tools:.*(Write|Edit)' <(frontmatter "$agent"))"
+# o bloco que a seção pede (o exemplo do ADR com os campos da coordenação nulos) passa no validate do julgador
+jq '.validade=null|.gate=null|.conta_como_correcao=null|.medicao=null' "$fx/adr-0024-r1.json" >"$tmp/julgador.json"
+python3 "$root/scripts/review-result.py" validate --fase julgador "$tmp/julgador.json" >/dev/null 2>&1; rc=$?
+check CA19 "o Review Result com os campos da coordenação null é válido na fase julgador" 0 "$rc"
+jq '.gate={pronto_revisao:true,avaliado_em_head:.head,spec_aprovada_confere:true,evidencias_ci:[],bloqueios:[]}' "$tmp/julgador.json" >"$tmp/julgador-gate.json"
+python3 "$root/scripts/review-result.py" validate --fase julgador "$tmp/julgador-gate.json" >/dev/null 2>&1; rc=$?
+check CA19 "o julgador que preenche o gate é recusado na fase julgador" sim "$( ((rc != 0)) && echo sim || echo não)"
+
 # --- CA3: o Claude Code aceita o plugin e lista o fabrica:revisor ---
 if command -v claude >/dev/null 2>&1; then
   out="$(claude plugin validate "$root" 2>&1)"
