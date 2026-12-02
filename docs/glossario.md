@@ -38,4 +38,4 @@
 
 **Triagem** — Primeira etapa de uma issue no fluxo: classifica tipo, classe e tamanho e pergunta na issue o que só você sabe. Veja [`/fabrica:triagem`](comandos.md#fabricatriagem-número-da-issue).
 
-**Worktree da issue** — Pasta `<clone>/.worktrees/<nº>`, com a branch da issue, onde as etapas trabalham sem trocar a branch do clone principal. Nasce na primeira etapa que precisa da branch e sai depois do PR fechado. Veja [Uma worktree por issue](fluxo.md#uma-worktree-por-issue).
+**Worktree da issue** — Pasta `<clone>/.worktrees/<nº>`, com a branch da issue, onde as etapas trabalham sem trocar a branch do clone principal. Nasce na primeira etapa que precisa da branch e sai depois do merge do PR, se continuar elegível; a de PR fechado sem merge fica preservada ([ADR 0029](adr/0029-fechamento-de-pr-nao-autoriza-descarte.md)). Veja [Uma worktree por issue](fluxo.md#uma-worktree-por-issue).

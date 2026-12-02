@@ -114,6 +114,24 @@ A pasta dos hooks é uma só por máquina e é compartilhada pelo Claude Code, p
 - **O que fazer**, conforme a mensagem:
   - **A worktree está noutra branch (saída 3):** a pasta `<clone>/.worktrees/<nº>` existe com uma branch diferente da issue, ou não é uma worktree. Confira se a branch da issue mudou; se a pasta não serve mais, remova-a com `git worktree remove <pasta>` e repita a etapa.
   - **A branch está em uso noutra pasta (saída 4):** em geral, o clone principal está na branch da issue, como numa issue que começou antes das worktrees. Troque essa pasta de branch uma vez (`git -C <pasta> switch main`) e repita a etapa.
-  - **Limite de worktrees (saída 5):** o clone já tem 3 worktrees de issue. Termine uma (merge ou fechamento do PR) e rode o `/fabrica:avancar`, ou a próxima etapa, que remove as de PR fechado.
+  - **Limite de worktrees (saída 5):** o clone já tem 3 worktrees de issue. A saída lista o motivo de cada uma; uma de PR fechado sem merge (`pr-fechado`) ou de branch com mais de um PR (`pr-ambiguo`) só sai por decisão sua. Termine uma com o merge do PR e rode o `/fabrica:avancar`, ou a próxima etapa, que remove as de um único PR mergeado, limpas e contidas nele.
 - **`gh pr merge --delete-branch` avisa que não apagou a branch local:** rodado no clone, o `gh` não consegue apagar a branch que está presa numa worktree. O merge acontece mesmo assim, e a próxima etapa ou o `/fabrica:avancar` remove a worktree e a branch local.
-- **Uma worktree de PR fechado não some:** ela tem mudança não commitada ou commit que não chegou ao PR, e aparece como `mantida … trabalho-local` no relatório do `/fabrica:avancar`. Decida você: envie o trabalho ou remova a worktree com `git worktree remove --force <pasta>`.
+- **Uma worktree de PR fechado ou de branch ambígua não some:** o PR foi fechado sem merge ou a branch tem mais de um PR e nenhum aberto. Ela aparece como `mantida … pr-fechado` ou `mantida … pr-ambiguo` no relatório do `/fabrica:avancar` e continua contando no limite de 3. A fábrica ainda não tem descarte explícito (#278): decida você. Para liberar a vaga sem apagar a branch, arquive a worktree à mão, com as pré-condições abaixo.
+
+## Arquivar uma worktree à mão
+
+O `clean` preserva a worktree de PR fechado sem merge e a de branch ambígua; até a #278, o descarte é decisão sua. O arquivamento manual com `git worktree remove` **sem** `--force` libera a vaga e mantém a branch local com os commits. Faça só com todas as pré-condições, nesta ordem; se uma falhar, não arquive.
+
+1. **Autorização explícita do usuário** para aquela worktree, com o número da issue e a branch.
+2. **Identidade confirmada:** o caminho aparece em `git worktree list --porcelain`, com `branch refs/heads/<branch>` (branch simbólica, sem `HEAD` destacado) e sem a linha `locked`. O `git -C <pasta> rev-parse HEAD` é o SHA que você conferiu. Uma worktree travada não é arquivada.
+3. **Sem atividade concorrente conhecida:** nenhuma sessão, etapa, `/fabrica:avancar` ou workflow usando a worktree ou a issue, e nenhuma operação do Git em curso nela (rebase, merge, cherry-pick, bisect).
+4. **Sem trabalho fora do Git:** `git -C <pasta> status --porcelain` vazio e `git -C <pasta> status --porcelain --ignored` sem arquivo ignorado relevante. O Git define worktree limpa como sem arquivos não rastreados e sem modificação em arquivos rastreados, então o `remove` sem `--force` não protege os ignorados: eles (`.env`, configuração local, dependências) somem com a pasta.
+5. **Recuperabilidade confirmada:** `git rev-parse refs/heads/<branch>` é igual ao `HEAD` da worktree, e a branch não será apagada. Confira se outra ref contém a ponta (`git for-each-ref --contains <ponta>`, `git branch -r --contains <ponta>`).
+6. **Backup independente quando necessário:** quando só a branch local contém a ponta, quando há arquivos ignorados relevantes ou quando algum metadado próprio da worktree importa, faça antes um backup fora do clone (por exemplo `git bundle create <arquivo> <branch>`, conferido com `git bundle verify <arquivo>`, e a cópia dos arquivos ignorados). O local do backup é seu e não vai para issue, PR nem manual.
+7. **Revalidação imediatamente antes:** repita os itens 2 a 5 logo antes do comando. Se algo mudou, pare.
+
+**Comando:** `git worktree remove <pasta>`, sem `--force`. Se ele recusar, pare: não acrescente `--force`. Depois, a pasta sai de `git worktree list` e `git rev-parse refs/heads/<branch>` mostra o mesmo SHA. Um `ensure` posterior reusa a branch. Apagar a branch é outra decisão sua, fora desta orientação.
+
+**O que manter a branch não preserva:** a branch guarda os commits e o reflog dela, que fica no diretório comum do repositório. Os metadados próprios da worktree saem com ela: o reflog do `HEAD` daquela worktree, o índice, as refs por worktree (`refs/bisect`, `refs/worktree`, `refs/rewritten`), o `config.worktree` (com `extensions.worktreeConfig`) e os arquivos ignorados da pasta.
+
+A fábrica não ganha comando de arquivamento, e nenhuma etapa executa esta orientação.
