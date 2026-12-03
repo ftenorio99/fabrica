@@ -5,7 +5,7 @@ Valida, classifica, guarda, recupera, projeta e avalia o gate de um Review
 Result sem nenhum julgamento de modelo. Só usa a biblioteca padrão.
 
 Subcomandos:
-  validate  <resultado> [--entrada <review_input>] [--anterior <envelope>] [--fase julgador|coordenacao] [--classificacao <saída do classify>]
+  validate  <resultado> [--entrada <review_input>] [--anterior <envelope>] [--fase julgador|coordenacao] [--repo <worktree>] [--classificacao <saída do classify>]
   interval  --anterior <sha> --head <sha> [--repo <dir>]
   classify  --entrada <review_input> --historico <pasta> [--anterior <envelope>] [--repo <dir>]
   gate      --snapshot <pasta> --custodia <dir> --resultado <envelope> --entrada <review_input> [--repo <dir>]
@@ -188,13 +188,17 @@ def _texto_seguro(s):
         raise ErroJson("unicode", "surrogate isolado")
 
 
-def carregar_arquivo(caminho, limite=MAX_OBJETO):
+def ler_bytes(caminho, limite):
     try:
         with open(caminho, "rb") as f:
             dados = f.read(limite + 1)
     except OSError as e:
         raise Falha(EXIT_USO, f"não consegui ler {caminho}: {e.strerror}")
-    return carregar_bytes(dados, limite)
+    return dados
+
+
+def carregar_arquivo(caminho, limite=MAX_OBJETO):
+    return carregar_bytes(ler_bytes(caminho, limite), limite)
 
 
 def canonico(obj):
@@ -442,7 +446,9 @@ def checar_evidencia(ev, onde, erros):
     campos = dict(_EV_COMUM)
     campos.update(_EV_TIPOS[tipo])
     campos["tipo"] = S.enum(tipo)
-    checar(ev, S.obj(campos), onde, erros)
+    opcionais = {"ca": S.ident(r"^CA[1-9][0-9]{0,3}$"), "caso": S.texto(),
+                 "observado": S.texto()} if tipo == "ci" else {}
+    checar(ev, S.obj(campos, opcionais), onde, erros)
     if ev.get("natureza") != NATUREZA_POR_TIPO[tipo]:
         erros.add("esquema", f"{onde}: natureza incompatível com o tipo {tipo}")
     if tipo == "anotacao-implementar" and ev.get("reproduzida") is not False:
@@ -492,6 +498,18 @@ SPEC_ID = S.obj(
                         "comentario_id": S.inteiro(1, 2**53, nulo=True),
                         "hash_conteudo": S.ident(r"^[0-9a-f]{64}$", nulo=True),
                         "fonte": S.texto(nulo=True)})})
+SHA256 = S.ident(r"^[0-9a-f]{64}$")
+MODALIDADES = ("automatizada", "manual", "leitura", "depois-do-merge")
+FONTE_CA = S.obj({"tipo": S.enum("leitura", "observacao", "executar", "adiada"), "sha256": SHA256})
+PREPARO = S.obj({"harness": S.enum("claude-code", "opencode", "antigravity"),
+                 "fontes_sha256": SHA256,
+                 "cas": S.mapa(S.obj({"verificacao": S.enum(*MODALIDADES), "fontes": S.lista(FONTE_CA)}))})
+OBSERVACAO_EXECUCAO = S.obj({
+    "arvore": S.obj({"head": S.sha(), "serie": S.texto(), "limpa": S.booleano()}),
+    "pr_confere": S.booleano(),
+    "runtime_observado": PROVENIENCIA, "modelo_configurado": PROVENIENCIA,
+    "modelo_observado": PROVENIENCIA, "sintetica": S.booleano(),
+}, {"comandos": S.lista(SHA256), "consumo": S.qualquer(), "politica_previa": S.qualquer()})
 SPEC_ENTRADA = S.obj(
     {"tipo": S.enum("completa", "curta"), "caminho": S.caminho(nulo=True),
      "blob": S.sha(nulo=True), "comentario_id": S.inteiro(1, 2**53, nulo=True),
@@ -570,7 +588,8 @@ EVIDENCIA_EXECUCAO = S.obj({"sha256": S.ident(r"^[0-9a-f]{64}$"),
                             "bruto_sha256": S.ident(r"^[0-9a-f]{64}$", nulo=True),
                             "nonce": S.ident(r"^[0-9a-f]{32}$"),
                             "sessao": S.ident(r"^[A-Za-z0-9._:-]{1,128}$", nulo=True),
-                            "rodada": S.inteiro(1, 999), "tentativa": S.inteiro(1, 999)}, nulo=True)
+                            "rodada": S.inteiro(1, 999), "tentativa": S.inteiro(1, 999)},
+                           {"entrada_sha256": SHA256}, nulo=True)
 ENTRADA = S.obj(
     {"kind": S.enum("review_input"), "version": S.qualquer(),
      "projeto": S.obj({"repo": S.ident(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"),
@@ -606,7 +625,9 @@ ENTRADA = S.obj(
     # envelopes históricos da #134 continuarem válidos, e exigidos pelo gate.
     # Quem os preenche é a coordenação (262.2); aqui só se descreve o formato.
     {"ciclo": CICLO, "ponteiros_publicados": PONTEIROS, "aprovacao": APROVACAO,
-     "nonce": S.ident(r"^[0-9a-f]{32}$", nulo=True)})
+     "nonce": S.ident(r"^[0-9a-f]{32}$", nulo=True),
+     "preparo": PREPARO, "entrada_sha256": SHA256,
+     "observacao_execucao": OBSERVACAO_EXECUCAO})
 
 ESTADO_RECUSADO = "recusado-confidencialidade"
 ESTADOS_TENTATIVA = ("valido", "julgamento-invalido", "parcial", "malformado", "versao-desconhecida")
@@ -634,7 +655,10 @@ ENVELOPE = S.obj(
      "sha256_bruto": S.ident(r"^[0-9a-f]{64}$"), "entrada": S.qualquer(),
      "sanitizacao": S.obj({"alterados": S.lista(S.texto())}),
      "resultado": S.qualquer(), "falha": S.obj({"codigos": S.lista(S.texto()),
-                                              "tamanho_bruto": S.inteiro(0, 2**40)}, nulo=True)})
+                                              "tamanho_bruto": S.inteiro(0, 2**40)}, nulo=True)},
+    {"coordenacao": S.obj({"validade": VALIDADE_CAMPO, "gate": GATE_CAMPO,
+                          "conta_como_correcao": S.booleano(nulo=True), "medicao": MEDICAO,
+                          "julgador": RESULTADO[1]["julgador"]})})
 
 
 def checar_esquema_resultado(rr, erros):
@@ -879,6 +903,37 @@ def veredito_esperado(rr):
     return "aprovar"
 
 
+# Campos que a coordenação pode acrescentar ao resultado bruto. Os campos da
+# árvore e da spec continuam sujeitos à comparação com a entrada vinculada.
+CAMPOS_COORDENACAO = ("validade", "gate", "conta_como_correcao", "medicao")
+CAMPOS_COMPLEMENTO = (*CAMPOS_COORDENACAO, "julgador")
+
+
+def complementar_resultado(bruto, entrada, conta):
+    """Materializa só os fatos disponíveis antes do store, a partir do bruto validado."""
+    dados = entrada.get("observacao_execucao") or {}
+    proveniencia = {"valor": None, "fonte": None}
+    julgador = {campo: dados.get(campo, proveniencia)
+                for campo in ("runtime_observado", "modelo_configurado", "modelo_observado")}
+    julgador["isolamento"] = {"garantia": "regra", "mecanismo": "conferência da árvore"}
+    uso = dados.get("consumo") or {}
+    medicao = None
+    if uso:
+        medicao = {"chamadas_julgador": 1, "duracao": dict.fromkeys(("inicio", "fim", "duracao_s", "coleta", "fonte")),
+                   "tokens": {"valor": uso.get("total_derivado"), "fonte": uso.get("fonte")}}
+    return dict(bruto, validade={"resultado": "valido", "execucao": "succeeded", "motivo": None},
+                gate=None, conta_como_correcao=conta, medicao=medicao, julgador=julgador)
+
+
+def conferir_complemento(bruto, coordenado, entrada, conta, erros):
+    """Checa a preservação do julgamento e recalcula os campos da coordenação."""
+    esperado = complementar_resultado(bruto, entrada, conta)
+    for campo in sorted(set(esperado) | set(coordenado)):
+        if campo not in esperado or campo not in coordenado or canonico(esperado[campo]) != canonico(coordenado[campo]):
+            codigo = "coordenacao-divergente" if campo in CAMPOS_COMPLEMENTO else "julgamento-alterado"
+            erros.add(codigo, f"resultado.{campo}")
+
+
 def _estado_pelo_historico(historico):
     estado = None
     for ev in historico:
@@ -913,7 +968,7 @@ def _aprovada_confere(spec, aprovada):
             and spec.get("hash_conteudo") == aprovada.get("hash_conteudo"))
 
 
-def validar_coerencia(rr, entrada, anterior_rr, fase, erros, conferir_anterior=True):
+def validar_coerencia(rr, entrada, anterior_rr, fase, erros, conferir_anterior=True, repo=None):
     """Regras da seção 9 do ADR 0024 (com o ajuste aprovado). Não altera nada."""
     head = rr["head"]
     evs = rr["evidencias"]
@@ -986,7 +1041,7 @@ def validar_coerencia(rr, entrada, anterior_rr, fase, erros, conferir_anterior=T
                 erros.add("arvore", f"{amb['id']}/{ig['id']} mudou durante a rodada")
     # campos da coordenação
     if fase == "julgador":
-        for campo in ("validade", "gate", "conta_como_correcao", "medicao"):
+        for campo in CAMPOS_COORDENACAO:
             if rr.get(campo) is not None:
                 erros.add("campo-da-coordenacao", campo)
     # veredito recalculado
@@ -999,7 +1054,7 @@ def validar_coerencia(rr, entrada, anterior_rr, fase, erros, conferir_anterior=T
             erros.add("expansao", f"{x['id']} sem motivo ou sem origem no intervalo")
     _validar_protegidos(rr, anterior_rr, erros)
     if entrada is not None:
-        _validar_contra_entrada(rr, entrada, erros)
+        _validar_contra_entrada(rr, entrada, erros, repo)
     if conferir_anterior:
         _validar_contra_anterior(rr, anterior_rr, erros)
 
@@ -1038,7 +1093,222 @@ def _validar_protegidos(rr, anterior_rr, erros):
                     erros.add("protegido", f"{a['id']} resolvido sem evidência do head da rodada")
 
 
-def _validar_contra_entrada(rr, ent, erros):
+MARCADORES_MODALIDADE = {
+    "leitura": r"leitura",
+    "manual": r"(?:verificaç(?:ão|ao) )?manual",
+    "automatizada": (r"automatizad[ao]|unitári[ao]|unitari[ao]|e2e|integração|integracao|"
+                     r"ponta a ponta|testes?|cli|regressão|regressao"),
+    "depois-do-merge": r"depois(?: do |-do-)merge",
+}
+
+
+def _modalidade_da_celula(celula):
+    tipo = re.sub(r"[*`_]", "", celula).strip().casefold()
+    adiamento = MARCADORES_MODALIDADE["depois-do-merge"]
+    if re.match(rf"^{adiamento}\s*[—–:]\s*\S", tipo):
+        return "depois-do-merge"
+    partes = re.split(r"\s*(?::|[—–])\s*", tipo, maxsplit=1)
+    rotulo = partes[0]
+    if len(partes) == 2 and re.match(r"^leitura\b", rotulo):
+        # Uma descrição depois de "leitura" ainda pode anunciar outra modalidade.
+        rotulo += " (" + partes[1]
+
+    padroes = "|".join(MARCADORES_MODALIDADE.values())
+    rotulo = re.sub(rf"^({padroes})/", r"\1 / ", rotulo)
+    segmentos = re.split(r"\s*([,;+&(]|(?<=\s)/|/(?=\s)|\b(?:e/ou|ou|e|com|também)\b)\s*", rotulo)
+    modos = set()
+    rotulo_simples = any(re.fullmatch(padrao, segmentos[0]) for padrao in MARCADORES_MODALIDADE.values())
+    for i in range(0, len(segmentos), 2):
+        segmento = segmentos[i]
+        achou = False
+        while marcadores := [(modo, m.end()) for modo, padrao in MARCADORES_MODALIDADE.items()
+                              if (m := re.match(rf"^(?:{padrao})\b", segmento))]:
+            achou = True
+            modos.update(modo for modo, _ in marcadores)
+            segmento = segmento[max(fim for _, fim in marcadores):].lstrip()
+        separador = segmentos[i - 1] if i else None
+        if not achou and (separador is None or rotulo_simples and separador in {"e/ou", "ou", "+", "&"}
+                          or modos == {"leitura"} and separador in {"e/ou", "ou", "e", "com", "também", "/", "+", "&", ";", ","}):
+            return None
+    if len(modos) != 1 or "depois-do-merge" in modos:
+        return None
+    return next(iter(modos))
+
+
+def modalidades_da_spec(texto):
+    """Lê as linhas normativas, excluindo blocos de código e subseções de exemplos."""
+    cas = {}
+    em_cas = exemplo = False
+    cerca = None
+    largura = 3
+    for linha in texto.splitlines():
+        bloco = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", linha)
+        if cerca:
+            if bloco and bloco[1].startswith(cerca) and not bloco[2].strip():
+                cerca = None
+            continue
+        if bloco:
+            cerca = bloco[1]
+            continue
+        titulo = re.match(r"^ {0,3}(#{1,6})[ \t]+(.+)", linha)
+        if titulo:
+            nivel, nome = len(titulo[1]), titulo[2].casefold()
+            if nivel <= 2:
+                if em_cas:
+                    break
+                em_cas = nivel == 2 and bool(re.match(r"^crit[eé]rios de aceite\b", nome))
+                exemplo = False
+            elif nivel == 3 and em_cas:
+                exemplo = bool(re.match(r"^exemplos?\b", nome))
+            continue
+        if not em_cas or exemplo:
+            continue
+        if not re.match(r"^ {0,3}\|", linha):
+            continue
+        colunas = re.split(r"(?<!\\)\|", linha.strip().strip("|"))
+        ca = colunas[0].strip()
+        if ca.casefold() in ("id", "ca", "#", "nº") and colunas[-1].strip().casefold() in ("verificação", "verificacao"):
+            largura = len(colunas)
+        if not re.fullmatch(r"CA[1-9][0-9]{0,3}", ca):
+            continue
+        modo = _modalidade_da_celula(colunas[-1]) if len(colunas) == largura >= 3 else None
+        cas[ca] = None if ca in cas else modo
+    return cas
+
+
+def modalidades_normativas(entrada, repo):
+    """Lê o blob aprovado através do caminho do candidato, com o objeto fixado."""
+    spec = entrada["spec"]
+    if spec.get("tipo") != "completa" or not spec.get("blob") or not spec.get("caminho"):
+        return {}
+    atual = git(["rev-parse", "--verify", f"{entrada['head']}:{spec['caminho']}"],
+               cwd=repo, ok=(0, 128))
+    if atual.returncode or atual.stdout.decode().strip() != spec["blob"]:
+        return {}
+    if (entrada.get("spec_aprovada") or {}).get("blob") != spec["blob"]:
+        return {}
+    dados = git(["cat-file", "blob", spec["blob"]], cwd=repo).stdout
+    if len(dados) > MAX_OBJETO:
+        return {}
+    try:
+        return modalidades_da_spec(dados.decode("utf-8"))
+    except UnicodeDecodeError:
+        return {}
+
+
+def conferir_modalidades(entrada, repo):
+    modos = modalidades_normativas(entrada, repo)
+    plano = entrada["preparo"]["cas"]
+    if (not modos or None in modos.values() or set(modos) != set(entrada["cas_esperados"])
+            or set(modos) != set(plano)
+            or any(item["verificacao"] != modos[ca] or not item["fontes"] for ca, item in plano.items())):
+        raise Falha(EXIT_CONFLITO, "modalidade-normativa: preparo diverge da spec aprovada")
+
+
+def comando_sha256(comando):
+    return sha256_hex(comando.encode("utf-8"))
+
+
+def blob_regular(repo, head, caminho):
+    if not isinstance(caminho, str) or not re.fullmatch(r"[A-Za-z0-9._/-]+", caminho):
+        return None
+    if any(parte in ("", ".", "..") for parte in caminho.split("/")):
+        return None
+    proc = git(["ls-tree", "-z", head, "--", caminho], cwd=repo, ok=(0, 128))
+    linha = re.fullmatch(rb"100(?:644|755) blob ([0-9a-f]+)\t" + re.escape(caminho.encode()) + rb"\x00", proc.stdout)
+    return linha[1].decode() if linha else None
+
+
+def leitura_com_referencia(ev, repo=None, head=None):
+    local, trecho = ev.get("local", ""), ev.get("trecho", "")
+    ref = re.fullmatch(r"([^:\r\n]+):([1-9][0-9]{0,8})(?:-([1-9][0-9]{0,8}))?", local)
+    if not ref or not trecho.strip() or int(ref[2]) > int(ref[3] or ref[2]):
+        return False
+    if repo is None:
+        return True
+    blob = blob_regular(repo, head, ref[1])
+    if blob is None or int(git(["cat-file", "-s", blob], cwd=repo).stdout) > MAX_BRUTO:
+        return False
+    conteudo = git(["cat-file", "blob", blob], cwd=repo).stdout
+    linhas = conteudo.count(b"\n") + bool(conteudo and not conteudo.endswith(b"\n"))
+    return b"\x00" not in conteudo and int(ref[3] or ref[2]) <= linhas
+
+
+def evidencia_do_ca(ev, ca, entrada, repo=None):
+    if ev["reaproveitada_de"] is not None or ev["head"] != entrada["head"]:
+        return False
+    if ev["tipo"] == "leitura":
+        return ca["verificacao"] == "leitura" and leitura_com_referencia(ev, repo, entrada["head"])
+    if ca["verificacao"] not in ("automatizada", "manual"):
+        return False
+    if ev["tipo"] == "usuario":
+        return ev["produzida_por"] == "usuario" and bool(ev["comando"].strip() and ev["saida"].strip())
+    if ev["tipo"] == "comando":
+        return (ev["exit_code"] == 0 and ev["assinatura_ambiente"] is None
+                and bool(ev["comando"].strip() and ev["resumo"].strip()))
+    if ev["tipo"] == "ci":
+        return (ev["head_sha"] == entrada["head"] and ev["conclusao"] == "success"
+                and ev.get("ca") == ca["id"] and bool(ev.get("caso", "").strip() and ev.get("observado", "").strip())
+                and any(run["head_sha"] == entrada["head"] and run["run_url"] == ev["run_url"]
+                        and run["status"] == "completed" and run["conclusao"] == "success"
+                        for run in (entrada.get("ci") or {}).get("runs", [])))
+    return False
+
+
+def _fonte_do_ca(ev, fontes, entrada):
+    tipo = ev["tipo"]
+    comandos = (entrada.get("observacao_execucao") or {}).get("comandos", [])
+    for fonte in fontes:
+        if fonte["tipo"] == "observacao" and fonte["sha256"] == sha_objeto(ev):
+            return True
+        if fonte["tipo"] == "leitura" and tipo == "leitura":
+            if fonte["sha256"] == sha_objeto(_arquivo_do_local(ev["local"])):
+                return True
+        if fonte["tipo"] == "executar" and tipo == "comando":
+            sha = comando_sha256(ev["comando"])
+            if fonte["sha256"] == sha and sha in comandos:
+                return True
+    return False
+
+
+def _ambiente_da_evidencia(ev, ambientes, entrada):
+    if ev["tipo"] == "ci":
+        amb = ambientes.get(ev["ambiente"], {})
+        return amb.get("executor") == "ci" and amb.get("run_url") == ev["run_url"]
+    if ev["tipo"] == "comando":
+        atual, amb = entrada["ambiente_atual"], ambientes.get(ev["ambiente"], {})
+        return all(amb.get(campo) == atual[campo] for campo in ("executor", "isolamento"))
+    return True
+
+
+def validar_cas_formais(rr, entrada, erros, repo=None):
+    plano = entrada["preparo"]["cas"]
+    if rr["modo"] != "completa" or any(e["reaproveitada_de"] is not None for e in rr["evidencias"]):
+        erros.add("classificacao", "o fluxo formal exige rodada completa com evidência atual")
+    if not plano or set(plano) != set(entrada["cas_esperados"]):
+        erros.add("modalidade-normativa", "mapa de CAs incompleto")
+    evidencias = {ev["id"]: ev for ev in rr["evidencias"]}
+    ambientes = {amb["id"]: amb for amb in rr["ambientes"]}
+    for ca in rr["cas"]:
+        cid = ca["id"]
+        esperado = plano.get(cid)
+        if esperado is None or esperado["verificacao"] != ca["verificacao"]:
+            erros.add("modalidade-normativa", cid)
+            continue
+        if ca["estado"] == "depois-do-merge" and ca["verificacao"] != "depois-do-merge":
+            erros.add("ca-incoerente", f"{cid} adiado sem previsão normativa")
+        if ca["estado"] == "depois-do-merge-injustificado" and not any(
+                ach["estado"] == "aberto" and ach["severidade"] in ("bloqueante", "importante")
+                and cid in ach["afeta"] for ach in rr["achados"]):
+            erros.add("ca-incoerente", f"{cid} adiado injustificadamente sem achado")
+        if ca["estado"] == "atendido":
+            citadas = (evidencias[e] for e in ca["evidencias"] if e in evidencias)
+            if not any(evidencia_do_ca(ev, ca, entrada, repo) and _fonte_do_ca(ev, esperado["fontes"], entrada)
+                       and _ambiente_da_evidencia(ev, ambientes, entrada) for ev in citadas):
+                erros.add("evidencia-insuficiente", f"{cid}: prova atual e vinculada à fonte")
+
+
+def _validar_contra_entrada(rr, ent, erros, repo=None):
     if rr["issue"] != ent["issue"]:
         erros.add("issue", f"{rr['issue']} × {ent['issue']}")
     if rr["pr"] != ent["pr"]:
@@ -1059,6 +1329,21 @@ def _validar_contra_entrada(rr, ent, erros):
         erros.add("spec", "spec julgada ou aprovada diferente da entrada")
     if sorted(_ids(rr["cas"])) != sorted(ent["cas_esperados"]) or len(rr["cas"]) != len(ent["cas_esperados"]):
         erros.add("cas-incompletos", f"{sorted(_ids(rr['cas']))} × {sorted(ent['cas_esperados'])}")
+    if ent.get("preparo"):
+        if repo is not None:
+            try:
+                conferir_modalidades(ent, repo)
+            except Falha:
+                erros.add("modalidade-normativa", "preparo diverge da spec aprovada")
+        validar_cas_formais(rr, ent, erros, repo)
+        obs = ent.get("observacao_execucao") or {}
+        if obs.get("arvore") != {"head": ent["head"], "serie": ent["serie"], "limpa": True}:
+            erros.add("arvore-divergente", "observação após a execução")
+        if obs.get("pr_confere") is not True:
+            erros.add("pr-divergente", "identidade observada depois da execução")
+        ev = (ent.get("execucao") or {}).get("evidencia") or {}
+        if not ent.get("entrada_sha256") or ev.get("entrada_sha256") != ent["entrada_sha256"]:
+            erros.add("entrada-divergente", "execução sem vínculo à entrada entregue")
     if not execucao_confirmada(ent):
         erros.add("execucao", "identidade da execução ausente ou status diferente de succeeded")
 
@@ -1093,10 +1378,13 @@ def referencia_evidencia(ext, reserva):
     cust = valor("custodia") if isinstance(valor("custodia"), dict) else {}
     hexa = lambda v: v if isinstance(v, str) and RE_HEX64.match(v) else None
     sessao = valor("sessao")
-    return {"sha256": sha, "artefato_sha256": hexa(cust.get("sha256_transcricao")),
+    ref = {"sha256": sha, "artefato_sha256": hexa(cust.get("sha256_transcricao")),
             "bruto_sha256": hexa(cust.get("sha256_bruto")), "nonce": reserva["nonce"],
             "sessao": sessao if isinstance(sessao, str) and RE_SESSAO.match(sessao) else None,
             "rodada": reserva["rodada"], "tentativa": reserva["tentativa"]}
+    if hexa(ext.get("entrada_sha256")):
+        ref["entrada_sha256"] = ext["entrada_sha256"]
+    return ref
 
 
 def evidencia_completa(ev, entrada):
@@ -1109,19 +1397,22 @@ def evidencia_completa(ev, entrada):
     if erros or any(ev.get(k) is None for k in ("artefato_sha256", "bruto_sha256", "sessao")):
         return False
     return (ev["nonce"] == entrada.get("nonce") and ev["rodada"] == entrada.get("rodada")
-            and ev["tentativa"] == entrada.get("tentativa"))
+            and ev["tentativa"] == entrada.get("tentativa")
+            and (not entrada.get("preparo") or ev.get("entrada_sha256") == entrada.get("entrada_sha256")))
 
 
 def evidencia_vinculada(env, entrada, hist_e):
     """Conferência da referência de D40 pelo gate, quando ela aparece na entrada atual ou na
     julgada: completa, coerente com a entrada e ligada ao envelope (bruto, rodada e
-    tentativa). Sem a referência nas duas, devolve True: a ausência é tratada no `decide`."""
+    tentativa). A referência é obrigatória quando há preparo formal."""
     ev = ((entrada or {}).get("execucao") or {}).get("evidencia")
     ev_hist = ((hist_e or {}).get("execucao") or {}).get("evidencia")
     if ev is None and ev_hist is None:
-        return True
-    return (evidencia_completa(ev, entrada) and ev["bruto_sha256"] == env.get("sha256_bruto")
+        return not ((entrada or {}).get("preparo") or (hist_e or {}).get("preparo"))
+    return (evidencia_completa(ev, entrada) and evidencia_completa(ev_hist, hist_e) and ev == ev_hist
+            and ev["bruto_sha256"] == env.get("sha256_bruto")
             and (ev["rodada"], ev["tentativa"]) == (env.get("rodada"), env.get("tentativa")))
+
 
 
 def _validar_contra_anterior(rr, ant, erros):
@@ -1199,12 +1490,12 @@ def _validar_contra_anterior(rr, ant, erros):
                     erros.add("expansao", f"{a['id']} novo fora do intervalo sem expansão")
 
 
-def validar_resultado(rr, entrada=None, anterior_rr=None, fase="julgador", conferir_anterior=True):
+def validar_resultado(rr, entrada=None, anterior_rr=None, fase="julgador", conferir_anterior=True, repo=None):
     erros = Erros()
     checar_esquema_resultado(rr, erros)
     if erros:
         return erros, False
-    validar_coerencia(rr, entrada, anterior_rr, fase, erros, conferir_anterior)
+    validar_coerencia(rr, entrada, anterior_rr, fase, erros, conferir_anterior, repo)
     return erros, True
 
 
@@ -1321,6 +1612,27 @@ def _restritos_de_seguranca(rr):
     return ptrs
 
 
+def julgamento_custodiado_confere(env, bruto):
+    """Confere o julgamento armazenado com a projeção permitida do bruto local."""
+    if bruto is None or sha256_hex(bruto) != env.get("sha256_bruto"):
+        return False
+    try:
+        julgado = carregar_bytes(bruto, MAX_OBJETO)
+    except ErroJson:
+        return False
+    erros = Erros()
+    checar_esquema_resultado(julgado, erros)
+    if erros or procurar_segredo(julgado):
+        return False
+    entrada = env["entrada"]
+    remover_integridade_sensivel(julgado, "/resultado", [], declaradas_nao_sensiveis(entrada))
+    repo = entrada["projeto"]["repo"]
+    restritos = _restritos_de_seguranca(julgado)
+    projecao = env["resultado"]
+    return (projecao == sanitizar(julgado, repo, "/resultado", [])
+            or projecao == sanitizar(julgado, repo, "/resultado", [], restritos))
+
+
 def declaradas_nao_sensiveis(entrada):
     pol = entrada.get("politica_publicacao") if isinstance(entrada, dict) else None
     return list((pol or {}).get("entradas_nao_sensiveis") or [])
@@ -1388,7 +1700,7 @@ def registro_recusado(entrada):
     return json.loads(json.dumps(rec))
 
 
-def construir_envelope(bruto, entrada, anterior_rr, parcial, publicar, classificacao=None, sem_bruto=None):
+def construir_envelope(bruto, entrada, anterior_rr, parcial, publicar, classificacao=None, sem_bruto=None, repo=None):
     # o segredo é procurado antes de qualquer redação, no bruto e na entrada
     if SEGREDOS.search(bruto.decode("utf-8", "replace")) or procurar_segredo(entrada):
         raise SegredoEncontrado()
@@ -1411,7 +1723,7 @@ def construir_envelope(bruto, entrada, anterior_rr, parcial, publicar, classific
                     or isinstance(rr.get("version"), bool):
                 estado, motivos = "versao-desconhecida", ["versao"]
             else:
-                erros, estrutural = validar_resultado(rr, entrada, anterior_rr, "julgador")
+                erros, estrutural = validar_resultado(rr, entrada, anterior_rr, "julgador", repo=repo)
                 if not estrutural:
                     estado, motivos = "malformado", erros.codigos()
                 elif erros:
@@ -1427,6 +1739,15 @@ def construir_envelope(bruto, entrada, anterior_rr, parcial, publicar, classific
         "resultado": json.loads(json.dumps(resultado)) if resultado is not None else None,
         "falha": None if resultado is not None else {"codigos": motivos, "tamanho_bruto": len(bruto)},
     }
+    if entrada.get("preparo") and estado == "valido":
+        conta = (classificacao or {}).get("arquivo", {}).get("conta_como_correcao")
+        coordenado = complementar_resultado(resultado, entrada, conta)
+        erros = Erros()
+        checar_esquema_resultado(coordenado, erros)
+        conferir_complemento(resultado, coordenado, entrada, conta, erros)
+        if erros:
+            raise Falha(EXIT_LIMITE, "complementação fora do contrato")
+        env["coordenacao"] = {k: coordenado[k] for k in CAMPOS_COMPLEMENTO}
     alterados = []
     remover_integridade_sensivel(env, "", alterados, declaradas_nao_sensiveis(entrada))
     # o texto livre dos achados de segurança e o que eles citam nunca é publicado
@@ -1452,6 +1773,7 @@ def construir_envelope(bruto, entrada, anterior_rr, parcial, publicar, classific
         # a identidade e a continuidade ficam, e o gate recalcula de novo.
         if classificacao is not None and divergencia_de_classificacao(env, entrada, classificacao):
             env["estado"], env["motivos"] = "julgamento-invalido", [MOTIVO_CLASSIFICACAO]
+            env.pop("coordenacao", None)
     if len(canonico(env)) > MAX_ENVELOPE:
         raise Falha(EXIT_LIMITE, "envelope acima do limite")
     return env
@@ -2013,6 +2335,11 @@ def _codigos_classificacao(env, serie_envs, repo):
         else:
             cod.add("resultado-invalido")
         return cod
+    if env["entrada"].get("preparo"):
+        esperado = complementar_resultado(env["resultado"], env["entrada"], classif.get("conta_como_correcao"))
+        campos = {k: esperado[k] for k in CAMPOS_COMPLEMENTO}
+        if canonico(env.get("coordenacao")) != canonico(campos):
+            cod.add("resultado-invalido")
     if classif.get("entrada_incoerente"):
         cod.add("entrada-incoerente")
         return cod
@@ -2100,7 +2427,7 @@ def _por_rodada_ambiguo(saida):
     return any(len(v) > 1 for v in por.values())
 
 
-def avaliar_gate(env, entrada, envelopes, repo, verificacao=None):
+def avaliar_gate(env, entrada, envelopes, repo, verificacao=None, bruto=None):
     """Decisão do gate. `verificacao` é o resultado da verificação do snapshot
     ({"codigos": {...}, "abandonadas": [(rodada, tentativa)]}); sem ela (o
     `--historico` antigo), o histórico é `nao-verificado`."""
@@ -2162,6 +2489,14 @@ def avaliar_gate(env, entrada, envelopes, repo, verificacao=None):
     else:
         b.add("base")
 
+    formal = bool((hist_e or {}).get("preparo") and entrada.get("preparo"))
+    if formal:
+        if any(hist_e.get(k) != entrada.get(k)
+               for k in ("preparo", "entrada_sha256", "observacao_execucao", "nonce")):
+            b.add("execucao-nao-confirmada")
+        if identidade_arvore(repo) != {"head": entrada["head"], "serie": entrada["serie"], "limpa": True}:
+            b.add("head")
+
     # --- validade recalculada (I7) ---------------------------------------------
     estado_atual = None
     for e, est, _ in saida:
@@ -2194,6 +2529,8 @@ def avaliar_gate(env, entrada, envelopes, repo, verificacao=None):
             b.add("veredito")
         if rr["modo"] != "completa":
             b.add("modo-nao-suportado")
+        if any(c["estado"] == "atendido" and not c["evidencias"] for c in rr["cas"]):
+            b.add("evidencia-incompativel")
         if not all(rr["piso"].values()):
             b.add("piso")
         if any(d["estado"] not in ("atendido", "excecao-aprovada", "nao-se-aplica") for d in rr["dod"]):
@@ -2207,6 +2544,11 @@ def avaliar_gate(env, entrada, envelopes, repo, verificacao=None):
     # --- classificação e coerência do ciclo (I14, I20) -------------------------
     if valido and hist_e is not None:
         b |= _codigos_classificacao(env, serie_envs, repo)
+        if formal:
+            erros = Erros()
+            _validar_contra_entrada(rr, hist_e, erros, repo)
+            if erros or not julgamento_custodiado_confere(env, bruto):
+                b.add("resultado-invalido")
     ciclo = entrada.get("ciclo")
     if ciclo is None:
         falta("ciclo")
@@ -2269,6 +2611,10 @@ def avaliar_gate(env, entrada, envelopes, repo, verificacao=None):
         b.add("limite-correcoes")
         escalonar = True
 
+    if not b and not formal:
+        # O leitor histórico mantém a decisão registrada. Mesmo um registro legado
+        # íntegro e válido não basta para emitir uma nova prontidão.
+        b.add("execucao-nao-confirmada")
     bloqueios = compor_bloqueios(b)
     return {"pronto_revisao": not bloqueios, "avaliado_em_head": entrada["head"],
             "rodada": env["rodada"], "tentativa": env["tentativa"],
@@ -3599,7 +3945,8 @@ RESERVA = S.obj({"kind": S.enum("review_reserva"), "version": S.qualquer(),
                  "estado": S.enum(*ESTADOS_RESERVA),
                  "envelope_sha256": S.ident(r"^[0-9a-f]{64}$", nulo=True)},
                 # aditivo (parte C): instante UTC em que a reserva passou a `lancada`
-                {"lancada_em": S.ident(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", nulo=True)})
+                {"lancada_em": S.ident(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", nulo=True),
+                 "preparo_sha256": SHA256, "entrada_sha256": SHA256})
 NOME_ARQUIVO = re.compile(r"^r([0-9]{3})-t([0-9]{3})-([0-9a-f]{40}|[0-9a-f]{64})\.json$")
 RE_PONTEIRO = re.compile(r"(?:^|/)(?:r([0-9]{3})-t([0-9]{3})-|r([0-9]{3})/t([0-9]{3})-)([0-9a-f]{40}|[0-9a-f]{64})\.json$")
 MANIFESTO = "manifesto.json"
@@ -3814,13 +4161,97 @@ def reserva_por_nonce(raiz, issue, serie, nonce):
     raise Falha(EXIT_USO, f"não há reserva {nonce} na série")
 
 
-def _transitar(raiz, res, novo, envelope_sha256=None):
-    """Uma transição da tabela de D13, dentro da trava. Devolve a reserva."""
+def sha_objeto(obj):
+    return sha256_hex(canonico(obj))
+
+
+def hash_previo(entrada):
+    previa = {k: v for k, v in entrada.items() if k not in ("entrada_sha256", "observacao_execucao")}
+    previa["execucao"] = None
+    observacao = entrada.get("observacao_execucao") or {}
+    if "politica_previa" in observacao:
+        previa["politica_publicacao"] = observacao["politica_previa"]
+    return sha_objeto(previa)
+
+
+def identidade_arvore(repo):
+    def ler(args):
+        return git(args, cwd=repo).stdout.decode().strip()
+
+    return {"head": ler(["rev-parse", "HEAD"]), "serie": ler(["branch", "--show-current"]),
+            "limpa": not ler(["status", "--porcelain=v1", "--untracked-files=all"])}
+
+
+def vincular_entrada(reserva, preparo):
+    if reserva.get("preparo_sha256") != sha_objeto(preparo):
+        raise Falha(EXIT_CONFLITO, "preparo divergente da reserva")
+    return dict(preparo, nonce=reserva["nonce"], rodada=reserva["rodada"], tentativa=reserva["tentativa"])
+
+
+def conferir_vinculo(reserva, entrada, previa=False):
+    if entrada is None or any(entrada.get(k) != reserva[k] for k in
+                              ("nonce", "issue", "serie", "rodada", "tentativa")):
+        raise Falha(EXIT_CONFLITO, "entrada-divergente: identidade da reserva")
+    if previa:
+        preparo = dict(entrada, nonce=None, tentativa=None)
+        if entrada["execucao"] is not None or reserva.get("preparo_sha256") != sha_objeto(preparo):
+            raise Falha(EXIT_CONFLITO, "entrada-divergente: conteúdo preparado")
+    elif (not reserva.get("entrada_sha256") or
+          reserva["entrada_sha256"] != entrada.get("entrada_sha256") or
+          reserva["entrada_sha256"] != hash_previo(entrada)):
+        raise Falha(EXIT_CONFLITO, "entrada-divergente: conteúdo entregue ao julgador")
+
+
+def projecao_execucao(ext, reserva):
+    ref = referencia_evidencia(ext, reserva)
+    ee = ext.get("entrada_execucao") if isinstance(ext, dict) else None
+    if (ref is None or not isinstance(ee, dict) or set(ee) != {"fonte", "id", "status"}
+            or ext.get("status") != ee["status"] or ext.get("entrada_sha256") != reserva.get("entrada_sha256")):
+        raise Falha(EXIT_CONFLITO, "execucao-inconsistente: status, reserva ou entrada entregue")
+    dims = ext.get("dimensoes")
+    if not isinstance(dims, dict):
+        raise Falha(EXIT_CONFLITO, "execucao-inconsistente: dimensões ausentes")
+    identidade = dims.get("identidade")
+    if ee["status"] is None:
+        esperados = (None, None)
+    else:
+        id_observado = identidade.get("valor") if isinstance(identidade, dict) else None
+        esperados = (id_observado, f"{ext.get('harness')}:artefato-nativo")
+    if (ee["id"], ee["fonte"]) != esperados:
+        raise Falha(EXIT_CONFLITO, "execucao-inconsistente: agente ou fonte divergem da observação")
+    if (not ref["sessao"] or not ref["artefato_sha256"] or
+            (ee["status"] == "succeeded" and (not ee["id"] or not ee["fonte"] or not ref["bruto_sha256"]))):
+        raise Falha(EXIT_CONFLITO, "execucao-inconsistente: prova de conclusão incompleta")
+    return dict(ee, evidencia=ref)
+
+
+def fatos_execucao(ext, arvore, politica_previa, pr_confere):
+    dims = ext["dimensoes"]
+    obs = {"arvore": arvore, "pr_confere": pr_confere,
+           "sintetica": dims["sessao"]["natureza"] != "nativa-observada",
+           "politica_previa": politica_previa}
+    for nome in ("runtime_observado", "modelo_configurado", "modelo_observado"):
+        dim = dims.get(nome)
+        dim = dim if isinstance(dim, dict) else {}
+        valor = dim.get("valor")
+        if isinstance(valor, list):
+            valor = valor[0] if len(valor) == 1 else None
+        obs[nome] = {"valor": valor, "fonte": dim.get("fonte") if valor is not None else None}
+    if "comandos" in ext:
+        obs["comandos"] = ext["comandos"]
+    if "consumo" in ext:
+        obs["consumo"] = ext["consumo"]
+    return obs
+
+
+def _conferir_transicao(res, novo, envelope_sha256=None, entrada_sha256=None):
     atual = res["estado"]
+    if envelope_sha256 and res.get("envelope_sha256") not in (None, envelope_sha256):
+        raise Falha(EXIT_CONFLITO, "a reserva já aponta para outro envelope")
     if atual == novo:
-        if envelope_sha256 and res.get("envelope_sha256") not in (None, envelope_sha256):
-            raise Falha(EXIT_CONFLITO, "a reserva já aponta para outro envelope")
-        return res
+        if entrada_sha256 and entrada_sha256 != res.get("entrada_sha256"):
+            raise Falha(EXIT_CONFLITO, "a reserva já foi lançada com outra entrada")
+        return
     if novo == "abandonada":
         ok = atual in RESERVA_ABERTA
     else:
@@ -3828,12 +4259,19 @@ def _transitar(raiz, res, novo, envelope_sha256=None):
             and ORDEM_RESERVA.index(novo) == ORDEM_RESERVA.index(atual) + 1
     if not ok:
         raise Falha(EXIT_CONFLITO, f"transição inválida da reserva: {atual} -> {novo}")
+
+
+def _transitar(raiz, res, novo, envelope_sha256=None, entrada_sha256=None):
+    """Uma transição da tabela de D13, dentro da trava. Devolve a reserva."""
+    _conferir_transicao(res, novo, envelope_sha256, entrada_sha256)
+    if res["estado"] == novo:
+        return res
     nova = dict(res, estado=novo)
     if novo == "lancada":
         nova["lancada_em"] = _agora_utc()
+        if entrada_sha256:
+            nova["entrada_sha256"] = entrada_sha256
     if envelope_sha256:
-        if res.get("envelope_sha256") not in (None, envelope_sha256):
-            raise Falha(EXIT_CONFLITO, "a reserva já aponta para outro envelope")
         nova["envelope_sha256"] = envelope_sha256
     _exigir_trava(raiz, res["issue"], res["serie"])
     fd = _dir_reservas(raiz, res["issue"], res["serie"])
@@ -3867,7 +4305,7 @@ def _envelopes_para_reserva(raiz, remoto, issue, serie):
     return ler_locais(raiz, issue, serie)
 
 
-def reservar(raiz, entrada, remoto=None):
+def reservar(raiz, entrada, remoto=None, repo=None):
     """`store reserve`: aloca a tentativa com escrita exclusiva e grava `reservada`."""
     issue, serie, rodada = entrada["issue"], entrada["serie"], entrada["rodada"]
     with trava_serie(raiz, issue, serie):
@@ -3898,6 +4336,13 @@ def reservar(raiz, entrada, remoto=None):
             raise Falha(EXIT_LIMITE, "tentativas demais na rodada")
         res = {"kind": "review_reserva", "version": 1, "nonce": nonce, "issue": issue, "serie": serie,
                "rodada": rodada, "tentativa": proxima, "estado": "reservada", "envelope_sha256": None}
+        if entrada.get("preparo"):
+            conferir_modalidades(entrada, repo)
+            if identidade_arvore(repo) != {"head": entrada["head"], "serie": serie, "limpa": True}:
+                raise Falha(EXIT_CONFLITO, "arvore-divergente: antes da reserva")
+            if any(entrada.get(k) is not None for k in ("nonce", "tentativa", "execucao", "entrada_sha256")):
+                raise Falha(EXIT_CONFLITO, "reserve recebe o preparo antes da vinculação")
+            res["preparo_sha256"] = sha_objeto(entrada)
         _exigir_trava(raiz, issue, serie)
         fd = _dir_reservas(raiz, issue, serie)
         try:
@@ -4190,7 +4635,7 @@ def ler_sem_bruto(raiz, res):
 
 
 def marcar_reserva(raiz, issue, serie, nonce, estado, bruto=None, entrada=None, classificacao=None,
-                   execucao=None, remoto=None, artefato=None):
+                   execucao=None, remoto=None, artefato=None, repo=None):
     """`store reserve --marcar lancada|concluida`. Na passagem a `concluida`, custodia
     também a classificação (D38) e a referência da evidência de execução (D40), se dadas.
     Com `artefato` (`--sem-bruto`), é a passagem da D43: sem bruto, só com todas as condições."""
@@ -4201,6 +4646,33 @@ def marcar_reserva(raiz, issue, serie, nonce, estado, bruto=None, entrada=None, 
             raise Falha(EXIT_USO, "a classificação e a evidência de execução só são custodiadas em --marcar concluida")
         if extras and res["estado"] not in ("lancada", "concluida"):
             raise Falha(EXIT_CONFLITO, f"a custódia da classificação vale só antes do put (reserva {res['estado']})")
+        _conferir_transicao(res, estado)
+        sha_entrada = None
+        if res.get("preparo_sha256"):
+            conferir_vinculo(res, entrada, previa=estado == "lancada")
+            if estado == "lancada":
+                arvore = identidade_arvore(repo)
+                if arvore != {"head": entrada["head"], "serie": serie, "limpa": True}:
+                    raise Falha(EXIT_CONFLITO, "arvore-divergente: antes do lançamento")
+                if procurar_segredo(entrada):
+                    raise SegredoEncontrado()
+                sha_entrada = sha_objeto(entrada)
+                _conferir_transicao(res, estado, entrada_sha256=sha_entrada)
+                _gravar_lateral_json(raiz, issue, serie, f"{nonce}.entrada-previa", entrada)
+            else:
+                if not classificacao or not execucao or entrada.get("execucao") != projecao_execucao(execucao, res):
+                    raise Falha(EXIT_CONFLITO, "execucao-inconsistente: falta extração ou classificação vinculada")
+                obs = entrada.get("observacao_execucao") or {}
+                previa = _ler_lateral_json(raiz, issue, serie, f"{nonce}.entrada-previa")
+                if not previa or sha_objeto(previa) != res["entrada_sha256"]:
+                    raise Falha(EXIT_CORROMPIDO, "entrada entregue ausente ou alterada na custódia")
+                if (not obs.get("arvore") or fatos_execucao(execucao, obs["arvore"], previa["politica_publicacao"], obs.get("pr_confere")) != obs
+                        or entrada["preparo"]["harness"] != execucao.get("harness")):
+                    raise Falha(EXIT_CONFLITO, "execucao-inconsistente: observação pós-execução divergente")
+                if procurar_segredo(entrada):
+                    raise SegredoEncontrado()
+        elif entrada and entrada.get("preparo"):
+            raise Falha(EXIT_CONFLITO, "tentativa formal exige reserva formal")
         if estado == "concluida":
             sem_bruto = artefato is not None
             if sem_bruto:
@@ -4225,10 +4697,12 @@ def marcar_reserva(raiz, issue, serie, nonce, estado, bruto=None, entrada=None, 
                 custodiado = bruto_da_reserva(raiz, res)
                 if custodiado is None or custodiado[0] != sha256_hex(bruto):
                     raise Falha(EXIT_CONFLITO, "a reserva já tem outro bruto custodiado")
+            if res.get("preparo_sha256"):
+                docs.append((f"{nonce}.entrada-final", entrada))
             for nome, doc in docs:
                 _gravar_lateral_json(raiz, issue, serie, nome, doc)
                 _falha_injetada(f"reserva-apos-{nome.split('.')[-1]}")
-        return _transitar(raiz, res, estado)
+        return _transitar(raiz, res, estado, entrada_sha256=sha_entrada)
 
 
 def retomar_reserva(raiz, issue, serie, nonce, artefato=None, bruto=None):
@@ -4239,6 +4713,8 @@ def retomar_reserva(raiz, issue, serie, nonce, artefato=None, bruto=None):
         if est == "reservada":
             return res, "lancar", EXIT_OK
         if est == "lancada":
+            if artefato == "achado" and res.get("preparo_sha256"):
+                return res, "extrair-e-concluir", EXIT_PENDENTE
             if artefato == "achado":
                 if bruto is None:
                     raise Falha(EXIT_USO, "--artefato achado exige --bruto")
@@ -4267,6 +4743,7 @@ def reconciliar(raiz, issue, serie, nonce, motivo):
         res = reserva_por_nonce(raiz, issue, serie, nonce)
         if res["estado"] == "fechada":
             raise Falha(EXIT_CONFLITO, "a reserva já está fechada: não há o que reconciliar")
+        _conferir_transicao(res, "abandonada")
         _gravar_lateral(raiz, issue, serie, f"{nonce}.motivo", motivo.strip())
         return _transitar(raiz, res, "abandonada")
 
@@ -4634,12 +5111,44 @@ def _ler_envelope_arquivo(caminho):
         raise Falha(EXIT_CORROMPIDO, f"envelope: {e.codigo} {e.detalhe}")
 
 
+def resposta_validacao(a, erros, estrutural):
+    if a.diagnostico_json:
+        verificacoes = [{"codigo": codigo, "campo_ou_ca": campo_diagnostico(detalhe)}
+                        for codigo, detalhe in erros.itens]
+        print(json.dumps({"etapa": a.fase, "valido": not erros, "diagnosticos": verificacoes,
+                          "coerencia_verificada": estrutural,
+                          "acao": "continuar" if not erros else "registrar-tentativa-invalida"}, ensure_ascii=False, sort_keys=True))
+    elif erros:
+        for codigo, detalhe in erros.itens:
+            print(f"invalido: {codigo} {detalhe}")
+    else:
+        print("valido")
+    return EXIT_INVALIDO if erros else EXIT_OK
+
+
+def campo_diagnostico(detalhe):
+    # Retém somente caminhos de esquema ou identificadores conhecidos em diagnósticos externos.
+    for padrao in (r"(?:^| )(CA[1-9][0-9]{0,3}|E[1-9][0-9]{0,5}|A[1-9][0-9]{0,5})(?:\b|:)",
+                   r"^((?:resultado|entrada)(?:\.[A-Za-z_]+|\[[0-9]+\])*)\b"):
+        m = re.search(padrao, detalhe)
+        if m:
+            return m[1]
+    return detalhe if detalhe in CAMPOS_COMPLEMENTO else None
+
+
+def hash_bruto_confere(entrada, bruto):
+    evidencia = (entrada.get("execucao") or {}).get("evidencia") or {}
+    return evidencia.get("bruto_sha256") == sha256_hex(bruto)
+
+
 def cmd_validate(a):
     try:
-        rr = carregar_arquivo(a.resultado, MAX_OBJETO)
+        dados_resultado = ler_bytes(a.resultado, MAX_OBJETO)
+        rr = carregar_bytes(dados_resultado, MAX_OBJETO)
     except ErroJson as e:
-        print(f"invalido: {e.codigo} {e.detalhe}")
-        return EXIT_INVALIDO
+        erros = Erros()
+        erros.add(e.codigo, e.detalhe)
+        return resposta_validacao(a, erros, False)
     entrada = _ler_entrada(a.entrada) if a.entrada else None
     anterior = None
     if a.anterior:
@@ -4662,7 +5171,35 @@ def cmd_validate(a):
         if not ok_ant:
             print("invalido: ref-reaproveitada o anterior informado não é um resultado válido")
             return EXIT_INVALIDO
-    erros, estrutural = validar_resultado(rr, entrada, anterior, a.fase)
+    erros, estrutural = validar_resultado(rr, entrada, anterior, a.fase, repo=a.repo)
+    formal = entrada is not None and entrada.get("preparo")
+    if formal and a.fase == "coordenacao" and not a.bruto:
+        erros.add("bruto-ausente", "resultado")
+    if formal and a.fase == "julgador" and not hash_bruto_confere(entrada, dados_resultado):
+        erros.add("bruto-divergente", "resultado")
+    if a.bruto:
+        if a.fase != "coordenacao" or entrada is None:
+            raise Falha(EXIT_USO, "--bruto exige --fase coordenacao e --entrada")
+        try:
+            dados_bruto = ler_bytes(a.bruto, MAX_OBJETO)
+            bruto = carregar_bytes(dados_bruto, MAX_OBJETO)
+        except ErroJson as e:
+            raise Falha(EXIT_INVALIDO, f"bruto: {e.codigo}")
+        iniciais, _ = validar_resultado(bruto, entrada, anterior, "julgador", repo=a.repo)
+        if formal and not hash_bruto_confere(entrada, dados_bruto):
+            iniciais.add("bruto-divergente", "resultado")
+        if iniciais:
+            for codigo, detalhe in iniciais.itens:
+                erros.add(codigo, detalhe)
+        elif estrutural:
+            conta = None
+            if a.classificacao:
+                try:
+                    dados = carregar_arquivo(a.classificacao, MAX_OBJETO)
+                except ErroJson as e:
+                    raise Falha(EXIT_INVALIDO, f"classificacao: {e.codigo}")
+                conta = dados.get("conta_como_correcao") if isinstance(dados, dict) else None
+            conferir_complemento(bruto, rr, entrada, conta, erros)
     if a.classificacao and estrutural:
         try:
             classif = carregar_arquivo(a.classificacao, MAX_OBJETO)
@@ -4670,12 +5207,7 @@ def cmd_validate(a):
             raise Falha(EXIT_INVALIDO, f"classificacao: {e.codigo} {e.detalhe}")
         for d in conferir_classificacao(rr, classif):
             erros.add("classificacao", d)
-    if erros:
-        for c, d in erros.itens:
-            print(f"invalido: {c} {d}")
-        return EXIT_INVALIDO
-    print("valido")
-    return EXIT_OK
+    return resposta_validacao(a, erros, estrutural)
 
 
 def cmd_interval(a):
@@ -4692,6 +5224,32 @@ def cmd_classify(a):
     if res.get("entrada_incoerente"):
         say(f"entrada-incoerente: {res['entrada_incoerente']}")
     return codigo
+
+
+def bruto_formal_do_gate(custodia, env):
+    entrada = env.get("entrada") or {}
+    if not entrada.get("preparo") or not entrada.get("nonce"):
+        return None
+    try:
+        raiz = raiz_custodia(custodia)
+        res = reserva_por_nonce(raiz, env["issue"], env["serie"], entrada["nonce"])
+        if (res["estado"] != "fechada" or not res.get("preparo_sha256")
+                or res["envelope_sha256"] != _sha_env(env)
+                or res.get("entrada_sha256") != entrada.get("entrada_sha256")):
+            return None
+        final = _ler_lateral_json(raiz, res["issue"], res["serie"], f"{res['nonce']}.entrada-final")
+        if not final:
+            return None
+        conferir_vinculo(res, final)
+        if ler_execucao_custodiada(raiz, res) != final["execucao"]["evidencia"]:
+            return None
+        remover_integridade_sensivel(final, "/entrada", [], declaradas_nao_sensiveis(final))
+        if sanitizar(final, entrada["projeto"]["repo"], "/entrada", []) != entrada:
+            return None
+        bruto = bruto_da_reserva(raiz, res)
+        return bruto[2] if bruto else None
+    except Falha:
+        return None
 
 
 def cmd_gate(a):
@@ -4716,7 +5274,8 @@ def cmd_gate(a):
                 envs = []
                 verif = {"codigos": {"historico-nao-verificado", {EXIT_INACESSIVEL: "historico-inacessivel"}.get(
                     f.codigo, "historico-corrompido")}, "abandonadas": []}
-        res = avaliar_gate(env, entrada, envs, a.repo, verif)
+        bruto = bruto_formal_do_gate(a.custodia, env) if a.snapshot else None
+        res = avaliar_gate(env, entrada, envs, a.repo, verif, bruto)
     except Exception as e:  # noqa: BLE001  falha fechada: nunca uma exceção sem tratamento
         say(f"erro interno do gate ({type(e).__name__}); não autorizado")
         return EXIT_GIT
@@ -5230,6 +5789,14 @@ def _store_put_travado(a, raiz, entrada):
             raise Falha(EXIT_CONFLITO, "a entrada não corresponde à rodada e à tentativa da reserva")
         if reserva["estado"] not in ("concluida", "persistindo", "persistida", "fechada"):
             raise Falha(EXIT_CONFLITO, f"transição inválida da reserva: {reserva['estado']} -> persistindo")
+        if reserva.get("preparo_sha256"):
+            conferir_vinculo(reserva, entrada)
+            previa = _ler_lateral_json(raiz, issue, serie, f"{a.reserva}.entrada-previa")
+            final = _ler_lateral_json(raiz, issue, serie, f"{a.reserva}.entrada-final")
+            if not previa or sha_objeto(previa) != reserva["entrada_sha256"] or final != entrada:
+                raise Falha(EXIT_CORROMPIDO, "entrada custodiada ausente ou alterada")
+        elif entrada.get("preparo"):
+            raise Falha(EXIT_CONFLITO, "tentativa formal exige reserva formal")
         custodiado = bruto_da_reserva(raiz, reserva)
         if custodiado is None:
             raise Falha(EXIT_CORROMPIDO, "reserva sem bruto custodiado")
@@ -5272,7 +5839,7 @@ def _store_put_travado(a, raiz, entrada):
                 if canonico(informada) != canonico(class_cust["classificacao"]):
                     raise Falha(EXIT_CONFLITO, "a --classificacao informada difere da custodiada na reserva")
     else:
-        if ev_exec is not None:
+        if ev_exec is not None or entrada.get("preparo"):
             raise Falha(EXIT_CONFLITO, "a entrada cita uma evidência de execução sem reserva que a custodie")
         if not a.bruto:
             raise Falha(EXIT_USO, "store put exige --entrada e --bruto")
@@ -5325,7 +5892,8 @@ def _store_put_travado(a, raiz, entrada):
                 dado = None  # não é a saída do classify: a tentativa vira julgamento-invalido
             classif = {"arquivo": dado, "repo": a.repo,
                        "historico": [e for e in envs if _chave(e) < limite]}
-        env = construir_envelope(bruto, entrada, anterior_rr, a.parcial, publicar_remoto, classif, sem_bruto)
+        parcial = a.parcial or (entrada.get("preparo") and (entrada.get("execucao") or {}).get("status") == "parcial")
+        env = construir_envelope(bruto, entrada, anterior_rr, parcial, publicar_remoto, classif, sem_bruto, repo=a.repo)
     except SegredoEncontrado:
         del bruto
         if reserva:
@@ -5443,15 +6011,20 @@ def _store_reserva(a, raiz):
             except ErroJson as e:
                 raise Falha(EXIT_USO, f"--execucao ilegível: {e.codigo}")
         res = marcar_reserva(raiz, a.issue, a.serie, a.nonce, a.marcar, bruto, entrada, classificacao,
-                             execucao, a.remoto, artefato)
+                             execucao, a.remoto, artefato, a.repo)
         acao, saida = "ok", EXIT_OK
     else:
-        res, acao, saida = reservar(raiz, _ler_entrada(a.entrada), a.remoto), "lancar", EXIT_OK
+        res, acao, saida = reservar(raiz, _ler_entrada(a.entrada), a.remoto, a.repo), "lancar", EXIT_OK
     # `arquivo` (aditivo): o caminho da reserva na custódia, que o `extract --reserva` lê
     arquivo = os.path.join(raiz, "fabrica", "revisoes", f"issue-{res['issue']}",
                            f"serie-{codificar_serie(res['serie'])}", "reservas", f"{res['nonce']}.json")
-    print(json.dumps({"nonce": res["nonce"], "estado": res["estado"], "rodada": res["rodada"],
-                      "tentativa": res["tentativa"], "acao": acao, "arquivo": arquivo}, ensure_ascii=False, indent=2))
+    saida_reserva = {"nonce": res["nonce"], "estado": res["estado"], "rodada": res["rodada"],
+                      "tentativa": res["tentativa"], "acao": acao, "arquivo": arquivo}
+    if res.get("entrada_sha256"):
+        saida_reserva["entrada_sha256"] = res["entrada_sha256"]
+        if acao == "put":
+            saida_reserva["entrada"] = os.path.join(os.path.dirname(arquivo), f"{res['nonce']}.entrada-final")
+    print(json.dumps(saida_reserva, ensure_ascii=False, indent=2))
     return saida
 
 
@@ -5510,7 +6083,10 @@ def main(argv=None):
     v.add_argument("--entrada")
     v.add_argument("--anterior")
     v.add_argument("--fase", choices=("julgador", "coordenacao"), default="julgador")
+    v.add_argument("--repo", default=".")
     v.add_argument("--classificacao")
+    v.add_argument("--diagnostico-json", action="store_true")
+    v.add_argument("--bruto", help="valida a complementação contra o julgamento extraído")
     i = sub.add_parser("interval")
     i.add_argument("--anterior", required=True)
     i.add_argument("--head", required=True)

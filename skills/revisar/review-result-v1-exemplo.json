@@ -13,7 +13,7 @@
   "arquivos_do_intervalo": [],
   "base": {"ref": "origin/main", "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "merge_base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "drift": "em-dia"},
   "spec": {"tipo": "completa", "caminho": "specs/SPEC-900.md", "blob": "5555555555555555555555555555555555555555", "comentario_id": null, "hash_conteudo": null, "aprovada": {"blob": "5555555555555555555555555555555555555555", "comentario_id": null, "hash_conteudo": null, "fonte": "registro da aprovação"}},
-  "julgador": {"runtime_observado": {"valor": "claude-code", "fonte": "execution_result"}, "modelo_configurado": {"valor": "opus", "fonte": "stage-model.sh"}, "modelo_observado": {"valor": "claude-opus-5-5", "fonte": "artefato-nativo"}, "isolamento": {"garantia": "regra", "mecanismo": "agents/revisor.md com Bash; conferência da árvore"}},
+  "julgador": {"runtime_observado": {"valor": null, "fonte": null}, "modelo_configurado": {"valor": null, "fonte": null}, "modelo_observado": {"valor": null, "fonte": null}, "isolamento": {"garantia": "regra", "mecanismo": "conferência da árvore"}},
   "arvore": {"head_antes": "1111111111111111111111111111111111111111", "head_depois": "1111111111111111111111111111111111111111", "status_antes": "", "status_depois": "", "temporarios_permitidos": ["screenshots/"]},
   "ambientes": [
     {"id": "AMB1", "executor": "etapa", "runtime_observado": {"valor": "claude-code", "fonte": "execution_result"}, "isolamento": "sbx", "ferramentas": {"python": "3.12.7"}, "entradas_ignoradas": [{"id": "IG1", "caminho": "build/issue-state-fixtures.json", "origem": "gerado das fixtures versionadas pelo make test", "sensibilidade": "nao-sensivel", "verificavel": true, "integridade_antes": {"algoritmo": "sha256", "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}, "integridade_depois": {"algoritmo": "sha256", "valor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}, "conferencia_rodada": "igual", "condicao": "igual ao gerado das fixtures do head"}], "dependencias_externas": [], "run_url": null}
@@ -50,6 +50,6 @@
   "nao_encontrado": [],
   "pendencias": [],
   "veredito": "corrigir",
-  "validade": {"resultado": "valido", "execucao": "succeeded", "motivo": null},
-  "gate": {"pronto_revisao": false, "avaliado_em_head": "1111111111111111111111111111111111111111", "spec_aprovada_confere": true, "evidencias_ci": [], "bloqueios": ["ci-ausente", "pr", "veredito"]}
+  "validade": null,
+  "gate": null
 }

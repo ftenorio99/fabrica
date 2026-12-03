@@ -24,6 +24,7 @@ cd "<worktree da issue>"
 ISSUE=<nº da issue>; PR=<nº do PR>; REPO=<dono>/<repo>
 MOTIVO=<vazio na primeira rodada da série; senão correcao, ci-pendente, base, repeticao-invalido ou repeticao-teto>
 REGRA=<pronto se a regra atual do SKILL.md aplicaria pronto-revisao; senão nao>
+FONTES_ORIGEM=<caminho do manifesto de fontes autorizado ou vazio>
 ```
 
 **Preparação** (custódia do clone, pasta temporária da sessão, modo e onde a série nasceu). Aqui nada lê a configuração de publicação: ela vem da política resolvida no passo 2, sobre a `main` buscada naquele momento, nunca de um `origin/main` que pode estar desatualizado. O `store destino` não reserva, não publica e não muda âncora nem registro. Ele lê o registro local, os espelhos do remoto, as reservas e o `origin` da série e diz onde ela nasceu (`origem`), porque o núcleo nunca mistura a numeração do registro local com a do remoto. O único transporte de publicação suportado é o remoto bare local (um caminho absoluto ou uma URL do esquema file); o `https` não publica nesta versão. O `ORIGEM` é a URL configurada, sem as reescritas `insteadOf`. Ler o remoto não publica nada: só atualiza, na custódia, o cache de observação dele (o que foi buscado e o último tip visto, que só anda para a frente e serve para recusar rollback ou reescrita, nunca para autorizar).
@@ -55,10 +56,21 @@ Com a `origem` `remoto`, o `REMOTO` é o `origin` desde a preparação. Nos outr
    ANTERIOR="$(jq -r 'if .situacao == "valido" then "r\(.rodada + 1000 | tostring | .[1:])-t\(.tentativa + 1000 | tostring | .[1:])-\(.head).json" else "" end' "$T/latest.json")"
    ANTERIOR="${ANTERIOR:+$T/snap0/$ANTERIOR}"
    ```
-2. **Entrada:**
+2. **Preparo e prontidão.** Monte um manifesto JSON local indexado por CA já aprovado, com lista de fontes por CA. Trabalhe no ambiente autorizado da etapa. O preparo confere acesso e procedência. O julgador decide se a observação prova o CA. Use as formas abaixo:
+   - `{"tipo":"leitura","caminho":"docs/guia.md"}` para um arquivo versionado que possa ser lido no head.
+   - `{"tipo":"executar","argv":["bash","verifica-exemplo.sh"],"caminhos":["verifica-exemplo.sh"]}` para um comando permitido e executável na worktree, com os arquivos necessários. A invocação Bash deve corresponder à representação de argv com aspas de shell (`shlex.join`). O comando precisa retornar pela ferramenta para o extrator registrar sua execução. O revisor ainda registra a observação.
+   - `{"tipo":"observacao","evidencia":{...}}` para evidência V1 de fonte já observada. Em `ci`, inclua também `ca`, `caso` e `observado`, ligados à asserção demonstrada. Um recibo agregado deixa a verificação do CA pendente.
+   - `{"tipo":"adiada"}` para um adiamento previsto e justificado na spec.
+   - Um manifesto lacunar gera diagnóstico por CA. Em `sombra` a revisão legada continua sem pedir o bloco formal e sem uma chamada extra.
+
    ```bash
-   python3 <diretório base desta skill>/../../scripts/review-input.py build --issue "$ISSUE" --wt "$PWD" --repo "$REPO" --pr "$PR" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} \
+   python3 <diretório base desta skill>/../../scripts/review-input.py build --issue "$ISSUE" --wt "$PWD" --repo "$REPO" ${PR:+--pr "$PR"} --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} \
      ${MOTIVO:+--motivo-rodada "$MOTIVO"} --saida "$T/i0.json"
+   bash <diretório base desta skill>/../../scripts/harness.sh detect >"$T/harness"
+   HARNESS="$(cat "$T/harness")"
+   if [ -n "$FONTES_ORIGEM" ]; then cp -- "$FONTES_ORIGEM" "$T/fontes.json"; else printf '{}\n' >"$T/fontes.json"; fi
+   python3 <diretório base desta skill>/../../scripts/review-input.py preflight --entrada "$T/i0.json" --fontes "$T/fontes.json" \
+     --harness "$HARNESS" --wt "$PWD" --saida "$T/preparado.json" >"$T/preflight.json"
    ```
 3. **Destino, política e reserva.** A política resolvida é a `politica_publicacao` da entrada: o `publicar` de `.fabrica/revisoes.json` em `origin/main` (buscada pelo `build`; nunca a configuração da branch do PR), com a visibilidade lida do `gh`, ou `null`. O `store destino --fatos` junta essa política com os fatos da preparação, sem ler o remoto de novo, e decide o destino da tentativa. Ele só aceita a saída da preparação desta mesma operação: a mesma issue, série e `origin` da chamada, a decisão que aqueles fatos produzem e as mesmas reservas na custódia (nada reservado desde a preparação). Outra saída sai com 2, sem reserva. A política decide a publicação; o registro local não depende dela:
    - **sem configuração, ou `publicar: false`:** registro local, sem publicação e sem diagnóstico;
@@ -75,21 +87,28 @@ Com a `origem` `remoto`, o `REMOTO` é o `origin` desde a preparação. Nos outr
    REMOTO="$(jq -r '.decisao.remoto // ""' "$T/destino.json")"; POLITICA="$(jq -r .decisao.politica "$T/destino.json")"
    PUBLICACAO="$(jq -r '.decisao.diagnostico // ""' "$T/destino.json")"
    if [ -n "$PUBLICACAO" ]; then printf '**Núcleo (sombra):** não publicado — %s; ficou só o registro local\n' "$PUBLICACAO" >"$T/publicacao.txt"; fi
-   python3 <diretório base desta skill>/../../scripts/review-result.py store reserve --entrada "$T/i0.json" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} >"$T/res.json"
+   python3 <diretório base desta skill>/../../scripts/review-result.py store reserve --entrada "$T/preparado.json" --repo "$PWD" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} >"$T/res.json"
    NONCE="$(jq -r .nonce "$T/res.json")"; RESERVA="$(jq -r .arquivo "$T/res.json")"
-   python3 <diretório base desta skill>/../../scripts/review-result.py store reserve --marcar lancada --issue "$ISSUE" --serie "$SERIE" --nonce "$NONCE" --custodia "$CUSTODIA"
+   python3 <diretório base desta skill>/../../scripts/review-input.py vincular --wt "$PWD" --entrada "$T/preparado.json" --fontes "$T/fontes.json" \
+     --reserva "$NONCE" --custodia "$CUSTODIA" --saida "$T/entrada-julgador.json" >"$T/vinculo.json"
+   INPUT_SHA="$(jq -r .entrada_sha256 "$T/vinculo.json")"
+   python3 <diretório base desta skill>/../../scripts/review-result.py store reserve --marcar lancada --issue "$ISSUE" --serie "$SERIE" --nonce "$NONCE" --custodia "$CUSTODIA" \
+     --entrada "$T/entrada-julgador.json" --repo "$PWD"
    ```
-4. **Revisor:** passe a ele o caminho `$T/i0.json`, o caminho do esquema (`<diretório base desta skill>/review-result-v1.md`), o Review Result anterior válido em `$ANTERIOR` (só leitura, para manter os IDs; vazio na primeira rodada) e o `$NONCE` no prompt. A rodada é sempre completa.
-5. **Execução, entrada atualizada, classificação e conclusão.** No Claude Code, o `extract` lê a sessão pelo `CLAUDE_CODE_SESSION_ID`, com a natureza `nativa-observada`. No OpenCode e no Antigravity, troque `--harness claude-code` por `--harness opencode` ou `--harness antigravity`, e `--dir "${PAI%.jsonl}" --natureza nativa-observada` por `--transcricao "<artefato nativo da chamada>" --natureza sintetica`; para eles, a conclusão sem bruto (D43) não se aplica e sai com 12. No Codex, o `extract` recusa o harness (D15), e o passo segue a tabela abaixo. O suporte continua `nao-comprovado` nos três harnesses.
+4. **Revisor.** Passe os caminhos de `$T/entrada-julgador.json`, `$T/fontes.json`, do esquema (`<diretório base desta skill>/review-result-v1.md`) e do resultado anterior válido, em modo somente leitura. Na primeira mensagem da chamada, inclua `nonce=$NONCE` e as linhas próprias `review_input_sha256=$INPUT_SHA`, `review_input_path=$T/entrada-julgador.json`
+e `review_sources_path=$T/fontes.json`, com os valores expandidos. Essa linha registra a atribuição da chamada. O revisor continua independente e a rodada é completa.
+5. **Extração, validação e conclusão.** O leitor do Claude Code usa a sessão associada à chamada. Consultas de transcrição ficam no ambiente autorizado. O preflight formal de OpenCode e Antigravity informa a falta de um leitor nativo atribuível. Os leitores sintéticos continuam cobertos por fixtures. O suporte nativo nos três harnesses ainda depende de certificação separada.
    ```bash
    PAI="$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -mindepth 2 -maxdepth 2 -name "$CLAUDE_CODE_SESSION_ID.jsonl")"
    python3 <diretório base desta skill>/../../scripts/review-execution.py extract --harness claude-code --nonce "$NONCE" --dir "${PAI%.jsonl}" --natureza nativa-observada \
-     --reserva "$RESERVA" --saida-bruto "$T/bruto" --saida-execucao "$T/exec.json"
-   python3 <diretório base desta skill>/../../scripts/review-input.py build --issue "$ISSUE" --wt "$PWD" --repo "$REPO" --pr "$PR" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} \
-     ${MOTIVO:+--motivo-rodada "$MOTIVO"} --reserva "$NONCE" --execucao "$T/exec.json" --saida "$T/in.json"
+     --reserva "$RESERVA" --entrada "$T/entrada-julgador.json" --fontes "$T/fontes.json" --saida-bruto "$T/bruto" --saida-execucao "$T/exec.json"
+   python3 <diretório base desta skill>/../../scripts/review-input.py finalizar --wt "$PWD" --entrada "$T/entrada-julgador.json" --custodia "$CUSTODIA" \
+     --reserva "$NONCE" --execucao "$T/exec.json" --saida "$T/in.json"
    python3 <diretório base desta skill>/../../scripts/review-result.py store get --issue "$ISSUE" --serie "$SERIE" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} --destino "$T/hist" >/dev/null
    python3 <diretório base desta skill>/../../scripts/review-result.py classify --entrada "$T/in.json" --historico "$T/hist" --repo "$PWD" >"$T/class.json"
    if [ -f "$T/bruto" ]; then
+     python3 <diretório base desta skill>/../../scripts/review-result.py validate "$T/bruto" --fase julgador --entrada "$T/in.json" --repo "$PWD" \
+       ${ANTERIOR:+--anterior "$ANTERIOR"} --classificacao "$T/class.json" --diagnostico-json >"$T/julgamento.json" || [ "$?" -eq 1 ]
      python3 <diretório base desta skill>/../../scripts/review-result.py store reserve --marcar concluida --issue "$ISSUE" --serie "$SERIE" --nonce "$NONCE" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} \
        --bruto "$T/bruto" --execucao "$T/exec.json" --entrada "$T/in.json" --classificacao "$T/class.json" --repo "$PWD"
    else
@@ -114,20 +133,23 @@ Com a `origem` `remoto`, o `REMOTO` é o `origin` desde a preparação. Nos outr
    if [ -n "$PUBLICACAO" ]; then printf '**Núcleo (sombra):** não publicado — %s; ficou só o registro local\n' "$PUBLICACAO" >"$T/publicacao.txt"; fi
    python3 <diretório base desta skill>/../../scripts/review-result.py store put --reserva "$NONCE" --entrada "$T/in.json" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO" --politica "$T/politica.json"} --repo "$PWD" >"$T/put.json"
    ```
-7. **Gate**, sobre um snapshot novo. O gate registra o `entrada_sha256` da entrada que avaliou:
+7. **Refresh e gate.** Releia os fatos operacionais depois do store. O gate avalia a entrada atual sobre um snapshot novo e informa seu hash.
    ```bash
    python3 <diretório base desta skill>/../../scripts/review-result.py store snapshot --issue "$ISSUE" --serie "$SERIE" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} --saida "$T/snap1" >"$T/snap1.json"
+   python3 <diretório base desta skill>/../../scripts/review-input.py refresh --entrada "$T/in.json" --wt "$PWD" --saida "$T/atual.json"
    python3 <diretório base desta skill>/../../scripts/review-result.py gate --snapshot "$T/snap1" --custodia "$CUSTODIA" --resultado "$T/snap1/$(basename "$(jq -r .local "$T/put.json")")" \
-     --entrada "$T/in.json" --repo "$PWD" >"$T/gate.json"
+     --entrada "$T/atual.json" --repo "$PWD" >"$T/gate.json"
    ```
-8. **Decisão**, com a **mesma** `$T/in.json` do gate (o `decide` recusa o gate de outra entrada) e a política dos passos 3 e 6. Em `sombra`, o `decide` só devolve o registro (`efeitos_legado: []`). Com `POLITICA=indeterminada`, ele registra o núcleo como indisponível por política e devolve `publicar: false`: o registro local fica, e nada do núcleo sai no PR além das linhas de registro:
+8. **Decisão**, com a **mesma** `$T/atual.json` do gate (o `decide` recusa o gate de outra entrada) e a política dos passos 3 e 6. Em `sombra`, o `decide` só devolve o registro (`efeitos_legado: []`). Com `POLITICA=indeterminada`, ele registra o núcleo como indisponível por política e devolve `publicar: false`: o registro local fica, e nada do núcleo sai no PR além das linhas de registro:
    ```bash
-   python3 <diretório base desta skill>/../../scripts/review-input.py decide --modo "$MODO" --gate "$T/gate.json" --gate-saida 0 --entrada "$T/in.json" --regra-atual "$REGRA" \
+   python3 <diretório base desta skill>/../../scripts/review-input.py decide --modo "$MODO" --gate "$T/gate.json" --gate-saida 0 --entrada "$T/atual.json" --regra-atual "$REGRA" \
      --put-saida 0 --put-estado "$(jq -r .estado "$T/put.json")" --snapshot-estado "$(jq -r .estado "$T/snap1.json")" --politica "$POLITICA" >"$T/dec.json"
    ```
 9. **Base com sobreposição (CA23):** `python3 <diretório base desta skill>/../../scripts/review-input.py base --modo "$MODO" --drift "<linha do base-drift.sh>"`. Em `sombra`, vale a ação do legado do passo "Conferir a base", e o registro da divergência vai no comentário. Em `concordancia`, `merge-e-nova-rodada-completa`: depois do merge, uma rodada completa nova sobre o head do merge, com `MOTIVO=base`, que não conta como correção pelos fatos.
 
 ### Falha por passo
+Com preflight negativo, leia `$T/preflight.json` e registre a etapa, o código e o CA quando houver. Nenhuma reserva formal foi aberta nessa etapa. Com um bruto atribuído mas inválido, a validação devolve o diagnóstico e o store registra a tentativa inválida. Na retomada de uma reserva concluída, use a entrada final informada por `store reserve --retomar`. A proteção de confidencialidade continua valendo para os arquivos locais e para a projeção.
+
 Um passo que sai com código diferente de 0 interrompe os seguintes. A decisão continua pelo `decide`, com o código do passo que falhou e o `--gate "$T/gate.json"` mesmo que o gate não tenha rodado. A matriz por modo e tipo de falha (D11) e a D43 da SPEC-262 valem por trás de cada linha. Em `sombra`, a linha de `registro` vai para o comentário e o legado segue sem mudança. Em `concordancia`, execute os `efeitos_legado`.
 
 | Passo que falhou | Decisão |

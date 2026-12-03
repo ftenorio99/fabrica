@@ -107,7 +107,8 @@ p="$tmp/projeto"; git init -q -b main "$p"
   seq 1 50 >scripts/issue-state.py
   printf 'sbx\n' >.fabrica/isolamento.txt
   printf '# README\n' >README.md
-  printf '# SPEC-900\n\n## Critérios de aceite\n| ID | Critério | Verificação |\n|---|---|---|\n| CA1 | primeiro | unitário |\n| CA2 | segundo | unitário |\n| CA3 | terceiro | unitário |\n' >specs/SPEC-900.md
+  printf 'test:\n\t@true\n' >Makefile
+  printf '# SPEC-900\n\n## Critérios de aceite\n| ID | Critério | Verificação |\n|---|---|---|\n| CA1 | primeiro | unitário |\n| CA2 | segundo | unitário |\n| CA3 | terceiro | leitura |\n' >specs/SPEC-900.md
   printf 'on:\n  pull_request:\njobs: {}\n' >.github/workflows/ci.yml
   git add -A && git commit -qm base && git remote add origin "$origem" && git push -q origin main
   git checkout -qb "$serie" && echo v1 >>scripts/issue-state.py && git commit -qam h1
@@ -128,6 +129,7 @@ base_gh() {
   gh_set "$R/issues/900/comments" "$(jq -n --arg b "$corpo_spec" '[{"id":5001,"created_at":"2026-11-20T11:00:00Z","updated_at":"2026-11-20T11:00:00Z","user":{"login":"autor"},"body":$b}]')"
   gh_set "$R/collaborators/aprovador/permission" '{"permission":"admin","role_name":"admin"}'
   gh_set "$R/issues/77/comments" '[]'
+  gh_set "$R/pulls/77" "$(jq -n --arg sha "$H2" --arg ref "$serie" '{number:77,state:"open",head:{sha:$sha,ref:$ref,repo:{id:123456}},base:{ref:"main",repo:{id:123456}}}')"
   gh_set "$R/pulls/77/reviews" '[]'
   gh_set "$R/pulls/77/comments" '[]'
   printf '{"number":77,"headRefOid":"%s"}' "$H2" >"$gd/pr-view.json"
@@ -138,29 +140,115 @@ julgado() { # julgado <entrada> <saída>: a R1 da fixture, aprovando, julgada so
   jq -s '.[0] as $e | .[1] | .validade=null | .gate=null | .pr=$e.pr | .head=$e.head | .base=$e.base | .arvore=$e.arvore
     | .spec=($e.spec + {aprovada: $e.spec_aprovada}) | .veredito="aprovar" | .cas|=map(.estado="atendido") | .achados=[]' "$1" "$tmp/r1.json" >"$2"
 }
-execucao_sintetica() { # <nonce> <bruto>: saída sintética do extract, com custódia e sessão (D15, D40)
-  jq -n --arg n "$1" --arg b "$(sha256sum "$2" | cut -d' ' -f1)" --arg a "$(printf '7%.0s' {1..64})" \
-    '{kind:"review_execucao",version:1,harness:"claude-code",suporte:"nao-comprovado",nonce:$n,status:null,
-      entrada_execucao:{fonte:"sintetica:teste-coordenacao",id:"exec-1",status:"succeeded"},
-      dimensoes:{custodia:{valor:{sha256_transcricao:$a,sha256_bruto:$b},fonte:"sha256-do-arquivo",natureza:"sintetica",versao:null,origem:null},
-                 sessao:{valor:"5e55a110-0000-4000-8000-000000000001",fonte:"sintetica",natureza:"sintetica",versao:null,origem:null}}}'
+SESD=5e55a110-0000-4000-8000-0000000000dc
+export CLAUDE_CONFIG_DIR="$tmp/claude-cfg" CLAUDE_CODE_SESSION_ID="$SESD" FABRICA_HARNESS=claude-code
+mkdir -p "$CLAUDE_CONFIG_DIR/projects/-proj-doc/$SESD/subagents"
+printf '%s\n' "{\"type\":\"session-owner\",\"sessionId\":\"$SESD\"}" >"$CLAUDE_CONFIG_DIR/projects/-proj-doc/$SESD.jsonl"
+julgado_seguinte() { # julgado_seguinte <entrada> <envelope anterior> <julgamento anterior> <classify> <saída>: a rodada
+  # completa seguinte, sobre o mesmo head: evidências novas e as anteriores como o classify as classifica. As
+  # evidências do julgamento novo ganham IDs depois do maior ID da rodada anterior (na 3ª rodada em diante, os IDs
+  # frescos da fixture não estão entre os da anterior, que já foram renumerados)
+  jq --slurpfile e "$1" --slurpfile a "$2" --slurpfile c "$4" '($a[0].resultado) as $r | $e[0] as $e
+    | ($r.evidencias|map(.id|ltrimstr("E")|tonumber)|max) as $n | (.evidencias|map(.id)) as $novos
+    | (reduce range(0; $novos|length) as $i ({}; .[$novos[$i]] = "E\($i + 1 + $n)")) as $m
+    | .rodada=$e.rodada | .head_anterior=$e.head_anterior | .resultado_anterior={rodada:$r.rodada, head:$r.head}
+    | .intervalo="\($r.head)..\($e.head)" | .evidencias|=map(.id=$m[.id] | .reaproveitada_de=null) | .cas|=map(.evidencias|=map($m[.]))
+    | .evidencias_invalidadas=[$c[0].evidencias[]|select(.classe=="invalidada")|{id,regras}]
+    | .evidencias_nao_reutilizadas=[$c[0].evidencias[]|select(.classe=="reutilizavel")|{id,motivo:"rodada-completa"}]' "$3" >"$5"
 }
-rodada() { # rodada <rótulo>: aprovação, julgamento e persistência pelas interfaces reais; imprime o gate
-  local d="$tmp/r-$1" c n e; mkdir -m 700 "$d"; c="$(mktemp -d "$tmp/custodia-XXXXXX")"; echo "$c" >"$d/custodia"
-  ri build --issue 900 --wt "$p" --repo exemplo/projeto --pr 77 --custodia "$c" --ambiente "$ambiente" --saida "$d/i0.json" >/dev/null 2>"$d/err" || { echo build0; return 1; }
-  rr store reserve --custodia "$c" --entrada "$d/i0.json" >"$d/res.json" 2>>"$d/err" || { echo reserve; return 1; }
-  n="$(jq -r .nonce "$d/res.json")"
-  rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n" --marcar lancada >/dev/null 2>>"$d/err"
-  julgado "$d/i0.json" "$d/bruto.json"; execucao_sintetica "$n" "$d/bruto.json" >"$d/exec.json"
-  ri build --issue 900 --wt "$p" --repo exemplo/projeto --pr 77 --custodia "$c" --reserva "$n" --execucao "$d/exec.json" --ambiente "$ambiente" --saida "$d/in.json" >/dev/null 2>>"$d/err" || { echo build; return 1; }
-  mkdir -m 700 "$d/hist"; rr classify --entrada "$d/in.json" --historico "$d/hist" --repo "$p" >"$d/class.json" 2>>"$d/err"
-  rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n" --marcar concluida --bruto "$d/bruto.json" \
-    --execucao "$d/exec.json" --entrada "$d/in.json" --classificacao "$d/class.json" --repo "$p" >/dev/null 2>>"$d/err" || { echo concluida; return 1; }
-  rr store put --custodia "$c" --reserva "$n" --entrada "$d/in.json" --bruto "$d/bruto.json" --repo "$p" >"$d/put.json" 2>>"$d/err" || { echo put; return 1; }
-  rr store snapshot --custodia "$c" --issue 900 --serie "$serie" --saida "$d/snap" >/dev/null 2>>"$d/err"
-  e="$(find "$d/snap" -name 'r001-t001-*.json' | head -1)"; echo "$e" >"$d/env"
-  rr gate --snapshot "$d/snap" --custodia "$c" --repo "$p" --resultado "$e" --entrada "$d/in.json" >"$d/gate.json" 2>>"$d/err"
-  jq -c '[.pronto_revisao,.bloqueios]' "$d/gate.json"
+revisor_sintetico() { # revisor_sintetico <nonce> <agente> <variante: feliz|sem-bloco|sem-pai>: grava a chamada do revisor na sessão
+  julgado "$T/entrada-julgador.json" "$T/julgado-original.json"
+  jq --slurpfile fontes "$T/fontes.json" '(.evidencias[] | select(.id=="E1").exit_code)=0 |
+      (.evidencias[] | select(.id=="E5").local)="README.md:1" |
+      (.evidencias[] | select(.id=="E5").trecho)="# README" |
+      if ($fontes[0].CA1[0].evidencia // null) != null
+        then .evidencias += [$fontes[0].CA1[0].evidencia]
+        | .cas[0].verificacao="manual" | .cas[0].evidencias=["E7"]
+        else . end' \
+      "$T/julgado-original.json" >"$T/julgado.json"
+  if [[ -n "$ANTERIOR" ]]; then
+    python3 -I "$nucleo" store get --issue "$ISSUE" --serie "$SERIE" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} --destino "$T/hist-revisor" >/dev/null
+    python3 -I "$nucleo" classify --entrada "$T/entrada-julgador.json" --historico "$T/hist-revisor" --repo "$PWD" >"$T/class-revisor.json"
+    julgado_seguinte "$T/entrada-julgador.json" "$ANTERIOR" "$T/julgado.json" "$T/class-revisor.json" "$T/julgado2.json" && mv "$T/julgado2.json" "$T/julgado.json"
+  fi
+  if [[ -n "${MUTACAO_RESULTADO:-}" ]]; then
+    jq "$MUTACAO_RESULTADO" "$T/julgado.json" >"$T/julgado-mutacao.json"
+    mv "$T/julgado-mutacao.json" "$T/julgado.json"
+  fi
+  python3 -I - "$CLAUDE_CONFIG_DIR/projects/-proj-doc" "$SESD" "$1" "$2" "$3" "$T/julgado.json" "$INPUT_SHA" \
+    "${CAMINHO_ENTREGUE:-$T/entrada-julgador.json}" "$T/fontes.json" "${BASH_IS_ERROR:-false}" <<'PY'
+import json, sys
+base, ses, nonce, ag, var, jul, entrada_sha, entrada_path, fontes_path, is_error = sys.argv[1:11]
+retorno_bash = {"type": "tool_result", "tool_use_id": "cmd-" + ag, "content": "ok"}
+if is_error != "ausente":
+    retorno_bash["is_error"] = json.loads(is_error)
+t = lambda n: f"2099-01-01T00:00:{n:02d}.000Z"
+def L(tipo, n, **k):
+    return dict({"type": tipo, "sessionId": ses, "agentId": ag, "timestamp": t(n), "version": "2.1.332"}, **k)
+bloco = "```json\n" + json.dumps(json.load(open(jul)), ensure_ascii=False) + "\n```\n"
+final = "Sem bloco." if var != "feliz" else "Resumo.\n\n" + bloco
+linhas = [L("user", 1, message={"role": "user", "content": ("Revise. nonce=" + nonce + "\nreview_input_sha256=" + entrada_sha
+                                              + "\nreview_input_path=" + entrada_path + "\nreview_sources_path=" + fontes_path)}),
+          {"type": "data-flow-records", "sessionId": ses, "agentId": ag},
+          L("assistant", 2, message={"id": "tool-" + ag, "content": [
+              {"type": "tool_use", "name": "Bash", "id": "cmd-" + ag, "input": {"command": "make test"}}],
+              "stop_reason": "tool_use", "model": "claude-sint"}),
+          L("user", 3, message={"content": [retorno_bash]}),
+          L("assistant", 4, message={"id": "m-" + ag, "role": "assistant", "model": "claude-sint", "stop_reason": "end_turn",
+                                     "content": [{"type": "text", "text": final}]})]
+open(f"{base}/{ses}/subagents/agent-{ag}.jsonl", "w").write("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in linhas))
+if var != "sem-pai":
+    with open(f"{base}/{ses}.jsonl", "a") as f:
+        f.write(json.dumps({"type": "user", "sessionId": ses, "timestamp": t(9), "version": "2.1.332",
+                            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t-" + ag, "content": "ok"}]},
+                            "toolUseResult": {"agentId": ag, "status": "completed"}}) + "\n")
+PY
+}
+escrever_fontes() {
+  printf '%s\n' '{"CA1":[{"tipo":"executar","argv":["make","test"],"caminhos":["Makefile"]}],"CA2":[{"tipo":"executar","argv":["make","test"],"caminhos":["Makefile"]}],"CA3":[{"tipo":"leitura","caminho":"README.md"}]}' >"$1"
+}
+rodada() { # Com prova de formato nativo em fixture; só o gh falso recebe ações de label.
+  local d="$tmp/r-$1" c n e INPUT_SHA ANTERIOR="" T agente
+  mkdir -m 700 "$d"; c="$(mktemp -d "$tmp/custodia-XXXXXX")"; echo "$c" >"$d/custodia"
+  T="$d"; agente="jan-$1"
+  escrever_fontes "$d/fontes.json"
+  (
+    set -e
+    ri build --issue 900 --wt "$p" --repo exemplo/projeto --pr 77 --custodia "$c" --ambiente "$ambiente" --saida "$d/i0.json" >/dev/null
+    ri preflight --entrada "$d/i0.json" --fontes "$d/fontes.json" --wt "$p" --harness claude-code --saida "$d/preparado.json" >/dev/null
+    rr store reserve --custodia "$c" --entrada "$d/preparado.json" --repo "$p" >"$d/res.json"
+    n="$(jq -r .nonce "$d/res.json")"
+    ri vincular --entrada "$d/preparado.json" --wt "$p" --fontes "$d/fontes.json" --reserva "$n" --custodia "$c" \
+      --saida "$d/entrada-julgador.json" >"$d/vinculo.json"
+    INPUT_SHA="$(jq -r .entrada_sha256 "$d/vinculo.json")"
+    rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n" --marcar lancada --repo "$p" \
+      --entrada "$d/entrada-julgador.json" >/dev/null
+    revisor_sintetico "$n" "$agente" feliz
+    python3 -I "$raiz/scripts/review-execution.py" extract --harness claude-code --nonce "$n" --dir "$CLAUDE_CONFIG_DIR/projects/-proj-doc/$SESD" \
+      --reserva "$(jq -r .arquivo "$d/res.json")" --entrada "$d/entrada-julgador.json" --fontes "$d/fontes.json" \
+      --natureza nativa-observada --saida-bruto "$d/bruto.json" --saida-execucao "$d/exec.json"
+    ri finalizar --entrada "$d/entrada-julgador.json" --wt "$p" --reserva "$n" --custodia "$c" --execucao "$d/exec.json" --saida "$d/in.json"
+    mkdir -m 700 "$d/hist"; rr classify --entrada "$d/in.json" --historico "$d/hist" --repo "$p" >"$d/class.json"
+    rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n" --marcar concluida --bruto "$d/bruto.json" \
+      --execucao "$d/exec.json" --entrada "$d/in.json" --classificacao "$d/class.json" --repo "$p" >/dev/null
+    if [[ ${TESTA_TRANSICAO_INVALIDA:-0} == 1 ]]; then
+      previa="$(find "$c" -name "$n.entrada-previa")"
+      mv "$previa" "$d/previa-original"
+      find "$c" -type f -print0 | sort -z | xargs -0 sha256sum >"$d/custodia-antes"
+      rc=0
+      rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n" --marcar lancada \
+        --repo "$p" --entrada "$d/entrada-julgador.json" 2>"$d/invalid.stderr" || rc=$?
+      find "$c" -type f -print0 | sort -z | xargs -0 sha256sum >"$d/custodia-depois"
+      printf '%s %s %s\n' "$rc" "$(jq -r .estado "$(jq -r .arquivo "$d/res.json")")" \
+        "$(cmp -s "$d/custodia-antes" "$d/custodia-depois" && echo intacta || echo mudou)" >"$d/transicao"
+      mv "$d/previa-original" "$previa"
+    fi
+    rr store put --custodia "$c" --reserva "$n" --entrada "$d/in.json" --repo "$p" >"$d/put.json"
+    rr store snapshot --custodia "$c" --issue 900 --serie "$serie" --saida "$d/snap" >/dev/null
+    e="$d/snap/$(basename "$(jq -r .local "$d/put.json")")"; echo "$e" >"$d/env"
+    rr gate --snapshot "$d/snap" --custodia "$c" --repo "$p" --resultado "$e" --entrada "$d/in.json" >"$d/gate.json"
+    jq -c '[.pronto_revisao,.bloqueios]' "$d/gate.json"
+  ) 2>"$d/err"
 }
 janela() { # janela <rótulo> <modo> [extras]: a janela de D18 sobre a rodada; saída em r-<rótulo>/janela.json
   local d="$tmp/r-$1" m="$2"; shift 2; rm -rf "$d/jan"
@@ -172,7 +260,9 @@ escritas() { cat "$gd/escritas.log" 2>/dev/null | paste -sd'|'; }
 
 echo "== CA20: janela da label (D18) em concordância, com o gh falso"
 base_gh
-check CA20 "rodada real: aprovação válida, julgamento persistido e gate pronto" '[true,[]]' "$(rodada pos)"
+check CA20 "rodada real: aprovação válida, julgamento persistido e gate pronto" '[true,[]]' "$(TESTA_TRANSICAO_INVALIDA=1 rodada pos)"
+check CA4 "RR-4 concluida → lancada recusa antes de qualquer escrita na custódia" '3 concluida intacta' \
+  "$(cat "$tmp/r-pos/transicao")"
 check CA20 "controle: concordância revalida, aplica pronto-revisao, verifica e fica aplicado" \
   "0 aplicado $H2 POST $R/issues/900/labels" "$(janela pos concordancia) $(jj pos .acao) $(jj pos .head_autorizado) $(escritas)"
 check CA20 "a revalidação usou gate e decide sobre a mesma entrada (identidade canônica no gate revalidado)" sim \
@@ -309,60 +399,29 @@ check C262-03 "a tabela de falhas: cada decide traz --modo, --gate, --regra-atua
   "$(grep -c ' decide ' "$blocos/inline.txt") $(grep ' decide ' "$blocos/inline.txt" | while read -r l; do for o in --modo --gate --regra-atual --put-saida; do grep -q -- "$o" <<<"$l" || echo "falta $o"; done; done | wc -l | tr -d ' ')"
 
 # --- execução dos blocos ---------------------------------------------------------------------------------
-SESD=5e55a110-0000-4000-8000-0000000000dc
-export CLAUDE_CONFIG_DIR="$tmp/claude-cfg" CLAUDE_CODE_SESSION_ID="$SESD"
-mkdir -p "$CLAUDE_CONFIG_DIR/projects/-proj-doc/$SESD/subagents"
-printf '%s\n' "{\"type\":\"session-owner\",\"sessionId\":\"$SESD\"}" >"$CLAUDE_CONFIG_DIR/projects/-proj-doc/$SESD.jsonl"
-julgado_seguinte() { # julgado_seguinte <entrada> <envelope anterior> <julgamento anterior> <classify> <saída>: a rodada
-  # completa seguinte, sobre o mesmo head: evidências novas e as anteriores como o classify as classifica. As
-  # evidências do julgamento novo ganham IDs depois do maior ID da rodada anterior (na 3ª rodada em diante, os IDs
-  # frescos da fixture não estão entre os da anterior, que já foram renumerados)
-  jq --slurpfile e "$1" --slurpfile a "$2" --slurpfile c "$4" '($a[0].resultado) as $r | $e[0] as $e
-    | ($r.evidencias|map(.id|ltrimstr("E")|tonumber)|max) as $n | (.evidencias|map(.id)) as $novos
-    | (reduce range(0; $novos|length) as $i ({}; .[$novos[$i]] = "E\($i + 1 + $n)")) as $m
-    | .rodada=$e.rodada | .head_anterior=$e.head_anterior | .resultado_anterior={rodada:$r.rodada, head:$r.head}
-    | .intervalo="\($r.head)..\($e.head)" | .evidencias|=map(.id=$m[.id] | .reaproveitada_de=null) | .cas|=map(.evidencias|=map($m[.]))
-    | .evidencias_invalidadas=[$c[0].evidencias[]|select(.classe=="invalidada")|{id,regras}]
-    | .evidencias_nao_reutilizadas=[$c[0].evidencias[]|select(.classe=="reutilizavel")|{id,motivo:"rodada-completa"}]' "$3" >"$5"
-}
-revisor_sintetico() { # revisor_sintetico <nonce> <agente> <variante: feliz|sem-bloco|sem-pai>: grava a chamada do revisor na sessão
-  julgado "$T/i0.json" "$T/julgado.json"
-  if [[ -n "$ANTERIOR" ]]; then
-    python3 -I "$nucleo" store get --issue "$ISSUE" --serie "$SERIE" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} --destino "$T/hist-revisor" >/dev/null
-    python3 -I "$nucleo" classify --entrada "$T/i0.json" --historico "$T/hist-revisor" --repo "$PWD" >"$T/class-revisor.json"
-    julgado_seguinte "$T/i0.json" "$ANTERIOR" "$T/julgado.json" "$T/class-revisor.json" "$T/julgado2.json" && mv "$T/julgado2.json" "$T/julgado.json"
-  fi
-  python3 -I - "$CLAUDE_CONFIG_DIR/projects/-proj-doc" "$SESD" "$1" "$2" "$3" "$T/julgado.json" <<'PY'
-import json, sys
-base, ses, nonce, ag, var, jul = sys.argv[1:7]
-t = lambda n: f"2099-01-01T00:00:{n:02d}.000Z"
-def L(tipo, n, **k):
-    return dict({"type": tipo, "sessionId": ses, "agentId": ag, "timestamp": t(n), "version": "2.1.332"}, **k)
-bloco = "```json\n" + json.dumps(json.load(open(jul)), ensure_ascii=False) + "\n```\n"
-final = "Sem bloco." if var != "feliz" else "Resumo.\n\n" + bloco
-linhas = [L("user", 1, message={"role": "user", "content": "Revise. nonce=" + nonce}),
-          {"type": "data-flow-records", "sessionId": ses, "agentId": ag},
-          L("assistant", 2, message={"id": "m-" + ag, "role": "assistant", "model": "claude-sint", "stop_reason": "end_turn",
-                                     "content": [{"type": "text", "text": final}]})]
-open(f"{base}/{ses}/subagents/agent-{ag}.jsonl", "w").write("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in linhas))
-if var != "sem-pai":
-    with open(f"{base}/{ses}.jsonl", "a") as f:
-        f.write(json.dumps({"type": "user", "sessionId": ses, "timestamp": t(9), "version": "2.1.332",
-                            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t-" + ag, "content": "ok"}]},
-                            "toolUseResult": {"agentId": ag, "status": "completed"}}) + "\n")
-PY
-}
 roda_doc() { # roda_doc <rótulo> <MOTIVO> <agente> <variante>: os blocos do documento em sequência; imprime o código
   # (TROCA_04 e TROCA_06, opcionais: uma expressão do sed aplicada ao bloco do passo 3 ou do passo 6)
   local d="$tmp/doc-$1" b; mkdir -m 700 "$d"
+  escrever_fontes "$d/fontes.json"
+  if [[ ${FONTE_MANUAL:-0} == 1 ]]; then
+    jq --arg h "${HEAD_ORIGEM_MANUAL:-$H2}" --arg b "$H1" '.CA1=[{tipo:"observacao",evidencia:{
+      id:"E7",tipo:"usuario",natureza:"comportamento",head:$h,base_sha:$b,escopo:["scripts/issue-state.py"],
+      escopo_completo:true,motivo_escopo:"verificação manual de fixture",produzida_por:"usuario",
+      reaproveitada_de:null,comando:"verifica-exemplo",saida:"observação do caso"}}]' \
+      "$d/fontes.json" >"$d/fontes-manual.json" && mv "$d/fontes-manual.json" "$d/fontes.json"
+  fi
+  if [[ ${SEM_FONTE:-0} == 1 ]]; then
+    jq 'del(.CA1)' "$d/fontes.json" >"$d/fontes-ausente.json" && mv "$d/fontes-ausente.json" "$d/fontes.json"
+  fi
   {
     printf 'set -e; export TMPDIR=%q\n' "$tmp"
-    printf 'trap %q EXIT\n' "declare -p T NONCE RESERVA SERIE CUSTODIA MODO PAI ISSUE PR REPO REGRA ANTERIOR REMOTO ORIGEM POLITICA PUBLICACAO 2>/dev/null >$d/vars || :"
+    printf 'trap %q EXIT\n' "declare -p T NONCE RESERVA SERIE CUSTODIA MODO PAI ISSUE PR REPO REGRA ANTERIOR REMOTO ORIGEM POLITICA PUBLICACAO INPUT_SHA 2>/dev/null >$d/vars || :"
     printf 'cd %q || exit 90\n' "$p"
-    printf 'ISSUE=900; PR=77; REPO=exemplo/projeto; MOTIVO=%q; REGRA=pronto\n' "$2"
+    printf 'ISSUE=900; PR=77; REPO=exemplo/projeto; MOTIVO=%q; REGRA=pronto; FONTES_ORIGEM=%q\n' "$2" "$d/fontes.json"
     for b in "$blocos"/fluxo-0[1-9].sh; do
       grep -q 'extract --harness' "$b" && printf '%s\nrevisor_sintetico "$NONCE" %q %q || exit 91\n' "${GANCHO_REVISOR:-:}" "$3" "$4"
       if [[ "$b" == */fluxo-04.sh && -n "${TROCA_04:-}" ]]; then base_real "$b" | sed "$TROCA_04"
+      elif [[ "$b" == */fluxo-05.sh && -n "${TROCA_05:-}" ]]; then base_real "$b" | sed "$TROCA_05"
       elif [[ "$b" == */fluxo-06.sh && -n "${TROCA_06:-}" ]]; then base_real "$b" | sed "$TROCA_06"
       else base_real "$b"; fi
     done
@@ -434,7 +493,7 @@ echo "== L2 (D11, D17, CA18): o registro local não depende da publicação; o d
 # reescrito (insteadOf) para o bare local do cenário; nada é publicado fora dos bares locais.
 p_doc="$p"; H1_doc="$H1"; H2_doc="$H2"; SPEC_BLOB_doc="$SPEC_BLOB"; corpo_spec_doc="$corpo_spec"
 projeto_l2() { # projeto_l2 <nome> <conteúdo do .fabrica/revisoes.json, ou vazio>: projeto, origin e gh falso do cenário
-  local nome="$1" pol="$2"
+  local nome="$1" pol="$2" ca1="${3:-unitário}"
   oL="$tmp/$nome-origem.git"; git init -q --bare -b main "$oL"
   p="$tmp/$nome"; git init -q -b main "$p"
   (
@@ -444,7 +503,9 @@ projeto_l2() { # projeto_l2 <nome> <conteúdo do .fabrica/revisoes.json, ou vazi
     printf 'sbx\n' >.fabrica/isolamento.txt
     [[ -n "$pol" ]] && printf '%s\n' "$pol" >.fabrica/revisoes.json
     printf '# README\n' >README.md
-    printf '# SPEC-900\n\n## Critérios de aceite\n| ID | Critério | Verificação |\n|---|---|---|\n| CA1 | primeiro | unitário |\n| CA2 | segundo | unitário |\n| CA3 | terceiro | unitário |\n' >specs/SPEC-900.md
+  printf 'test:\n\t@true\n' >Makefile
+    printf '# SPEC-900\n\n## Critérios de aceite\n| ID | Critério | Verificação |\n|---|---|---|\n| CA1 | primeiro | unitário |\n| CA2 | segundo | unitário |\n| CA3 | terceiro | leitura |\n' >specs/SPEC-900.md
+    sed -i "s/CA1 | primeiro | unitário/CA1 | primeiro | $ca1/" specs/SPEC-900.md
     printf 'on:\n  pull_request:\njobs: {}\n' >.github/workflows/ci.yml
     git add -A && git commit -qm "base $nome" && git remote add origin "$oL" && git push -q origin main
     git checkout -qb "$serie" && echo v1 >>scripts/issue-state.py && git commit -qam h1
@@ -723,7 +784,7 @@ check CA22 "estados.md descreve as linhas do núcleo sem estado novo nem label n
   "$(tem "$te" 'linhas do núcleo de revisão' '**Review Result:** <caminho> (sha256 <hash>, local|publicado)' 'não há label nova' '**Pedido processado:**' '**Gate (sombra):**')"
 check CA22 "nenhuma label nova no setup-labels.sh nem na tabela de labels" "" \
   "$(grep -iE 'review.?result|gate-sombra|nucleo' "$raiz/scripts/setup-labels.sh"; sed -n '/^## Labels/,/^## Estados/p' "$raiz/skills/status/estados.md" | grep -iE 'review result|sombra')"
-check CA24 "o esquema do julgador é a tabela literal do ADR 0024 e o exemplo é o primeiro bloco do ADR" "" \
+check CA24 "o esquema mantém a tabela do ADR e o exemplo define a saída bruta" "" \
   "$(python3 -I - "$raiz" <<'PY'
 import re, sys
 r = sys.argv[1]
@@ -734,11 +795,18 @@ md = open(f"{r}/skills/revisar/review-result-v1.md", encoding="utf-8").read()
 if [l for l in md.splitlines() if l.startswith("|")] != tab:
     print("tabela difere do ADR")
 bloco = re.findall(r"```json\n(.*?)\n```", adr, re.S)[0]
-if open(f"{r}/skills/revisar/review-result-v1-exemplo.json", encoding="utf-8").read() != bloco + "\n":
-    print("exemplo difere do ADR")
+import json
+exemplo = json.load(open(f"{r}/skills/revisar/review-result-v1-exemplo.json", encoding="utf-8"))
+adr = json.loads(bloco)
+for campo in ("validade", "gate", "julgador"):
+    adr.pop(campo)
+if {k: v for k, v in exemplo.items() if k not in ("validade", "gate", "julgador")} != adr:
+    print("o julgamento do exemplo difere do ADR")
+if any(exemplo[campo] is not None for campo in ("validade", "gate")):
+    print("sentinela do julgador preenchida")
 PY
 )"
-check CA24 "o exemplo do esquema passa no validate (fase coordenação, como no ADR)" 0 "$(rc rr validate --fase coordenacao "$raiz/skills/revisar/review-result-v1-exemplo.json")"
+check CA24 "o exemplo do esquema passa na fase julgador" 0 "$(rc rr validate --fase julgador "$raiz/skills/revisar/review-result-v1-exemplo.json")"
 check CA24 "o revisor e a coordenação apontam o esquema distribuído, não o ADR" sim \
   "$(r1="$(tem "$(cat "$raiz/agents/revisor.md")" 'review-result-v1.md')"; r2="$(tem "$tc" '<diretório base desta skill>/review-result-v1.md')"; r3="$(grep -c 'docs/adr/0024' "$raiz/agents/revisor.md" "$coord" | grep -v ':0$')"; [[ $r1 == sim && $r2 == sim && -z $r3 ]] && echo sim || echo "$r1 $r2 $r3")"
 check CA24 "guia novo, índice do manual e guia de revisão remetem ao Review Result" sim \
@@ -754,7 +822,7 @@ check CA24 "inventário do Codex: os arquivos novos do revisar e os três script
 check CA24 "inventário do Codex: o review-input.py depende do núcleo e do modo-gate.txt" '["scripts/review-result.py","skills/revisar/modo-gate.txt"]' \
   "$(jq -c '.dependencies["scripts/review-input.py"]' "$raiz/codex/resources.json")"
 check CA24 "paridade: os harnesses da coordenação são os do extract, e o Codex é recusado" sim \
-  "$(python3 -I -c 'import re,sys;s=open(sys.argv[1]).read();print("sim" if re.search(r"HARNESSES = \(\"claude-code\", \"opencode\", \"antigravity\"\)",s) else "não")' "$raiz/scripts/review-execution.py" | grep -q sim && tem "$tc" '--harness claude-code' '`--harness opencode` ou `--harness antigravity`' 'No Codex, o `extract` recusa o harness')"
+  "$(python3 -I -c 'import re,sys;s=open(sys.argv[1]).read();print("sim" if re.search(r"HARNESSES = \(\"claude-code\", \"opencode\", \"antigravity\"\)",s) else "não")' "$raiz/scripts/review-execution.py" | grep -q sim && tem "$tc" '--harness claude-code' 'O preflight formal de OpenCode e Antigravity informa a falta de um leitor nativo atribuível' 'Os leitores sintéticos continuam cobertos por fixtures')"
 check CA24 "paridade: o OpenCode lê o revisor e as skills do próprio repositório (sem cópia a manter)" sim \
   "$(grep -q 'join(root, "agents", "revisor.md")' "$raiz/opencode/server.ts" && grep -q 'join(root, "skills", folder, "SKILL.md")' "$raiz/opencode/server.ts" && echo sim)"
 
@@ -884,5 +952,154 @@ check CA24 "fixture: divergência dos manifestos é recusada antes do pedido" "d
 
 printf 'info    CA24  %s\n' "$ca24_info"
 echo
+echo "== SPEC-284: prontidão, identidade e suficiência pelas interfaces reais"
+projeto_l2 f284-positiva "" manual
+check CA6 "manual com prova individual no head atende e calcula gate pronto em sombra"   '0 valido true []' "$(FONTE_MANUAL=1 roda_doc f284-pos '' pos284 feliz) $(dv f284-pos 'jq -r .estado "$T/put.json"; jq -c .pronto_revisao "$T/gate.json"; jq -c .efeitos_legado "$T/dec.json"' | tr '\n' ' ' | sed 's/ $//')"
+check CA1 "a validação final detecta alteração das referências do julgamento independente" '1 sim' \
+  "$(dv f284-pos 'jq ".resultado + .coordenacao | .cas[0].evidencias += [\"E2\"]" "$T/snap1/$(basename "$(jq -r .local "$T/put.json")")" >"$T/complemento-alterado.json";
+    python3 -I "'"$nucleo"'" validate "$T/complemento-alterado.json" --fase coordenacao --bruto "$T/bruto" \
+      --entrada "$T/in.json" --classificacao "$T/class.json" --diagnostico-json >"$T/complemento-validacao.json"; rc=$?;
+    jq -e "any(.diagnosticos[]; .codigo == \"julgamento-alterado\" and .campo_ou_ca == \"resultado.cas\")" "$T/complemento-validacao.json" >/dev/null && echo "$rc sim"')"
+check CA1 "ACH-3 gate programático revalida bruto e todos os campos da coordenação" 'ok' \
+  "$(python3 -I - "$nucleo" "$p" "$(dv f284-pos 'echo "$T"')" <<'PYTEST'
+import copy
+import json
+from pathlib import Path
+import runpy
+import sys
+
+modulo, repo, pasta = sys.argv[1:]
+rr = runpy.run_path(modulo)
+d = Path(pasta)
+entrada = json.loads((d / "in.json").read_bytes())
+put = json.loads((d / "put.json").read_bytes())
+env = json.loads((d / "snap1" / Path(put["local"]).name).read_bytes())
+bruto = (d / "bruto").read_bytes()
+verificacao = {"codigos": set(), "abandonadas": []}
+
+def gate(envelope, julgamento=bruto):
+    return rr["avaliar_gate"](envelope, entrada, [envelope], repo, verificacao, julgamento)
+
+assert gate(env)["pronto_revisao"]
+mudancas = (
+    ("julgador", "runtime_observado", "valor"),
+    ("julgador", "modelo_configurado", "valor"),
+    ("julgador", "modelo_observado", "valor"),
+    ("julgador", "modelo_observado", "fonte"),
+    ("julgador", "isolamento", "mecanismo"),
+    ("medicao",), ("conta_como_correcao",),
+    ("validade", "execucao"), ("gate",),
+)
+for caminho in mudancas:
+    adulterado = copy.deepcopy(env)
+    alvo = adulterado["coordenacao"]
+    for campo in caminho[:-1]:
+        alvo = alvo[campo]
+    alvo[caminho[-1]] = "adulterado"
+    assert "resultado-invalido" in gate(adulterado)["bloqueios"], caminho
+adulterado = copy.deepcopy(env)
+adulterado["resultado"]["nao_encontrado"].append("alteração na projeção independente")
+assert "resultado-invalido" in gate(adulterado)["bloqueios"]
+assert "resultado-invalido" in gate(env, bruto + b" ")["bloqueios"]
+assert "resultado-invalido" in gate(env, None)["bloqueios"]
+print("ok")
+PYTEST
+)"
+
+# Repete RR-1 com a mesma SPEC manual e uma custódia independente da rodada formal.
+d_pos="$(dv f284-pos 'echo "$T"')"
+c_legado="$(mktemp -d "$tmp/legado-XXXXXX")"
+jq 'del(.preparo,.entrada_sha256,.observacao_execucao,.execucao.evidencia) | .nonce=null' \
+  "$d_pos/in.json" >"$c_legado/entrada.json"
+jq 'del(.evidencias[] | select(.id=="E7")) | .cas[0] |= (.verificacao="leitura" | .evidencias=["E5"])' \
+  "$d_pos/bruto" >"$c_legado/bruto.json"
+val_legado="$(rc rr validate --repo "$p" --entrada "$c_legado/entrada.json" "$c_legado/bruto.json")"
+rr store reserve --custodia "$c_legado" --entrada "$c_legado/entrada.json" >"$c_legado/reserva.json"
+n_legado="$(jq -r .nonce "$c_legado/reserva.json")"
+rr store reserve --custodia "$c_legado" --issue 900 --serie "$serie" --nonce "$n_legado" --marcar lancada >/dev/null
+rr store reserve --custodia "$c_legado" --issue 900 --serie "$serie" --nonce "$n_legado" \
+  --marcar concluida --bruto "$c_legado/bruto.json" >/dev/null
+rr store put --custodia "$c_legado" --reserva "$n_legado" --entrada "$c_legado/entrada.json" --repo "$p" >"$c_legado/put.json"
+rr store snapshot --custodia "$c_legado" --issue 900 --serie "$serie" --saida "$c_legado/snap" >"$c_legado/snapshot.json"
+env_legado="$(jq -r .local "$c_legado/put.json")"
+rr gate --custodia "$c_legado" --snapshot "$c_legado/snap" --repo "$p" --entrada "$c_legado/entrada.json" \
+  --resultado "$c_legado/snap/$(basename "$env_legado")" >"$c_legado/gate.json"
+check CA7 "RR-1 nova tentativa V1 sem preparo conserva o julgamento e não adquire prontidão" \
+  '0 valido ok [false,["execucao-nao-confirmada"]]' \
+  "$val_legado $(jq -r .estado "$c_legado/put.json") $(jq -r .estado "$c_legado/snapshot.json") $(jq -c '[.pronto_revisao,.bloqueios]' "$c_legado/gate.json")"
+
+projeto_l2 f284-mista "" "leitura e integração"
+rc_mista="$(roda_doc f284-mista '' mista284 feliz)"
+d_mista="$(dv f284-mista 'echo "$T"')"
+check CA5 "ACH-1 modalidade composta bloqueia o preflight sem reservar nem julgar" '7 0 modalidade-indeterminada' \
+  "$rc_mista $(nres) $(jq -r '.falhas[] | select(.ca=="CA1") | .codigo' "$d_mista/preflight.json")"
+jq '.preparo={harness:"claude-code",fontes_sha256:("a"*64),
+    cas:{"CA1":{verificacao:"leitura",fontes:[{tipo:"leitura",sha256:("a"*64)}]},
+    "CA2":{verificacao:"automatizada",fontes:[{tipo:"executar",sha256:("a"*64)}]},
+    "CA3":{verificacao:"leitura",fontes:[{tipo:"leitura",sha256:("a"*64)}]}}}' "$d_mista/i0.json" >"$d_mista/prep-forjado.json"
+check CA3 "ACH-1 reserva recusa pacote que disfarça a modalidade mista como leitura" '3 0' \
+  "$(rc rr store reserve --entrada "$d_mista/prep-forjado.json" --custodia "$p/.git" --repo "$p") $(nres)"
+
+for valor in ausente true 0; do
+  projeto_l2 "f284-bash-$valor" ""
+  rc_bash="$(BASH_IS_ERROR=$valor roda_doc "f284-bash-$valor" '' "bash-$valor" feliz)"
+  d_bash="$(dv "f284-bash-$valor" 'echo "$T"')"
+  check CA6 "ACH-2 retorno Bash $valor não comprova comportamento na cadeia formal" '0 julgamento-invalido false' \
+    "$rc_bash $(jq -r .estado "$d_bash/put.json") $(jq -r .pronto_revisao "$d_bash/gate.json")"
+done
+for caso in modalidade referencia faixa-invertida linha-inexistente arquivo-ausente comportamento bug ci agregado; do
+  projeto_l2 "f284-$caso" "" manual
+  case "$caso" in
+    modalidade) mut='.cas[0].verificacao="leitura" | .cas[0].evidencias=[]' ;;
+    referencia) mut='.cas[2].evidencias=[]' ;;
+    faixa-invertida) mut='(.evidencias[] | select(.id=="E5")).local="README.md:10-5"' ;;
+    linha-inexistente) mut='(.evidencias[] | select(.id=="E5")).local="README.md:1-20"' ;;
+    arquivo-ausente) mut='(.evidencias[] | select(.id=="E5")).local="inexistente.md:1"' ;;
+    comportamento) mut='.cas[0].evidencias=["E2"]' ;;
+    bug) mut='.cas[0].prova_do_bug=true | (.evidencias[] | select(.id=="E7")) |=
+        (del(.comando,.saida) | .tipo="anotacao-implementar" | .teste="teste" | .erro="falha" | .reproduzida=false)' ;;
+    ci|agregado)
+      ci_head="$H2"; [[ "$caso" == ci ]] && ci_head="$H1"
+      mut='(.evidencias[] | select(.id=="E7")) |= (del(.comando,.saida) | .tipo="ci" |
+        .head_sha="'$ci_head'" | .run_url="https://github.com/exemplo/projeto/actions/runs/1" |
+        .conclusao="success" | .ambiente="AMB1")'
+      [[ "$caso" == ci ]] && mut+=' | (.evidencias[] | select(.id=="E7")) |= (.ca="CA1" | .caso="teste" | .observado="ok")'
+      ;;
+  esac
+  check CA6 "nega $caso no julgamento, persiste inválido e bloqueia o gate" '0 julgamento-invalido false'     "$(FONTE_MANUAL=1 MUTACAO_RESULTADO="$mut" roda_doc "f284-$caso" '' "ag-$caso" feliz) $(dv "f284-$caso" 'echo "$(jq -r .estado "$T/put.json") $(jq -r .pronto_revisao "$T/gate.json")"')"
+done
+projeto_l2 f284-sem-fonte "" manual
+check CA5 "lacuna de CA1 no preflight sem reserva nem resultado" '7 0 true'   "$(SEM_FONTE=1 roda_doc f284-sem-fonte '' noss284 feliz) $(nres) $(dv f284-sem-fonte 'jq -c "any(.falhas[]; .ca == \"CA1\")" "$T/preflight.json"')"
+projeto_l2 f284-entrada "" manual
+check CA3 "alterar bytes entregues impede o extract e preserva a tentativa pendente" '2 lancada 0'   "$(FONTE_MANUAL=1 GANCHO_REVISOR='chmod u+w "$T/entrada-julgador.json"; printf " " >>"$T/entrada-julgador.json"' roda_doc f284-entrada '' ent284 feliz) $(dv f284-entrada 'jq -r .estado "$RESERVA"') $(nloc)"
+projeto_l2 f284-caminho "" manual
+check CA3 "chamada com caminho de entrada diferente e hash correto não é atribuída" '3 lancada 0' \
+  "$(FONTE_MANUAL=1 GANCHO_REVISOR='CAMINHO_ENTREGUE="$T/i0.json"' roda_doc f284-caminho '' caminho284 feliz) $(dv f284-caminho 'jq -r .estado "$RESERVA"') $(nloc)"
+projeto_l2 f284-head "" manual
+check CA3 "alterar head depois de lançar registra julgamento inválido e impede refresh" '6 julgamento-invalido fechada'   "$(FONTE_MANUAL=1 GANCHO_REVISOR='git commit -qm altera-head --allow-empty' roda_doc f284-head '' hd284 feliz) $(dv f284-head 'jq -r .estado "$T/put.json"; jq -r .estado "$RESERVA"' | tr '\n' ' ' | sed 's/ $//')"
+
+projeto_l2 f284-exec "" manual
+check CA3 "status de execução inconsistente bloqueia a finalização e mantém a reserva lançada" '3 lancada 0' \
+  "$(FONTE_MANUAL=1 TROCA_05='/review-input.py finalizar/i jq \x27.status=null\x27 \"$T/exec.json\" >"$T/exec-ruim.json"; mv "$T/exec-ruim.json" "$T/exec.json"' \
+    roda_doc f284-exec '' exec284 feliz) $(dv f284-exec 'jq -r .estado "$RESERVA"') $(nloc)"
+projeto_l2 f284-norma "" manual
+check CA3 "adulteração de modalidade no preparo é recusada antes da reserva" '3 0' \
+  "$(FONTE_MANUAL=1 TROCA_04='/store reserve --entrada/i jq \x27.preparo.cas.CA1.verificacao="leitura"\x27 "$T/preparado.json" >"$T/prep-ruim.json"; mv "$T/prep-ruim.json" "$T/preparado.json"' \
+    roda_doc f284-norma '' norma284 feliz) $(nres)"
+projeto_l2 f284-versao "" manual
+mkdir -p "$p/.claude-plugin" "$p/codex"
+printf '%s\n' '{"version":"0.1.0"}' >"$p/.claude-plugin/plugin.json"
+cp "$p/.claude-plugin/plugin.json" "$p/codex/plugin.json"
+git -C "$p" add .claude-plugin/plugin.json codex/plugin.json
+git -C "$p" commit -qm 'adiciona manifestos de fixture'
+head_origem_manual="$(git -C "$p" rev-parse HEAD)"
+sed -i 's/0.1.0/0.1.1/' "$p/.claude-plugin/plugin.json" "$p/codex/plugin.json"
+git -C "$p" commit -qam 'muda somente as versões'
+H2="$(git -C "$p" rev-parse HEAD)"
+r1_do_projeto
+base_gh
+check CA7 "delta exclusivo de versão exige evidência de comportamento no head final" '7 0' \
+  "$(HEAD_ORIGEM_MANUAL="$head_origem_manual" FONTE_MANUAL=1 roda_doc f284-versao '' version284 feliz) $(nres)"
+
 echo "$((total - failures))/$total verificações passaram"
 [[ $failures -eq 0 ]]

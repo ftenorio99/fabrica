@@ -4,6 +4,36 @@ O `/fabrica:revisar` passou a ter um núcleo determinístico ao lado da revisão
 
 Este guia explica o que muda para você. As regras ficam na [coordenação do revisar](../../skills/revisar/coordenacao.md), no [revisor](../../agents/revisor.md) e no [esquema](../../skills/revisar/review-result-v1.md).
 
+## Prontidão, tentativa e evidência
+
+A revisão formal confere a worktree, o head, a aprovação normativa e a fonte de cada critério
+antes de reservar. Uma fonte pode ser uma observação já disponível ou uma verificação específica
+que o julgador pode executar no ambiente autorizado. Uma lacuna aponta o CA. Em sombra, o fluxo
+legado segue com seu comportamento habitual.
+
+A reserva identifica a entrada que o julgador recebe. A extração comprova a atribuição na sessão e
+a integridade do bruto, e a coordenação valida seu próprio complemento. O histórico anterior
+permanece consultável. Uma nova decisão operacional exige vínculo da tentativa e prova atual.
+Uma tentativa sem preparo vinculado continua legível no histórico. O gate atual exige a reserva
+formal fechada, a entrada custodiada e o bruto da tentativa, inclusive quando a série é lida de um
+remoto. Ele confere a projeção do julgamento e recalcula o complemento da coordenação.
+Uma alteração só de versão exige nova prova de comportamento no head final.
+
+O preflight recusa modalidades conflitantes ou indeterminadas. Citações de leitura apontam para
+linhas existentes no blob do head julgado. O revisor avalia se o trecho basta para o critério.
+Um comando Bash só serve de evidência observada quando o retorno inequívoco do comando registra
+`is_error: false`. Retornos ambíguos ficam sem crédito.
+
+O diagnóstico de consumo distingue entrada sem cache, criação e leitura de cache e saída.
+O total só é informado com cobertura suficiente. Custo informado, limites técnicos e cota têm
+fontes próprias, com valores desconhecidos quando o runtime não os informa. Um teto de tokens
+declarado para o leitor é observado após a execução. Os hashes da custódia protegem o vínculo e
+detectam divergências sob o mesmo modelo de confiança do store.
+
+O Claude Code dispõe de leitor de transcrição. OpenCode e Antigravity têm cobertura sintética e
+informam indisponibilidade do caminho formal quando falta uma fonte nativa atribuível. Consulte a
+[coordenação](../../skills/revisar/coordenacao.md) para preparar o manifesto e interpretar os estados.
+
 ## Os três modos
 O modo é uma linha do plugin, em `skills/revisar/modo-gate.txt`, e só muda por PR na fábrica.
 

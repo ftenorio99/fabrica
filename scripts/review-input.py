@@ -75,6 +75,9 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import shutil
+import urllib.parse
 import subprocess
 import sys
 
@@ -357,19 +360,7 @@ def montar_spec_aprovada(aprovacao):
 
 def tabela_de_cas(texto):
     """IDs de CA da tabela da seção "Critérios de aceite", na ordem e sem repetição."""
-    achou, ids = False, []
-    for linha in texto.splitlines():
-        if linha.startswith("## "):
-            if achou:
-                break
-            achou = linha.strip().lower().startswith("## critérios de aceite") or \
-                linha.strip().lower().startswith("## criterios de aceite")
-            continue
-        if achou:
-            m = re.match(r"^\|\s*(CA[1-9][0-9]{0,3})\s*\|", linha)
-            if m and m.group(1) not in ids:
-                ids.append(m.group(1))
-    return ids
+    return list(carregar_rr().modalidades_da_spec(texto))
 
 
 # ---------------------------------------------------------------------------
@@ -820,6 +811,176 @@ def cmd_build(a):
     return EXIT_OK
 
 
+def pr_corresponde(entrada):
+    projeto = entrada["projeto"]
+    repo, pr = projeto["repo"], entrada["pr"]
+    if pr is None:
+        consulta = urllib.parse.urlencode({"state": "open", "head": repo.split("/")[0] + ":" + entrada["serie"]})
+        return gh_lista(f"repos/{repo}/pulls?{consulta}") == []
+    dados = gh_objeto(f"repos/{repo}/pulls/{pr}") or {}
+    head, base = dados.get("head") or {}, dados.get("base") or {}
+    return (dados.get("number") == pr and dados.get("state") == "open"
+            and head.get("sha") == entrada["head"] and head.get("ref") == entrada["serie"]
+            and (head.get("repo") or {}).get("id") == projeto["repo_id"]
+            and base.get("ref") == entrada["base"]["ref"].removeprefix("origin/")
+            and (base.get("repo") or {}).get("id") == projeto["repo_id"])
+
+
+def fonte_verificavel(rr, entrada, wt, ca, modo, fonte):
+    if not isinstance(fonte, dict):
+        return None
+    tipo = fonte.get("tipo")
+    if tipo == "adiada" and modo == "depois-do-merge" and set(fonte) == {"tipo"}:
+        return {"tipo": tipo, "sha256": rr.sha_objeto(fonte)}
+    if tipo == "leitura" and modo == "leitura" and set(fonte) == {"tipo", "caminho"}:
+        caminho = fonte["caminho"]
+        if rr.blob_regular(wt, entrada["head"], caminho):
+            return {"tipo": tipo, "sha256": rr.sha_objeto(caminho)}
+    if tipo == "observacao" and set(fonte) == {"tipo", "evidencia"}:
+        ev, erros = fonte["evidencia"], rr.Erros()
+        rr.checar_evidencia(ev, "observacao", erros)
+        ca_normativo = {"id": ca, "verificacao": modo}
+        if not erros and rr.evidencia_do_ca(ev, ca_normativo, entrada, wt):
+            return {"tipo": tipo, "sha256": rr.sha_objeto(ev)}
+    if tipo == "executar" and modo in ("automatizada", "manual") and set(fonte) == {"tipo", "argv", "caminhos"}:
+        argv, caminhos = fonte["argv"], fonte["caminhos"]
+        if (isinstance(argv, list) and argv and all(isinstance(arg, str) and 0 < len(arg) <= 2000
+                                                    and not rr.RE_CONTROLE_ESTRITO.search(arg) for arg in argv)
+                and isinstance(caminhos, list) and caminhos
+                and all(rr.blob_regular(wt, entrada["head"], caminho) for caminho in caminhos)):
+            executavel = (os.access(os.path.join(wt, argv[0]), os.X_OK) and
+                          rr.blob_regular(wt, entrada["head"], argv[0].removeprefix("./"))
+                          if "/" in argv[0] else shutil.which(argv[0]))
+            if executavel:
+                return {"tipo": tipo, "sha256": rr.comando_sha256(shlex.join(argv))}
+    return None
+
+
+def ler_fontes(rr, caminho):
+    try:
+        with open(caminho, "rb") as f:
+            brutas = f.read(rr.MAX_OBJETO + 1)
+        fontes = rr.carregar_bytes(brutas, rr.MAX_OBJETO)
+    except (OSError, rr.ErroJson):
+        return {}, None
+    return (fontes, rr.sha256_hex(brutas)) if isinstance(fontes, dict) else ({}, None)
+
+
+def cmd_preflight(a):
+    rr = carregar_rr()
+    entrada = rr._ler_entrada(a.entrada)
+    fontes, digest = ler_fontes(rr, a.fontes)
+    falhas = []
+    arvore = rr.identidade_arvore(a.wt)
+    if arvore != {"head": entrada["head"], "serie": entrada["serie"], "limpa": True}:
+        falhas.append({"codigo": "arvore-divergente"})
+    if os.path.realpath(a.wt) != git_texto(a.wt, ["rev-parse", "--show-toplevel"]):
+        falhas.append({"codigo": "worktree-divergente"})
+    if any(entrada.get(k) is not None for k in ("execucao", "nonce", "tentativa", "entrada_sha256")):
+        falhas.append({"codigo": "entrada-ja-vinculada"})
+    if not pr_corresponde(entrada):
+        falhas.append({"codigo": "pr-identidade-indeterminada"})
+    for codigo in sorted(rr._codigos_spec(None, entrada, None, entrada["labels"])):
+        falhas.append({"codigo": codigo})
+    if "spec-aprovada" not in (entrada["labels"] or []):
+        falhas.append({"codigo": "aprovacao-ilegivel-ou-ausente"})
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", os.environ.get("CLAUDE_CODE_SESSION_ID", "")) or a.harness != "claude-code":
+        falhas.append({"codigo": "leitor-nativo-indisponivel"})
+    modos = rr.modalidades_normativas(entrada, a.wt)
+    plano = {}
+    if not entrada["cas_esperados"] or set(modos) != set(entrada["cas_esperados"]):
+        falhas.append({"codigo": "cas-normativos-incompletos"})
+    if set(fontes) - set(modos):
+        falhas.append({"codigo": "manifesto-ca-desconhecido"})
+    for ca in entrada["cas_esperados"]:
+        modo = modos.get(ca)
+        if modo is None:
+            falhas.append({"ca": ca, "codigo": "modalidade-indeterminada"})
+            continue
+        itens = fontes.get(ca, [])
+        provas = [fonte_verificavel(rr, entrada, a.wt, ca, modo, f)
+                  for f in itens] if isinstance(itens, list) else []
+        if not provas or None in provas:
+            falhas.append({"ca": ca, "codigo": "fonte-indisponivel-ou-incompativel"})
+        else:
+            plano[ca] = {"verificacao": modo, "fontes": provas}
+    if not digest:
+        falhas.append({"codigo": "manifesto-ilegivel"})
+    if rr.procurar_segredo(fontes) or rr.procurar_segredo(entrada):
+        falhas.append({"codigo": "prova-confidencialidade"})
+    if not falhas:
+        entrada["preparo"] = {"harness": a.harness, "fontes_sha256": digest, "cas": plano}
+        _gravar_json(a.saida, entrada)
+    print(json.dumps({"etapa": "preflight", "pronto": not falhas, "falhas": falhas,
+                      "acao": "reservar" if not falhas else "preparar-novamente"}, sort_keys=True))
+    return EXIT_FONTE if falhas else EXIT_OK
+
+
+def entrada_formal(a, rr):
+    entrada = rr._ler_entrada(a.entrada)
+    if not entrada.get("preparo"):
+        raise Falha(EXIT_USO, "entrada sem o preparo formal")
+    raiz = rr.raiz_custodia(a.custodia or git_texto(a.wt, ["rev-parse", "--path-format=absolute", "--git-common-dir"]))
+    reserva = rr.reserva_por_nonce(raiz, entrada["issue"], entrada["serie"], a.reserva)
+    return entrada, reserva
+
+
+def cmd_vincular(a):
+    rr = carregar_rr()
+    entrada, reserva = entrada_formal(a, rr)
+    if reserva["estado"] != "reservada":
+        raise Falha(EXIT_FONTE, "a reserva precisa estar reservada antes do lançamento")
+    _, digest = ler_fontes(rr, a.fontes)
+    if digest != entrada["preparo"]["fontes_sha256"]:
+        raise Falha(EXIT_FONTE, "fontes-divergentes depois do preflight")
+    vinculada = rr.vincular_entrada(reserva, entrada)
+    if not pr_corresponde(entrada):
+        raise Falha(EXIT_FONTE, "pr-identidade-indeterminada depois do preflight")
+    aprovacao = montar_aprovacao(a.wt, entrada["projeto"]["repo"], entrada["issue"], entrada["spec"]["caminho"],
+                                 Permissoes(entrada["projeto"]["repo"]))
+    labels = ler_labels(entrada["projeto"]["repo"], entrada["issue"])
+    if (aprovacao != entrada["aprovacao"] or not labels or "spec-aprovada" not in labels):
+        raise Falha(EXIT_FONTE, "aprovacao-divergente depois do preflight")
+    if rr.identidade_arvore(a.wt) != {"head": entrada["head"], "serie": entrada["serie"], "limpa": True}:
+        raise Falha(EXIT_GIT, "arvore-divergente: worktree mudou depois da preparação")
+    fd = os.open(a.saida, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+    with os.fdopen(fd, "wb") as f:
+        f.write(rr.canonico(vinculada))
+    print(json.dumps({"entrada_sha256": rr.sha_objeto(vinculada)}, sort_keys=True))
+    return EXIT_OK
+
+
+def cmd_finalizar(a):
+    rr = carregar_rr()
+    previa, reserva = entrada_formal(a, rr)
+    if reserva["estado"] != "lancada" or rr.sha_objeto(previa) != reserva.get("entrada_sha256"):
+        raise Falha(EXIT_FONTE, "entrada-divergente: lançamento de outra entrada")
+    ext = ler_json_arquivo(a.execucao)
+    execucao = rr.projecao_execucao(ext, reserva)
+    if ext["harness"] != previa["preparo"]["harness"]:
+        raise Falha(EXIT_FONTE, "execucao-inconsistente: harness divergente")
+    arvore = rr.identidade_arvore(a.wt)
+    obs = rr.fatos_execucao(ext, arvore, previa["politica_publicacao"], pr_corresponde(previa))
+    # A política é uma observação fresca. Em falha de leitura fica local e
+    # o hash da entrada julgada permanece recuperável pelo valor anterior.
+    politica = None
+    try:
+        projeto, visibilidade = ler_projeto(previa["projeto"]["repo"])
+        if projeto == previa["projeto"]:
+            git(a.wt, ["fetch", "-q", "origin"])
+            politica = montar_politica(a.wt, visibilidade)
+    except Falha:
+        pass
+    final = dict(previa, execucao=execucao, entrada_sha256=reserva["entrada_sha256"],
+                 observacao_execucao=obs, politica_publicacao=politica)
+    erros = rr.Erros()
+    rr.checar_esquema_entrada(final, erros)
+    if erros:
+        raise Falha(EXIT_FONTE, f"execucao-inconsistente: {', '.join(erros.codigos())}")
+    _gravar_json(a.saida, final)
+    return EXIT_OK
+
+
 # ---------------------------------------------------------------------------
 # decide (D11, D25, D30): decisão da coordenação por modo e tipo de falha
 # ---------------------------------------------------------------------------
@@ -969,6 +1130,10 @@ def decidir(modo, put_saida, gate_arq, gate_saida, regra_atual, entrada, put_est
     if not rr.evidencia_completa(((entrada or {}).get("execucao") or {}).get("evidencia"), entrada):
         # D40: fonte, id e status não bastam; sem a referência vinculada, não autoriza
         return fim("escalonar", "execucao-sem-evidencia-vinculada", ESCALONAR, True)
+    if not entrada.get("preparo") or not entrada.get("entrada_sha256"):
+        return fim("escalonar", "entrada-sem-vinculo-formal", ESCALONAR, True)
+    if (entrada.get("observacao_execucao") or {}).get("sintetica") is not False:
+        return fim("escalonar", "execucao-sintetica-ou-indeterminada", ESCALONAR, True)
     return fim("permitir-pronto-revisao", "gate-e-regra-atual-concordam", ["aplicar-label:pronto-revisao"],
                registro=["revalidar o head imediatamente antes e depois da aplicação (D18)"], autoriza=True)
 
@@ -1040,6 +1205,8 @@ def observar_de_novo(wt, entrada):
     if projeto["repo_id"] != entrada["projeto"]["repo_id"]:
         raise Falha(EXIT_FONTE, "o repositório mudou de identidade desde o julgamento")
     nova = json.loads(json.dumps(entrada))
+    if entrada.get("preparo") and not pr_corresponde(entrada):
+        raise Falha(EXIT_FONTE, "pr-identidade-indeterminada na releitura")
     nova["base"] = ler_base(wt, entrada["base"]["ref"])
     nova["ci"] = montar_ci(wt, repo, entrada["head"])
     itens = coletar_pr(repo, pr) if pr is not None else None
@@ -1344,6 +1511,23 @@ def main(argv=None):
     b.add_argument("--spec-caminho")
     b.add_argument("--dod-caminho")
     b.add_argument("--base", default="origin/main")
+    pf = sub.add_parser("preflight")
+    pf.add_argument("--entrada", required=True)
+    pf.add_argument("--fontes", required=True)
+    pf.add_argument("--harness", required=True, choices=("claude-code", "opencode", "antigravity", "binario", "codex"))
+    pf.add_argument("--wt", required=True)
+    pf.add_argument("--saida", required=True)
+    for nome in ("vincular", "finalizar"):
+        etapa = sub.add_parser(nome)
+        etapa.add_argument("--entrada", required=True)
+        etapa.add_argument("--wt", required=True)
+        etapa.add_argument("--saida", required=True)
+        etapa.add_argument("--reserva", required=True)
+        etapa.add_argument("--custodia")
+        if nome == "finalizar":
+            etapa.add_argument("--execucao", required=True)
+        else:
+            etapa.add_argument("--fontes", required=True)
     d = sub.add_parser("decide")
     d.add_argument("--put-saida", type=int, required=True)
     d.add_argument("--gate", required=True)
@@ -1403,12 +1587,19 @@ def main(argv=None):
     except SystemExit as e:
         return EXIT_USO if e.code else EXIT_OK
     try:
-        return {"build": cmd_build, "decide": cmd_decide, "processado": cmd_processado,
+        return {"build": cmd_build, "preflight": cmd_preflight, "vincular": cmd_vincular, "finalizar": cmd_finalizar,
+                "decide": cmd_decide, "processado": cmd_processado,
                 "identidade-spec": cmd_identidade_spec, "modo": cmd_modo, "refresh": cmd_refresh,
                 "janela": cmd_janela, "base": cmd_base, "ponteiro": cmd_ponteiro}[a.cmd](a)
     except Falha as f:
         say(f.motivo)
         return f.codigo
+    except carregar_rr().Falha as f:
+        say(f.motivo)
+        return f.codigo
+    except OSError:
+        say("arquivo local indisponível ou destino já existente")
+        return EXIT_FONTE
 
 
 if __name__ == "__main__":

@@ -824,7 +824,7 @@
         },
         {
           "arquivo": "scripts/test-review-input.sh",
-          "verificacao": "sem autoridade: a anterior que aprovava fica superada e sem pronto (I1, P4)"
+          "verificacao": "sem autoridade: a decisão anterior legado fica superada e segue sem pronto (I1, P4)"
         },
         {
           "arquivo": "scripts/test-review-input.sh",

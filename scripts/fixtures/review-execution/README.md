@@ -17,7 +17,7 @@ Todas valem como `natureza: sintetica`.
 | Linhas reconhecidas só com `type`, `sessionId`, `agentId`, `timestamp` (ISO 8601 com fuso) e `version` (`x.y.z`); só a linha `2.` é reconhecida | "formato desconhecido" dá `status: null` |
 | Exceção fechada, observada na estrutura de uma transcrição do Claude Code 2.1.332 (C262-01): os registros `data-flow-records` e `api-request-blob` podem vir sem `timestamp` e sem `version`, mas exigem `sessionId` e `agentId`. Entram nas checagens de sessão e de agente único e saem da conclusão, do teto, dos modelos e do bloco. Qualquer outro tipo sem os campos continua desconhecido | `TIPOS_AUXILIARES` |
 | A mensagem final do assistente com `message.stop_reason == "end_turn"` é o fim de turno normal | conclusão |
-| O resultado da ferramenta Agent devolvido à sessão pai é uma linha `type: "user"` do pai com `toolUseResult.agentId` igual ao do subagente e um `tool_result` sem `is_error` | conclusão |
+| O resultado da ferramenta Agent devolvido à sessão pai é uma linha `type: "user"` do pai com `toolUseResult.agentId` igual ao do subagente e um `tool_result` com `is_error: false`, ou sem o campo quando o retorno Agent tem `status: "completed"` | conclusão |
 | Teto de saída: `message.stop_reason == "max_tokens"`. Teto de turnos: uma linha `type: "system"` com `subtype: "error_max_turns"` | `parcial` |
 | A reserva (`--reserva`) traz `nonce`, `estado: lancada` e `lancada_em` (ISO 8601). O formato final é o do `store reserve` | atribuição à reserva |
 | O bruto é o único bloco ` ```json ` da mensagem final com `"kind": "review_result"` | bruto e unicidade |
