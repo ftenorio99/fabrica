@@ -256,6 +256,103 @@ pkg agente - '[]' "0|<!-- fabrica:spec -->
 **Branch:** \`feat/7;rm -rf ~\`"
 check CA9 "branch com caractere inseguro: nada" "" "$(branch)"
 
+# Next: o parecer e o estado de CI se aplicam ao head anunciado pelo PR.
+head_old="$(printf '%040d' 1)"
+head_new="$(printf '%040d' 2)"
+anchor="$(jq -nc --arg sha "$head_old" --arg at "$H:05:00Z"   '[{body:("<!-- fabrica:revisar -->\n**Head revisado:** `" + $sha + "`"), createdAt:$at}]')"
+reviews_with_head() {
+  pr OPEN false "$2" '' '[]' "$anchor" | jq --arg sha "$1" '.[0].headRefOid = $sha'
+}
+pkg agente,spec-aprovada,pronto-revisao - "$(reviews_with_head "$head_old" "$OK")" "0|$TRI" "60|$SPEC"
+check Next "mesmo head com parecer" 13 "$(field linha)"
+pkg agente,spec-aprovada,pronto-revisao - "$(reviews_with_head "$head_new" "$OK")" "0|$TRI" "60|$SPEC"
+check Next "push novo exige nova revisão mesmo com CI verde" 12 "$(field linha)"
+pkg agente,spec-aprovada,pronto-revisao - "$(reviews_with_head "$head_old" '[{"conclusion":"FAILURE"}]')" "0|$TRI" "60|$SPEC"
+check Next "CI vermelho tem precedência sobre parecer existente" 10 "$(field linha)"
+
+# Next: publicação e aprovação do conteúdo real num repositório descartável.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+project="$tmp/repo"
+git init -q -b main "$project"
+git -C "$project" config user.name Teste
+git -C "$project" config user.email teste@example.invalid
+git -C "$project" switch -qc feat/7-coisa
+mkdir -p "$project/specs"
+cat >"$project/specs/SPEC-7.md" <<'EOF'
+# SPEC-7
+
+**Status:** rascunho · **Atualizada em:** 2026-11-19
+
+## Critérios de aceite
+CA1: validar a tela.
+
+## Histórico
+- 2026-11-19: criação.
+EOF
+git -C "$project" add specs
+git -C "$project" commit -qm 'docs: adiciona spec da issue #7'
+(
+  cd "$project" || exit
+  python3 "$script" spec-identity 7 dono/repo
+) >"$tmp/identity" 2>/dev/null
+check Next "sem publicação, a identidade é recusada" 2 "$?"
+spec_commit="$(git -C "$project" rev-parse HEAD)"
+blob="$(git -C "$project" rev-parse HEAD:specs/SPEC-7.md)"
+git -C "$project" update-ref refs/remotes/origin/feat/7-coisa "$spec_commit"
+(
+  cd "$project" || exit
+  python3 "$script" spec-identity 7 dono/repo
+) >"$tmp/identity"
+check Next "a publicação traz commit, blob e link imutável"   "**Permalink:** https://github.com/dono/repo/blob/$spec_commit/specs/SPEC-7.md" "$(tail -n 1 "$tmp/identity")"
+printf '{"number":7,"state":"OPEN","labels":[{"name":"spec-aprovada"}]}
+' >"$tmp/approved.json"
+
+publication() {
+  jq -nc --arg body "$1" --arg created "$H:01:00Z" --arg edited "$H:$2:00Z"     --arg approved "$H:03:00Z"     '[[{event:"commented",body:$body,created_at:$created,updated_at:$edited}],
+      [{event:"labeled",created_at:$approved,label:{name:"spec-aprovada"}}]]' >"$tmp/timeline.json"
+}
+approval() {
+  (cd "$project" && python3 "$script" spec-approved 7 "${1:-$tmp/approved.json}" "$tmp/timeline.json")
+}
+published="$SPEC"$'
+'"$(cat "$tmp/identity")"
+publication "$published" 01
+printf '{"number":7,"state":"OPEN","labels":[]}
+' >"$tmp/unapproved.json"
+approval "$tmp/unapproved.json" >/dev/null 2>&1
+check Next "sem a label, implementação e revisão param" 2 "$?"
+cp "$tmp/timeline.json" "$tmp/valid-timeline.json"
+jq '.[1]=[]' "$tmp/valid-timeline.json" >"$tmp/timeline.json"
+approval >/dev/null 2>&1
+check Next "uma label sem evento na timeline é recusada" 2 "$?"
+jq '.[1] += [{event:"unlabeled",created_at:"2026-11-19T10:04:00Z",label:{name:"spec-aprovada"}}]'   "$tmp/valid-timeline.json" >"$tmp/timeline.json"
+approval >/dev/null 2>&1
+check Next "aprovação removida na timeline é recusada" 2 "$?"
+cp "$tmp/valid-timeline.json" "$tmp/timeline.json"
+git -C "$project" commit -qm 'feat: implementa a spec' --allow-empty
+check Next "retomada com commits de código preserva aprovação" "ok $blob" "$(approval)"
+sed -i 's/rascunho/aprovada/' "$project/specs/SPEC-7.md"
+printf -- '- 2026-11-19: aprovada.
+' >>"$project/specs/SPEC-7.md"
+git -C "$project" commit -qam 'docs: marca spec da issue #7 como aprovada'
+check Next "anotação documental antiga de aprovação preserva os critérios" "ok $blob" "$(approval)"
+printf 'mudança não commitada
+' >>"$project/specs/SPEC-7.md"
+approval >/dev/null 2>&1
+check Next "mudança local não commitada bloqueia" 2 "$?"
+git -C "$project" commit -qam 'docs: altera a spec'
+approval >/dev/null 2>&1
+check Next "novo commit que altera a spec exige aprovação" 2 "$?"
+publication "$published" 04
+approval >/dev/null 2>&1
+check Next "edição posterior à aprovação é recusada" 2 "$?"
+git -C "$project" switch -qc docs/7-ajuste
+publication "$TRI_SHORT" 01
+check Next "aprova spec curta pela timeline" 'ok spec-curta' "$(approval)"
+publication "$TRI_SHORT" 04
+approval >/dev/null 2>&1
+check Next "edição da spec curta exige nova aprovação" 2 "$?"
+
 # Entrada inválida.
 echo 'não é json' > "$tmp/ruim.json"
 python3 "$script" state "$tmp/ruim.json" >/dev/null 2>&1

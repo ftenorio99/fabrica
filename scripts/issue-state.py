@@ -20,10 +20,16 @@ Uso:
         exemplo, o PR da branch já mergeado com a issue aberta); ela é tratada
         como estado do usuário. Com inconsistência, `quem=usuario` e `etapa=-`.
 
+    issue-state.py spec-identity <nº> <dono/repo>
+        Imprime a identidade em Markdown da SPEC publicada na branch atual.
+    issue-state.py spec-approved <nº> <issue.json> <timeline.json>
+        Confere a aprovação e a identidade da SPEC na worktree da issue.
+
 Arquivo ausente ou JSON inválido sai com código 2, como o acao-status.py.
 """
 import json
 import re
+import subprocess
 import sys
 from datetime import datetime, timezone
 
@@ -36,6 +42,8 @@ IGNORED = re.compile(r"^<!-- fabrica:(?:licao|dispatcher|backlog par-recusado)",
 BRANCH = re.compile(r"^\*\*Branch:\*\*\s*`?([A-Za-z0-9._/-]+)`?\s*$", re.M)
 SHORTCUT = re.compile(r"^\*\*Atalho:\*\*\s*sim\b", re.M)
 READ_UNTIL = re.compile(r"^\*\*Pedidos lidos até:\*\*\s*`?([0-9T:+.Z-]+)`?", re.M)
+REVIEWED_HEAD = re.compile(r"^\*\*Head revisado:\*\*[ \t]+`([0-9a-f]{40}|[0-9a-f]{64})`[ \t]*$", re.M)
+OID = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
 ACAO = re.compile(r"^estado=(\S+) etapa=(\S+)")
 OLDEST = datetime.min.replace(tzinfo=timezone.utc)
 
@@ -114,6 +122,131 @@ def branch_of(issue):
         return ""
     match = BRANCH.search(source["body"])
     return match.group(1) if match else ""
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL)
+
+
+def git_text(*args):
+    return git(*args).decode().strip()
+
+
+def spec_blob(commit, path):
+    entry = git_text("ls-tree", commit, "--", path)
+    if not entry.startswith(("100644 blob ", "100755 blob ")):
+        raise ValueError("a SPEC precisa ser um arquivo regular no commit")
+    return entry.split()[2]
+
+
+def spec_identity(number, repo):
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        raise ValueError("repositório inválido")
+    path = f"specs/SPEC-{number}.md"
+    branch = git_text("symbolic-ref", "--short", "HEAD")
+    head = git_text("rev-parse", "--verify", "HEAD^{commit}")
+    if head != git_text("rev-parse", "--verify", f"refs/remotes/origin/{branch}^{{commit}}"):
+        raise ValueError("o commit da SPEC ainda não está em origin")
+    if git("status", "--porcelain=v1", "--", path):
+        raise ValueError("a SPEC tem mudanças sem commit")
+    blob = spec_blob(head, path)
+    print(f"**Commit:** `{head}`\n**Blob:** `{blob}`\n"
+          f"**Permalink:** https://github.com/{repo}/blob/{head}/{path}")
+
+
+def marker_field(body, name, pattern):
+    values = re.findall(rf"^\*\*{name}:\*\*[ \t]*([^\r\n]*)\r?$", body, re.M)
+    if not values:
+        return None
+    match = re.fullmatch(pattern, values[0].strip())
+    if len(values) != 1 or not match:
+        raise ValueError(f"campo inválido ou repetido no comentário da SPEC: {name}")
+    return match.group(1)
+
+
+def latest_approval(events):
+    latest = None
+    for event in events:
+        if (event.get("event") in ("labeled", "unlabeled")
+                and (event.get("label") or {}).get("name") == "spec-aprovada"):
+            stamp = when(event.get("created_at"))
+            if stamp is None or (latest and stamp < latest[0]):
+                raise ValueError("a ordem dos eventos de aprovação é indeterminada")
+            latest = (stamp, event["event"])
+    if not latest or latest[1] != "labeled":
+        raise ValueError("falta o evento ativo de aprovação da SPEC")
+    return latest[0]
+
+
+def legacy_approval_note(approved, current):
+    """Aceita somente a anotação documental que a implementação antiga gravava."""
+    marked, count = re.subn(rb"^\*\*Status:\*\* rascunho(?=[ \t]*(?:\xc2\xb7|\r?$))",
+                            b"**Status:** aprovada", approved, flags=re.M)
+    history = b"\r\n" if b"\r\n" in approved else b"\n"
+    if count != 1 or re.findall(rb"^## (.*)$", marked, re.M)[-1:] not in (
+            [b"Hist\xc3\xb3rico"], [b"Hist\xc3\xb3rico\r"]):
+        return False
+    prefix = marked.rstrip(b"\r\n") + history
+    return current.startswith(prefix) and bool(re.fullmatch(
+        rb"- \d{4}-\d{2}-\d{2}: aprovada\." + history, current[len(prefix):]))
+
+
+def check_spec_approval(number, issue, pages):
+    if issue.get("number") != int(number) or issue.get("state", "").upper() != "OPEN":
+        raise ValueError("a resposta não corresponde à issue aberta")
+    if not any(label.get("name") == "spec-aprovada" for label in issue.get("labels", [])):
+        raise ValueError("falta a label spec-aprovada")
+    if any(label.get("name") == "precisa-info" for label in issue["labels"]):
+        raise ValueError("a issue ainda tem perguntas em aberto")
+    if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
+        raise ValueError("timeline inválida")
+    timeline = [event for page in pages for event in page]
+    comments = [
+        {"body": event["body"], "createdAt": event["created_at"], "updatedAt": event["updated_at"]}
+        for event in timeline if event.get("event") == "commented"
+    ]
+    source = spec_source(classify(comments))
+    if not source:
+        raise ValueError("falta o comentário de publicação da SPEC")
+    edits = [
+        when(c["updatedAt"])
+        for c in comments if c.get("body") == source["body"] and when(c.get("createdAt")) == source["at"]
+    ]
+    if not edits or any(at is None for at in edits):
+        raise ValueError("falta a data de edição da publicação da SPEC")
+    published = max(source["at"], *edits)
+    if latest_approval(timeline) <= published:
+        raise ValueError("a SPEC foi publicada ou editada depois da aprovação")
+    branch = branch_of({"comments": comments})
+    if not branch or git_text("symbolic-ref", "--short", "HEAD") != branch:
+        raise ValueError("a worktree está fora da branch indicada na SPEC")
+    if source["stage"] == "triagem":
+        print("ok spec-curta")
+        return
+
+    path = f"specs/SPEC-{number}.md"
+    body = source["body"]
+    commit = marker_field(body, "Commit", rf"`?({OID})`?")
+    permalink = marker_field(body, "Permalink",
+                             rf"https://github\.com/[^/\s]+/[^/\s]+/blob/({OID})/{path.replace('.', '[.]')}")
+    if commit and permalink and commit != permalink:
+        raise ValueError("o commit e o permalink da SPEC divergem")
+    commit = commit or permalink
+    if not commit:
+        raise ValueError("a SPEC precisa de uma referência imutável aprovada")
+    git("merge-base", "--is-ancestor", commit, "HEAD")
+    approved_blob = spec_blob(commit, path)
+    cited_blob = marker_field(body, "Blob", rf"`?({OID})`?")
+    if cited_blob and approved_blob != cited_blob:
+        raise ValueError("o blob citado diverge do commit da SPEC")
+    current_blob = spec_blob("HEAD", path)
+    if git("status", "--porcelain=v1", "--", path):
+        raise ValueError("a SPEC tem mudanças sem commit")
+    if (current_blob != approved_blob
+            and not legacy_approval_note(git("cat-file", "blob", approved_blob),
+                                         git("cat-file", "blob", current_blob))):
+        raise ValueError("o conteúdo da SPEC diverge do aprovado")
+    print(f"ok {approved_blob}")
 
 
 def pick_pr(prs):
@@ -230,6 +363,11 @@ def evaluate(package):
             return result("11", "revisar")
         if "pronto-revisao" not in labels:
             return result("12", "revisar")
+        head = pr.get("headRefOid")
+        anchor = last(classify(pr.get("comments")), "revisar")
+        reviewed = REVIEWED_HEAD.search(anchor["body"]) if anchor else None
+        if head and (not reviewed or reviewed.group(1) != head):
+            return result("12", "revisar")
         return result("13")
     return result("-")
 
@@ -243,6 +381,21 @@ def load(path):
 
 
 def main(argv):
+    if len(argv) >= 2 and argv[1] in ("spec-identity", "spec-approved"):
+        try:
+            command = argv[1]
+            expected = 4 if command == "spec-identity" else 5
+            if len(argv) != expected or not re.fullmatch(r"[1-9][0-9]*", argv[2]):
+                raise ValueError("use spec-identity <nº> <dono/repo> ou spec-approved <nº> <issue.json> <timeline.json>")
+            if command == "spec-identity":
+                spec_identity(argv[2], argv[3])
+            else:
+                with open(argv[4], encoding="utf-8") as timeline:
+                    check_spec_approval(argv[2], load(argv[3]), json.load(timeline))
+        except (OSError, ValueError, AttributeError, TypeError, KeyError, subprocess.CalledProcessError) as error:
+            print(f"issue-state: {error}", file=sys.stderr)
+            return 2
+        return 0
     if len(argv) != 3 or argv[1] not in ("branch", "state"):
         print("uso: issue-state.py branch <issue.json> | state <pacote.json>", file=sys.stderr)
         return 2
