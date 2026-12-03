@@ -175,15 +175,17 @@ revisor_sintetico() { # revisor_sintetico <nonce> <agente> <variante: feliz|sem-
     jq "$MUTACAO_RESULTADO" "$T/julgado.json" >"$T/julgado-mutacao.json"
     mv "$T/julgado-mutacao.json" "$T/julgado.json"
   fi
-  python3 -I - "$CLAUDE_CONFIG_DIR/projects/-proj-doc" "$SESD" "$1" "$2" "$3" "$T/julgado.json" "$INPUT_SHA" <<'PY'
+  python3 -I - "$CLAUDE_CONFIG_DIR/projects/-proj-doc" "$SESD" "$1" "$2" "$3" "$T/julgado.json" "$INPUT_SHA" \
+    "${CAMINHO_ENTREGUE:-$T/entrada-julgador.json}" "$T/fontes.json" <<'PY'
 import json, sys
-base, ses, nonce, ag, var, jul, entrada_sha = sys.argv[1:8]
+base, ses, nonce, ag, var, jul, entrada_sha, entrada_path, fontes_path = sys.argv[1:10]
 t = lambda n: f"2099-01-01T00:00:{n:02d}.000Z"
 def L(tipo, n, **k):
     return dict({"type": tipo, "sessionId": ses, "agentId": ag, "timestamp": t(n), "version": "2.1.332"}, **k)
 bloco = "```json\n" + json.dumps(json.load(open(jul)), ensure_ascii=False) + "\n```\n"
 final = "Sem bloco." if var != "feliz" else "Resumo.\n\n" + bloco
-linhas = [L("user", 1, message={"role": "user", "content": "Revise. nonce=" + nonce + "\nreview_input_sha256=" + entrada_sha}),
+linhas = [L("user", 1, message={"role": "user", "content": ("Revise. nonce=" + nonce + "\nreview_input_sha256=" + entrada_sha
+                                              + "\nreview_input_path=" + entrada_path + "\nreview_sources_path=" + fontes_path)}),
           {"type": "data-flow-records", "sessionId": ses, "agentId": ag},
           L("assistant", 2, message={"id": "tool-" + ag, "content": [
               {"type": "tool_use", "name": "Bash", "id": "cmd-" + ag, "input": {"command": "make test"}}],
@@ -964,6 +966,9 @@ projeto_l2 f284-sem-fonte "" manual
 check CA5 "lacuna de CA1 no preflight sem reserva nem resultado" '7 0 true'   "$(SEM_FONTE=1 roda_doc f284-sem-fonte '' noss284 feliz) $(nres) $(dv f284-sem-fonte 'jq -c "any(.falhas[]; .ca == \"CA1\")" "$T/preflight.json"')"
 projeto_l2 f284-entrada "" manual
 check CA3 "alterar bytes entregues impede o extract e preserva a tentativa pendente" '2 lancada 0'   "$(FONTE_MANUAL=1 GANCHO_REVISOR='chmod u+w "$T/entrada-julgador.json"; printf " " >>"$T/entrada-julgador.json"' roda_doc f284-entrada '' ent284 feliz) $(dv f284-entrada 'jq -r .estado "$RESERVA"') $(nloc)"
+projeto_l2 f284-caminho "" manual
+check CA3 "chamada com caminho de entrada diferente e hash correto não é atribuída" '3 lancada 0' \
+  "$(FONTE_MANUAL=1 GANCHO_REVISOR='CAMINHO_ENTREGUE="$T/i0.json"' roda_doc f284-caminho '' caminho284 feliz) $(dv f284-caminho 'jq -r .estado "$RESERVA"') $(nloc)"
 projeto_l2 f284-head "" manual
 check CA3 "alterar head depois de lançar registra julgamento inválido e impede refresh" '6 julgamento-invalido fechada'   "$(FONTE_MANUAL=1 GANCHO_REVISOR='git commit -qm altera-head --allow-empty' roda_doc f284-head '' hd284 feliz) $(dv f284-head 'jq -r .estado "$T/put.json"; jq -r .estado "$RESERVA"' | tr '\n' ' ' | sed 's/ $//')"
 

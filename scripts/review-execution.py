@@ -329,13 +329,17 @@ def _atribuicao_sem_formato(r, a, nat, linhas, truncado, invalido, escolhido, or
         r.dim["unicidade"] = E({"subagentes": n_sub, "blocos": None}, "varredura-do-diretorio")
 
 
-def vinculo_da_mensagem(r, reserva, texto):
+def vinculo_da_mensagem(r, a, reserva, texto):
     esperado = (reserva or {}).get("entrada_sha256")
     if esperado is None:
         return True
     marcadores = re.findall(r"(?m)^review_input_sha256=([0-9a-f]{64})[ \t]*$", texto)
     nonces = re.findall(r"(?<![A-Za-z0-9_])nonce=([0-9a-f]{32})(?![A-Za-z0-9_])", texto)
-    if marcadores != [esperado] or nonces != [reserva.get("nonce")]:
+    declarados = {}
+    for chave, esperado_caminho in (("review_input_path", a.entrada), ("review_sources_path", a.fontes)):
+        caminhos = re.findall(rf"(?m)^{chave}=([^\r\n]+)$", texto)
+        declarados[chave] = caminhos == [os.path.abspath(esperado_caminho)] if esperado_caminho else False
+    if marcadores != [esperado] or nonces != [reserva.get("nonce")] or not all(declarados.values()):
         r.motivos.add("entrada-divergente")
         return False
     r.entrada_sha256 = esperado
@@ -500,7 +504,7 @@ def extrair_claude(a, nat, reserva):
         return r, EXIT_OK
 
     linhas, truncado, invalido, sha_t = ler_jsonl(escolhido)
-    if not vinculo_da_mensagem(r, reserva, primeira_mensagem_usuario(linhas)):
+    if not vinculo_da_mensagem(r, a, reserva, primeira_mensagem_usuario(linhas)):
         return r, EXIT_OK
     origem = origem_de(escolhido, sha_t)
     r.dim["custodia"] = ev({"sha256_transcricao": sha_t, "sha256_bruto": None}, "sha256-do-arquivo", nat, None, origem)
@@ -667,7 +671,7 @@ def extrair_sintetico(a, nat, reserva):
     r.dim["sessao"] = nulo()
     r.motivos.add("sessao-nao-verificavel")
     texto = msgs[0].get("texto")
-    if not vinculo_da_mensagem(r, reserva, texto if isinstance(texto, str) else ""):
+    if not vinculo_da_mensagem(r, a, reserva, texto if isinstance(texto, str) else ""):
         return r, EXIT_OK
     achados = 1 if isinstance(texto, str) and a.nonce in texto else 0
     lanc = instante(reserva.get("lancada_em")) if reserva and reserva.get("nonce") == a.nonce \
