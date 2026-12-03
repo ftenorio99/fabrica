@@ -292,7 +292,8 @@ def retorno_ao_pai(pai, sessao, agent_id):
             continue
         c = (l.get("message") or {}).get("content")
         if isinstance(c, list) and any(isinstance(p, dict) and p.get("type") == "tool_result"
-                                       and p.get("is_error") is not True for p in c):
+                                       and (p.get("is_error") is False or
+                                            ("is_error" not in p and r.get("status") == "completed")) for p in c):
             return True
     return False
 
@@ -435,27 +436,34 @@ def resumir_consumo(linhas, pai, agente, completo=True, teto=None):
 
 def comandos_observados(linhas):
     """Hashes de comandos Bash com retorno confirmado na mesma transcrição."""
-    comandos, retornos, ambiguos = {}, {}, set()
+    comandos, usos, retornos, ambiguos = {}, set(), {}, set()
     for linha in linhas:
-        itens = linha.get("message", {}).get("content", [])
+        mensagem = linha.get("message")
+        if not isinstance(mensagem, dict) or mensagem.get("role", linha.get("type")) != linha.get("type"):
+            continue
+        itens = mensagem.get("content")
         if not isinstance(itens, list):
             continue
         for item in itens:
             if not isinstance(item, dict):
                 continue
-            if linha.get("type") == "assistant" and item.get("type") == "tool_use" and item.get("name") == "Bash":
+            if linha["type"] == "assistant" and item.get("type") == "tool_use":
+                chave = item.get("id")
+                if not isinstance(chave, str) or not chave:
+                    continue
+                if chave in usos:
+                    ambiguos.add(chave)
+                usos.add(chave)
                 dados = item.get("input")
                 comando = dados.get("command") if isinstance(dados, dict) else None
-                chave = item.get("id")
-                if isinstance(chave, str) and isinstance(comando, str):
-                    if chave in comandos:
-                        ambiguos.add(chave)
+                if item.get("name") == "Bash" and isinstance(comando, str) and comando.strip():
                     comandos[chave] = comando
-            if linha.get("type") == "user" and item.get("type") == "tool_result":
+            if linha["type"] == "user" and item.get("type") == "tool_result":
                 chave = item.get("tool_use_id")
                 if isinstance(chave, str):
                     if chave in retornos or chave not in comandos:
                         ambiguos.add(chave)
+                    # O formato observado não dá sucesso de Bash pela mera omissão de is_error.
                     retornos[chave] = item.get("is_error") is False
     return sorted({sha256_bytes(cmd.encode("utf-8")) for chave, cmd in comandos.items()
                    if chave not in ambiguos and retornos.get(chave)})

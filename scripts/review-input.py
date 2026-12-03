@@ -360,19 +360,7 @@ def montar_spec_aprovada(aprovacao):
 
 def tabela_de_cas(texto):
     """IDs de CA da tabela da seção "Critérios de aceite", na ordem e sem repetição."""
-    achou, ids = False, []
-    for linha in texto.splitlines():
-        if linha.startswith("## "):
-            if achou:
-                break
-            achou = linha.strip().lower().startswith("## critérios de aceite") or \
-                linha.strip().lower().startswith("## criterios de aceite")
-            continue
-        if achou:
-            m = re.match(r"^\|\s*(CA[1-9][0-9]{0,3})\s*\|", linha)
-            if m and m.group(1) not in ids:
-                ids.append(m.group(1))
-    return ids
+    return list(carregar_rr().modalidades_da_spec(texto))
 
 
 # ---------------------------------------------------------------------------
@@ -838,16 +826,6 @@ def pr_corresponde(entrada):
             and (base.get("repo") or {}).get("id") == projeto["repo_id"])
 
 
-def arquivo_versionado(wt, head, caminho):
-    if not isinstance(caminho, str) or not re.fullmatch(r"[A-Za-z0-9._/-]+", caminho):
-        return False
-    if any(s in ("", ".", "..") for s in caminho.split("/")):
-        return False
-    linha = git_opcional(wt, ["ls-tree", head, "--", caminho]) or b""
-    partes = linha.decode().rstrip("\n").split("\t")
-    return len(partes) == 2 and partes[1] == caminho and partes[0].startswith(("100644 blob ", "100755 blob "))
-
-
 def fonte_verificavel(rr, entrada, wt, ca, modo, fonte):
     if not isinstance(fonte, dict):
         return None
@@ -856,22 +834,22 @@ def fonte_verificavel(rr, entrada, wt, ca, modo, fonte):
         return {"tipo": tipo, "sha256": rr.sha_objeto(fonte)}
     if tipo == "leitura" and modo == "leitura" and set(fonte) == {"tipo", "caminho"}:
         caminho = fonte["caminho"]
-        if arquivo_versionado(wt, entrada["head"], caminho):
+        if rr.blob_regular(wt, entrada["head"], caminho):
             return {"tipo": tipo, "sha256": rr.sha_objeto(caminho)}
     if tipo == "observacao" and set(fonte) == {"tipo", "evidencia"}:
         ev, erros = fonte["evidencia"], rr.Erros()
         rr.checar_evidencia(ev, "observacao", erros)
         ca_normativo = {"id": ca, "verificacao": modo}
-        if not erros and rr.evidencia_do_ca(ev, ca_normativo, entrada):
+        if not erros and rr.evidencia_do_ca(ev, ca_normativo, entrada, wt):
             return {"tipo": tipo, "sha256": rr.sha_objeto(ev)}
     if tipo == "executar" and modo in ("automatizada", "manual") and set(fonte) == {"tipo", "argv", "caminhos"}:
         argv, caminhos = fonte["argv"], fonte["caminhos"]
         if (isinstance(argv, list) and argv and all(isinstance(arg, str) and 0 < len(arg) <= 2000
                                                     and not rr.RE_CONTROLE_ESTRITO.search(arg) for arg in argv)
                 and isinstance(caminhos, list) and caminhos
-                and all(arquivo_versionado(wt, entrada["head"], caminho) for caminho in caminhos)):
+                and all(rr.blob_regular(wt, entrada["head"], caminho) for caminho in caminhos)):
             executavel = (os.access(os.path.join(wt, argv[0]), os.X_OK) and
-                          arquivo_versionado(wt, entrada["head"], argv[0].removeprefix("./"))
+                          rr.blob_regular(wt, entrada["head"], argv[0].removeprefix("./"))
                           if "/" in argv[0] else shutil.which(argv[0]))
             if executavel:
                 return {"tipo": tipo, "sha256": rr.comando_sha256(shlex.join(argv))}

@@ -107,7 +107,7 @@ e `review_sources_path=$T/fontes.json`, com os valores expandidos. Essa linha re
    python3 <diretório base desta skill>/../../scripts/review-result.py store get --issue "$ISSUE" --serie "$SERIE" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} --destino "$T/hist" >/dev/null
    python3 <diretório base desta skill>/../../scripts/review-result.py classify --entrada "$T/in.json" --historico "$T/hist" --repo "$PWD" >"$T/class.json"
    if [ -f "$T/bruto" ]; then
-     python3 <diretório base desta skill>/../../scripts/review-result.py validate "$T/bruto" --fase julgador --entrada "$T/in.json" \
+     python3 <diretório base desta skill>/../../scripts/review-result.py validate "$T/bruto" --fase julgador --entrada "$T/in.json" --repo "$PWD" \
        ${ANTERIOR:+--anterior "$ANTERIOR"} --classificacao "$T/class.json" --diagnostico-json >"$T/julgamento.json" || [ "$?" -eq 1 ]
      python3 <diretório base desta skill>/../../scripts/review-result.py store reserve --marcar concluida --issue "$ISSUE" --serie "$SERIE" --nonce "$NONCE" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} \
        --bruto "$T/bruto" --execucao "$T/exec.json" --entrada "$T/in.json" --classificacao "$T/class.json" --repo "$PWD"

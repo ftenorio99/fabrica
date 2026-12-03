@@ -14,7 +14,15 @@ legado segue com seu comportamento habitual.
 A reserva identifica a entrada que o julgador recebe. A extração comprova a atribuição na sessão e
 a integridade do bruto, e a coordenação valida seu próprio complemento. O histórico anterior
 permanece consultável. Uma nova decisão operacional exige vínculo da tentativa e prova atual.
+Uma tentativa sem preparo vinculado continua legível no histórico. O gate atual exige a reserva
+formal fechada, a entrada custodiada e o bruto da tentativa, inclusive quando a série é lida de um
+remoto. Ele confere a projeção do julgamento e recalcula o complemento da coordenação.
 Uma alteração só de versão exige nova prova de comportamento no head final.
+
+O preflight recusa modalidades conflitantes ou indeterminadas. Citações de leitura apontam para
+linhas existentes no blob do head julgado. O revisor avalia se o trecho basta para o critério.
+Um comando Bash só serve de evidência observada quando o retorno inequívoco do comando registra
+`is_error: false`. Retornos ambíguos ficam sem crédito.
 
 O diagnóstico de consumo distingue entrada sem cache, criação e leitura de cache e saída.
 O total só é informado com cobertura suficiente. Custo informado, limites técnicos e cota têm
