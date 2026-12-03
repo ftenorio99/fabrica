@@ -2487,9 +2487,12 @@ def avaliar_gate(env, entrada, envelopes, repo, verificacao=None, bruto=None):
         b.add("base")
 
     formal = bool((hist_e or {}).get("preparo") and entrada.get("preparo"))
-    if formal and any(hist_e.get(k) != entrada.get(k)
-                      for k in ("preparo", "entrada_sha256", "observacao_execucao", "nonce")):
-        b.add("execucao-nao-confirmada")
+    if formal:
+        if any(hist_e.get(k) != entrada.get(k)
+               for k in ("preparo", "entrada_sha256", "observacao_execucao", "nonce")):
+            b.add("execucao-nao-confirmada")
+        if identidade_arvore(repo) != {"head": entrada["head"], "serie": entrada["serie"], "limpa": True}:
+            b.add("head")
 
     # --- validade recalculada (I7) ---------------------------------------------
     estado_atual = None
@@ -5235,6 +5238,8 @@ def bruto_formal_do_gate(custodia, env):
         if not final:
             return None
         conferir_vinculo(res, final)
+        if ler_execucao_custodiada(raiz, res) != final["execucao"]["evidencia"]:
+            return None
         remover_integridade_sensivel(final, "/entrada", [], declaradas_nao_sensiveis(final))
         if sanitizar(final, entrada["projeto"]["repo"], "/entrada", []) != entrada:
             return None
