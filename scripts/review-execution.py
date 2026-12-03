@@ -334,7 +334,8 @@ def vinculo_da_mensagem(r, reserva, texto):
     if esperado is None:
         return True
     marcadores = re.findall(r"(?m)^review_input_sha256=([0-9a-f]{64})[ \t]*$", texto)
-    if marcadores != [esperado]:
+    nonces = re.findall(r"(?<![A-Za-z0-9_])nonce=([0-9a-f]{32})(?![A-Za-z0-9_])", texto)
+    if marcadores != [esperado] or nonces != [reserva.get("nonce")]:
         r.motivos.add("entrada-divergente")
         return False
     r.entrada_sha256 = esperado

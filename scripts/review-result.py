@@ -4091,6 +4091,17 @@ def projecao_execucao(ext, reserva):
     if (ref is None or not isinstance(ee, dict) or set(ee) != {"fonte", "id", "status"}
             or ext.get("status") != ee["status"] or ext.get("entrada_sha256") != reserva.get("entrada_sha256")):
         raise Falha(EXIT_CONFLITO, "execucao-inconsistente: status, reserva ou entrada entregue")
+    dims = ext.get("dimensoes")
+    if not isinstance(dims, dict):
+        raise Falha(EXIT_CONFLITO, "execucao-inconsistente: dimensões ausentes")
+    identidade = dims.get("identidade")
+    if ee["status"] is None:
+        esperados = (None, None)
+    else:
+        id_observado = identidade.get("valor") if isinstance(identidade, dict) else None
+        esperados = (id_observado, f"{ext.get('harness')}:artefato-nativo")
+    if (ee["id"], ee["fonte"]) != esperados:
+        raise Falha(EXIT_CONFLITO, "execucao-inconsistente: agente ou fonte divergem da observação")
     if (not ref["sessao"] or not ref["artefato_sha256"] or
             (ee["status"] == "succeeded" and (not ee["id"] or not ee["fonte"] or not ref["bruto_sha256"]))):
         raise Falha(EXIT_CONFLITO, "execucao-inconsistente: prova de conclusão incompleta")
@@ -4103,7 +4114,8 @@ def fatos_execucao(ext, arvore, politica_previa, pr_confere):
            "sintetica": dims["sessao"]["natureza"] != "nativa-observada",
            "politica_previa": politica_previa}
     for nome in ("runtime_observado", "modelo_configurado", "modelo_observado"):
-        dim = dims.get(nome) or {}
+        dim = dims.get(nome)
+        dim = dim if isinstance(dim, dict) else {}
         valor = dim.get("valor")
         if isinstance(valor, list):
             valor = valor[0] if len(valor) == 1 else None

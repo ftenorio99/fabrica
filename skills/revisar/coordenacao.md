@@ -95,7 +95,7 @@ Com a `origem` `remoto`, o `REMOTO` é o `origin` desde a preparação. Nos outr
    python3 <diretório base desta skill>/../../scripts/review-result.py store reserve --marcar lancada --issue "$ISSUE" --serie "$SERIE" --nonce "$NONCE" --custodia "$CUSTODIA" \
      --entrada "$T/entrada-julgador.json" --repo "$PWD"
    ```
-4. **Revisor.** Passe os caminhos de `$T/entrada-julgador.json`, `$T/fontes.json`, do esquema (`<diretório base desta skill>/review-result-v1.md`) e do resultado anterior válido, em modo somente leitura. Na primeira mensagem da chamada, inclua o nonce e uma linha própria `review_input_sha256=$INPUT_SHA` com o valor expandido. Essa linha registra a atribuição da chamada. O revisor continua independente e a rodada é completa.
+4. **Revisor.** Passe os caminhos de `$T/entrada-julgador.json`, `$T/fontes.json`, do esquema (`<diretório base desta skill>/review-result-v1.md`) e do resultado anterior válido, em modo somente leitura. Na primeira mensagem da chamada, inclua `nonce=$NONCE` e uma linha própria `review_input_sha256=$INPUT_SHA` com o valor expandido. Essa linha registra a atribuição da chamada. O revisor continua independente e a rodada é completa.
 5. **Extração, validação e conclusão.** O leitor do Claude Code usa a sessão associada à chamada. Consultas de transcrição ficam no ambiente autorizado. O preflight formal de OpenCode e Antigravity informa a falta de um leitor nativo atribuível. Os leitores sintéticos continuam cobertos por fixtures. O suporte nativo nos três harnesses ainda depende de certificação separada.
    ```bash
    PAI="$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -mindepth 2 -maxdepth 2 -name "$CLAUDE_CODE_SESSION_ID.jsonl")"
