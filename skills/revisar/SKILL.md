@@ -87,7 +87,7 @@ Passe ao revisor:
 - a saída do `setup-isolation.sh --check`;
 - com verificação pendente para o CI, os comandos que o ambiente não roda e o resultado do CI do head;
 - numa spec com telas e o `make screenshots` pendente para o CI, a pasta com o artefato `telas` baixado, ou "o CI do head não tem o artefato `telas`";
-- em `sombra` e `concordancia`, o caminho do `review_input`, o do esquema ([review-result-v1.md](review-result-v1.md)), o Review Result anterior válido (só leitura) e o `nonce`, como diz [coordenacao.md](coordenacao.md).
+- em `sombra` e `concordancia`, o caminho do `review_input` vinculado, o manifesto, o marcador do hash, o do esquema ([review-result-v1.md](review-result-v1.md)), o Review Result anterior válido (só leitura) e o `nonce`, como diz [coordenacao.md](coordenacao.md).
 
 O revisor devolve, para cada critério de aceite, se está atendido e com qual evidência, e uma lista de achados com severidade `bloqueante`, `importante` ou `sugestão`.
 

@@ -33,6 +33,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -170,6 +171,8 @@ class Resultado:
         self.status_leitor = None
         self.bruto = None
         self.entrada_sha256 = None
+        self.comandos = []
+        self.consumo = None
         self.agente = None
 
 
@@ -351,6 +354,100 @@ def conferir_entrada_entregue(a, reserva):
         raise Falha(EXIT_USO, "extract: entrada vinculada ilegível")
     if sha256_bytes(dados) != esperado:
         raise Falha(EXIT_USO, "extract: entrada-divergente da reserva")
+    preparo = json.loads(dados)["preparo"]
+    if not a.fontes:
+        raise Falha(EXIT_USO, "extract: manifesto de fontes obrigatório")
+    try:
+        with open(a.fontes, "rb") as f:
+            manifesto = f.read(4 * 1024 * 1024 + 1)
+    except OSError:
+        raise Falha(EXIT_USO, "extract: manifesto de fontes ilegível")
+    if sha256_bytes(manifesto) != preparo["fontes_sha256"]:
+        raise Falha(EXIT_USO, "extract: manifesto divergente da entrada entregue")
+
+
+CONTADORES_USO = {
+    "entrada_sem_cache": "input_tokens", "criacao_cache": "cache_creation_input_tokens",
+    "leitura_cache": "cache_read_input_tokens", "saida": "output_tokens",
+}
+
+
+def resumir_consumo(linhas, pai, agente, completo=True, teto=None):
+    """Contadores por mensagem do próprio revisor; os eventos repetidos são a mesma resposta."""
+    mensagens = {}
+    sem_id = False
+    for linha in linhas:
+        if linha.get("type") != "assistant":
+            continue
+        mensagem = linha.get("message") or {}
+        identificador = mensagem.get("id")
+        if not isinstance(identificador, str) or not identificador:
+            sem_id = True
+            continue
+        atual = mensagens.setdefault(identificador, {})
+        uso = mensagem.get("usage")
+        if isinstance(uso, dict):
+            for chave in CONTADORES_USO.values():
+                valor = uso.get(chave)
+                if type(valor) is int and 0 <= valor <= 10**12:
+                    atual[chave] = max(valor, atual.get(chave, 0))
+    contadores = {}
+    for nome, chave in CONTADORES_USO.items():
+        valores = [m[chave] for m in mensagens.values() if chave in m]
+        contadores[nome] = sum(valores) if valores else None
+    integral = bool(mensagens) and not sem_id and completo and all(
+        all(k in m for k in CONTADORES_USO.values()) for m in mensagens.values())
+    total = sum(contadores.values()) if integral else None
+    sem_cache = (contadores["entrada_sem_cache"] + contadores["saida"] if integral else None)
+    custo = None
+    if pai and agente:
+        try:
+            pais, _, _, _ = ler_jsonl(pai)
+            custos = []
+            for linha in pais:
+                retorno = linha.get("toolUseResult")
+                if not isinstance(retorno, dict) or retorno.get("agentId") != agente:
+                    continue
+                valor = retorno.get("total_cost_usd")
+                if type(valor) in (int, float) and math.isfinite(valor) and 0 <= valor <= 10**9:
+                    custos.append(valor)
+            if custos and len(set(custos)) == 1:
+                custo = custos[0]
+        except Falha:
+            pass
+    return dict(contadores, subtotal_sem_cache=sem_cache, total_derivado=total,
+                fonte="claude-code:message.usage", cobertura="completa" if integral else
+                ("parcial" if any(v is not None for v in contadores.values()) else "nao-medida"),
+                custo_usd_informado=custo, cota_plano=None,
+                limites_tecnicos={"teto_observado": teto}, teto_configurado=None)
+
+
+def comandos_observados(linhas):
+    """Hashes de comandos Bash com retorno confirmado na mesma transcrição."""
+    comandos, retornos, ambiguos = {}, {}, set()
+    for linha in linhas:
+        itens = linha.get("message", {}).get("content", [])
+        if not isinstance(itens, list):
+            continue
+        for item in itens:
+            if not isinstance(item, dict):
+                continue
+            if linha.get("type") == "assistant" and item.get("type") == "tool_use" and item.get("name") == "Bash":
+                dados = item.get("input")
+                comando = dados.get("command") if isinstance(dados, dict) else None
+                chave = item.get("id")
+                if isinstance(chave, str) and isinstance(comando, str):
+                    if chave in comandos:
+                        ambiguos.add(chave)
+                    comandos[chave] = comando
+            if linha.get("type") == "user" and item.get("type") == "tool_result":
+                chave = item.get("tool_use_id")
+                if isinstance(chave, str):
+                    if chave in retornos or chave not in comandos:
+                        ambiguos.add(chave)
+                    retornos[chave] = item.get("is_error") is False
+    return sorted({sha256_bytes(cmd.encode("utf-8")) for chave, cmd in comandos.items()
+                   if chave not in ambiguos and retornos.get(chave)})
 
 
 def extrair_claude(a, nat, reserva):
@@ -468,6 +565,10 @@ def extrair_claude(a, nat, reserva):
         r.motivos.add("sem-fim-de-turno")
     if not pai_ok:
         r.motivos.add("sem-retorno-ao-pai")
+
+    if r.entrada_sha256:
+        r.comandos = comandos_observados(linhas)
+        r.consumo = resumir_consumo(linhas, pai, aid, completo=fim and pai_ok and not truncado, teto=teto)
 
     # modelos observados
     modelos = sorted({l["message"]["model"] for l in linhas if l.get("type") == "assistant"
@@ -640,6 +741,15 @@ def montar_saida(a, r, nat):
     }
     if r.entrada_sha256:
         saida["entrada_sha256"] = r.entrada_sha256
+        saida["comandos"] = r.comandos
+        if r.consumo is not None:
+            consumo = r.consumo
+            if a.teto_valor is not None:
+                observado = consumo[a.teto_metrica]
+                consumo["teto_configurado"] = {"metrica": a.teto_metrica, "valor": a.teto_valor,
+                                               "imposicao": "observacao",
+                                               "excedido": observado > a.teto_valor if observado is not None else None}
+            saida["consumo"] = consumo
     if a.harness != "claude-code":
         saida["status_leitor"] = r.status_leitor
     return saida
@@ -656,6 +766,8 @@ def cmd_extract(a):
         raise Falha(EXIT_USO, "informe exatamente um entre --transcricao e --dir")
     if a.dir and a.harness != "claude-code":
         raise Falha(EXIT_USO, "--dir só vale para o claude-code")
+    if (a.teto_valor is None) != (a.teto_metrica is None) or (a.teto_valor is not None and a.teto_valor < 0):
+        raise Falha(EXIT_USO, "um teto exige métrica explícita e valor não negativo")
     nat = a.natureza
     if nat == "nativa-observada" and a.harness != "claude-code":
         raise Falha(EXIT_USO, "natureza nativa-observada só vale para o claude-code")
@@ -700,6 +812,10 @@ def main(argv=None):
     e.add_argument("--dir")
     e.add_argument("--reserva")
     e.add_argument("--entrada", help="arquivo efetivamente entregue ao julgador")
+    e.add_argument("--fontes", help="manifesto de fontes efetivamente entregue ao julgador")
+    e.add_argument("--teto-metrica", choices=("total_derivado", "subtotal_sem_cache", "saida",
+                                             "entrada_sem_cache", "criacao_cache", "leitura_cache"))
+    e.add_argument("--teto-valor", type=int)
     e.add_argument("--configurado-modelo", dest="configurado_modelo")
     e.add_argument("--natureza", choices=NATUREZAS, default="sintetica")
     e.add_argument("--saida-bruto", dest="saida_bruto", required=True)

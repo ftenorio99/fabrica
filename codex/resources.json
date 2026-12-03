@@ -106,6 +106,7 @@
       "scripts/stage-model.sh"
     ],
     "skills/revisar/coordenacao.md": [
+      "scripts/harness.sh",
       "scripts/review-execution.py",
       "scripts/review-input.py",
       "scripts/review-result.py",
