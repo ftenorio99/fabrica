@@ -820,6 +820,50 @@ def cmd_build(a):
     return EXIT_OK
 
 
+def entrada_formal(a, rr):
+    entrada = rr._ler_entrada(a.entrada)
+    if not entrada.get("preparo"):
+        raise Falha(EXIT_USO, "entrada sem o preparo formal")
+    raiz = rr.raiz_custodia(a.custodia or git_texto(a.wt, ["rev-parse", "--path-format=absolute", "--git-common-dir"]))
+    reserva = rr.reserva_por_nonce(raiz, entrada["issue"], entrada["serie"], a.reserva)
+    return entrada, reserva
+
+
+def cmd_vincular(a):
+    rr = carregar_rr()
+    entrada, reserva = entrada_formal(a, rr)
+    if reserva["estado"] != "reservada":
+        raise Falha(EXIT_FONTE, "a reserva precisa estar reservada antes do lançamento")
+    vinculada = rr.vincular_entrada(reserva, entrada)
+    if rr.identidade_arvore(a.wt) != {"head": entrada["head"], "serie": entrada["serie"], "limpa": True}:
+        raise Falha(EXIT_GIT, "arvore-divergente: worktree mudou depois da preparação")
+    fd = os.open(a.saida, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+    with os.fdopen(fd, "wb") as f:
+        f.write(rr.canonico(vinculada))
+    print(json.dumps({"entrada_sha256": rr.sha_objeto(vinculada)}, sort_keys=True))
+    return EXIT_OK
+
+
+def cmd_finalizar(a):
+    rr = carregar_rr()
+    previa, reserva = entrada_formal(a, rr)
+    if reserva["estado"] != "lancada" or rr.sha_objeto(previa) != reserva.get("entrada_sha256"):
+        raise Falha(EXIT_FONTE, "entrada-divergente: lançamento de outra entrada")
+    ext = ler_json_arquivo(a.execucao)
+    execucao = rr.projecao_execucao(ext, reserva)
+    if ext["harness"] != previa["preparo"]["harness"]:
+        raise Falha(EXIT_FONTE, "execucao-inconsistente: harness divergente")
+    obs = rr.fatos_execucao(ext, rr.identidade_arvore(a.wt))
+    final = dict(previa, execucao=execucao, entrada_sha256=reserva["entrada_sha256"],
+                 observacao_execucao=obs)
+    erros = rr.Erros()
+    rr.checar_esquema_entrada(final, erros)
+    if erros:
+        raise Falha(EXIT_FONTE, f"execucao-inconsistente: {', '.join(erros.codigos())}")
+    _gravar_json(a.saida, final)
+    return EXIT_OK
+
+
 # ---------------------------------------------------------------------------
 # decide (D11, D25, D30): decisão da coordenação por modo e tipo de falha
 # ---------------------------------------------------------------------------
@@ -1344,6 +1388,15 @@ def main(argv=None):
     b.add_argument("--spec-caminho")
     b.add_argument("--dod-caminho")
     b.add_argument("--base", default="origin/main")
+    for nome in ("vincular", "finalizar"):
+        etapa = sub.add_parser(nome)
+        etapa.add_argument("--entrada", required=True)
+        etapa.add_argument("--wt", required=True)
+        etapa.add_argument("--saida", required=True)
+        etapa.add_argument("--reserva", required=True)
+        etapa.add_argument("--custodia")
+        if nome == "finalizar":
+            etapa.add_argument("--execucao", required=True)
     d = sub.add_parser("decide")
     d.add_argument("--put-saida", type=int, required=True)
     d.add_argument("--gate", required=True)
@@ -1403,12 +1456,19 @@ def main(argv=None):
     except SystemExit as e:
         return EXIT_USO if e.code else EXIT_OK
     try:
-        return {"build": cmd_build, "decide": cmd_decide, "processado": cmd_processado,
+        return {"build": cmd_build, "vincular": cmd_vincular, "finalizar": cmd_finalizar,
+                "decide": cmd_decide, "processado": cmd_processado,
                 "identidade-spec": cmd_identidade_spec, "modo": cmd_modo, "refresh": cmd_refresh,
                 "janela": cmd_janela, "base": cmd_base, "ponteiro": cmd_ponteiro}[a.cmd](a)
     except Falha as f:
         say(f.motivo)
         return f.codigo
+    except carregar_rr().Falha as f:
+        say(f.motivo)
+        return f.codigo
+    except OSError:
+        say("arquivo local indisponível ou destino já existente")
+        return EXIT_FONTE
 
 
 if __name__ == "__main__":

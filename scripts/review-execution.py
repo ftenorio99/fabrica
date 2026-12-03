@@ -169,6 +169,7 @@ class Resultado:
         self.status = None
         self.status_leitor = None
         self.bruto = None
+        self.entrada_sha256 = None
         self.agente = None
 
 
@@ -325,6 +326,33 @@ def _atribuicao_sem_formato(r, a, nat, linhas, truncado, invalido, escolhido, or
         r.dim["unicidade"] = E({"subagentes": n_sub, "blocos": None}, "varredura-do-diretorio")
 
 
+def vinculo_da_mensagem(r, reserva, texto):
+    esperado = (reserva or {}).get("entrada_sha256")
+    if esperado is None:
+        return True
+    marcadores = re.findall(r"(?m)^review_input_sha256=([0-9a-f]{64})[ \t]*$", texto)
+    if marcadores != [esperado]:
+        r.motivos.add("entrada-divergente")
+        return False
+    r.entrada_sha256 = esperado
+    return True
+
+
+def conferir_entrada_entregue(a, reserva):
+    esperado = (reserva or {}).get("entrada_sha256")
+    if esperado is None and not a.entrada:
+        return
+    if not esperado or not a.entrada:
+        raise Falha(EXIT_USO, "extract: entrada vinculada e reserva formal obrigatórias")
+    try:
+        with open(a.entrada, "rb") as f:
+            dados = f.read(4 * 1024 * 1024 + 1)
+    except OSError:
+        raise Falha(EXIT_USO, "extract: entrada vinculada ilegível")
+    if sha256_bytes(dados) != esperado:
+        raise Falha(EXIT_USO, "extract: entrada-divergente da reserva")
+
+
 def extrair_claude(a, nat, reserva):
     r = Resultado("claude-code")
     sessao_env = os.environ.get("CLAUDE_CODE_SESSION_ID") or None
@@ -368,6 +396,8 @@ def extrair_claude(a, nat, reserva):
         return r, EXIT_OK
 
     linhas, truncado, invalido, sha_t = ler_jsonl(escolhido)
+    if not vinculo_da_mensagem(r, reserva, primeira_mensagem_usuario(linhas)):
+        return r, EXIT_OK
     origem = origem_de(escolhido, sha_t)
     r.dim["custodia"] = ev({"sha256_transcricao": sha_t, "sha256_bruto": None}, "sha256-do-arquivo", nat, None, origem)
 
@@ -458,7 +488,7 @@ def extrair_claude(a, nat, reserva):
     elif not blocos:
         r.motivos.add("bloco-ausente")
     if len(blocos) == 1:
-        bruto = blocos[0].strip("\n").encode("utf-8")
+        bruto = blocos[0].encode("utf-8") if r.entrada_sha256 else blocos[0].strip("\n").encode("utf-8")
         r.bruto = bruto
         r.dim["custodia"]["valor"]["sha256_bruto"] = sha256_bytes(bruto)
         try:
@@ -526,7 +556,10 @@ def extrair_sintetico(a, nat, reserva):
     r.dim["runtime_observado"] = E(a.harness)
     r.dim["sessao"] = nulo()
     r.motivos.add("sessao-nao-verificavel")
-    achados = 1 if a.nonce in (msgs[0].get("texto") or "") else 0
+    texto = msgs[0].get("texto")
+    if not vinculo_da_mensagem(r, reserva, texto if isinstance(texto, str) else ""):
+        return r, EXIT_OK
+    achados = 1 if isinstance(texto, str) and a.nonce in texto else 0
     lanc = instante(reserva.get("lancada_em")) if reserva and reserva.get("nonce") == a.nonce \
         and reserva.get("estado") == "lancada" else None
     if not achados:
@@ -553,7 +586,7 @@ def extrair_sintetico(a, nat, reserva):
     else:
         r.motivos.add("modelo-nao-observavel")
     if len(blocos) == 1:
-        r.bruto = blocos[0].strip("\n").encode("utf-8")
+        r.bruto = blocos[0].encode("utf-8") if r.entrada_sha256 else blocos[0].strip("\n").encode("utf-8")
         r.dim["custodia"]["valor"]["sha256_bruto"] = sha256_bytes(r.bruto)
         try:
             obj = json.loads(r.bruto)
@@ -605,6 +638,8 @@ def montar_saida(a, r, nat):
                              "id": gate_id, "status": r.status},
         "dimensoes": {k: dim[k] for k in sorted(dim)},
     }
+    if r.entrada_sha256:
+        saida["entrada_sha256"] = r.entrada_sha256
     if a.harness != "claude-code":
         saida["status_leitor"] = r.status_leitor
     return saida
@@ -636,6 +671,7 @@ def cmd_extract(a):
         except ValueError:
             reserva = {}
 
+    conferir_entrada_entregue(a, reserva)
     leitor = extrair_claude if a.harness == "claude-code" else extrair_sintetico
     r, codigo = leitor(a, nat, reserva)
     saida = montar_saida(a, r, nat)
@@ -663,6 +699,7 @@ def main(argv=None):
     e.add_argument("--transcricao")
     e.add_argument("--dir")
     e.add_argument("--reserva")
+    e.add_argument("--entrada", help="arquivo efetivamente entregue ao julgador")
     e.add_argument("--configurado-modelo", dest="configurado_modelo")
     e.add_argument("--natureza", choices=NATUREZAS, default="sintetica")
     e.add_argument("--saida-bruto", dest="saida_bruto", required=True)

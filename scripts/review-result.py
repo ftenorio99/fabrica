@@ -492,6 +492,14 @@ SPEC_ID = S.obj(
                         "comentario_id": S.inteiro(1, 2**53, nulo=True),
                         "hash_conteudo": S.ident(r"^[0-9a-f]{64}$", nulo=True),
                         "fonte": S.texto(nulo=True)})})
+SHA256 = S.ident(r"^[0-9a-f]{64}$")
+PREPARO = S.obj({"harness": S.enum("claude-code", "opencode", "antigravity"),
+                 "fontes_sha256": SHA256, "cas": S.mapa(S.qualquer())})
+OBSERVACAO_EXECUCAO = S.obj({
+    "arvore": S.obj({"head": S.sha(), "serie": S.texto(), "limpa": S.booleano()}),
+    "runtime_observado": PROVENIENCIA, "modelo_configurado": PROVENIENCIA,
+    "modelo_observado": PROVENIENCIA, "sintetica": S.booleano(),
+}, {"comandos": S.lista(SHA256), "consumo": S.qualquer()})
 SPEC_ENTRADA = S.obj(
     {"tipo": S.enum("completa", "curta"), "caminho": S.caminho(nulo=True),
      "blob": S.sha(nulo=True), "comentario_id": S.inteiro(1, 2**53, nulo=True),
@@ -570,7 +578,8 @@ EVIDENCIA_EXECUCAO = S.obj({"sha256": S.ident(r"^[0-9a-f]{64}$"),
                             "bruto_sha256": S.ident(r"^[0-9a-f]{64}$", nulo=True),
                             "nonce": S.ident(r"^[0-9a-f]{32}$"),
                             "sessao": S.ident(r"^[A-Za-z0-9._:-]{1,128}$", nulo=True),
-                            "rodada": S.inteiro(1, 999), "tentativa": S.inteiro(1, 999)}, nulo=True)
+                            "rodada": S.inteiro(1, 999), "tentativa": S.inteiro(1, 999)},
+                           {"entrada_sha256": SHA256}, nulo=True)
 ENTRADA = S.obj(
     {"kind": S.enum("review_input"), "version": S.qualquer(),
      "projeto": S.obj({"repo": S.ident(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"),
@@ -606,7 +615,9 @@ ENTRADA = S.obj(
     # envelopes históricos da #134 continuarem válidos, e exigidos pelo gate.
     # Quem os preenche é a coordenação (262.2); aqui só se descreve o formato.
     {"ciclo": CICLO, "ponteiros_publicados": PONTEIROS, "aprovacao": APROVACAO,
-     "nonce": S.ident(r"^[0-9a-f]{32}$", nulo=True)})
+     "nonce": S.ident(r"^[0-9a-f]{32}$", nulo=True),
+     "preparo": PREPARO, "entrada_sha256": SHA256,
+     "observacao_execucao": OBSERVACAO_EXECUCAO})
 
 ESTADO_RECUSADO = "recusado-confidencialidade"
 ESTADOS_TENTATIVA = ("valido", "julgamento-invalido", "parcial", "malformado", "versao-desconhecida")
@@ -634,7 +645,10 @@ ENVELOPE = S.obj(
      "sha256_bruto": S.ident(r"^[0-9a-f]{64}$"), "entrada": S.qualquer(),
      "sanitizacao": S.obj({"alterados": S.lista(S.texto())}),
      "resultado": S.qualquer(), "falha": S.obj({"codigos": S.lista(S.texto()),
-                                              "tamanho_bruto": S.inteiro(0, 2**40)}, nulo=True)})
+                                              "tamanho_bruto": S.inteiro(0, 2**40)}, nulo=True)},
+    {"coordenacao": S.obj({"validade": VALIDADE_CAMPO, "gate": GATE_CAMPO,
+                          "conta_como_correcao": S.booleano(nulo=True), "medicao": MEDICAO,
+                          "julgador": RESULTADO[1]["julgador"]})})
 
 
 def checar_esquema_resultado(rr, erros):
@@ -1085,6 +1099,13 @@ def _validar_contra_entrada(rr, ent, erros):
         erros.add("spec", "spec julgada ou aprovada diferente da entrada")
     if sorted(_ids(rr["cas"])) != sorted(ent["cas_esperados"]) or len(rr["cas"]) != len(ent["cas_esperados"]):
         erros.add("cas-incompletos", f"{sorted(_ids(rr['cas']))} × {sorted(ent['cas_esperados'])}")
+    if ent.get("preparo"):
+        obs = ent.get("observacao_execucao") or {}
+        if obs.get("arvore") != {"head": ent["head"], "serie": ent["serie"], "limpa": True}:
+            erros.add("arvore-divergente", "observação após a execução")
+        ev = (ent.get("execucao") or {}).get("evidencia") or {}
+        if not ent.get("entrada_sha256") or ev.get("entrada_sha256") != ent["entrada_sha256"]:
+            erros.add("entrada-divergente", "execução sem vínculo à entrada entregue")
     if not execucao_confirmada(ent):
         erros.add("execucao", "identidade da execução ausente ou status diferente de succeeded")
 
@@ -1119,10 +1140,13 @@ def referencia_evidencia(ext, reserva):
     cust = valor("custodia") if isinstance(valor("custodia"), dict) else {}
     hexa = lambda v: v if isinstance(v, str) and RE_HEX64.match(v) else None
     sessao = valor("sessao")
-    return {"sha256": sha, "artefato_sha256": hexa(cust.get("sha256_transcricao")),
+    ref = {"sha256": sha, "artefato_sha256": hexa(cust.get("sha256_transcricao")),
             "bruto_sha256": hexa(cust.get("sha256_bruto")), "nonce": reserva["nonce"],
             "sessao": sessao if isinstance(sessao, str) and RE_SESSAO.match(sessao) else None,
             "rodada": reserva["rodada"], "tentativa": reserva["tentativa"]}
+    if hexa(ext.get("entrada_sha256")):
+        ref["entrada_sha256"] = ext["entrada_sha256"]
+    return ref
 
 
 def evidencia_completa(ev, entrada):
@@ -1135,7 +1159,8 @@ def evidencia_completa(ev, entrada):
     if erros or any(ev.get(k) is None for k in ("artefato_sha256", "bruto_sha256", "sessao")):
         return False
     return (ev["nonce"] == entrada.get("nonce") and ev["rodada"] == entrada.get("rodada")
-            and ev["tentativa"] == entrada.get("tentativa"))
+            and ev["tentativa"] == entrada.get("tentativa")
+            and (not entrada.get("preparo") or ev.get("entrada_sha256") == entrada.get("entrada_sha256")))
 
 
 def evidencia_vinculada(env, entrada, hist_e):
@@ -1453,6 +1478,15 @@ def construir_envelope(bruto, entrada, anterior_rr, parcial, publicar, classific
         "resultado": json.loads(json.dumps(resultado)) if resultado is not None else None,
         "falha": None if resultado is not None else {"codigos": motivos, "tamanho_bruto": len(bruto)},
     }
+    if entrada.get("preparo") and estado == "valido":
+        conta = (classificacao or {}).get("arquivo", {}).get("conta_como_correcao")
+        coordenado = complementar_resultado(resultado, entrada, conta)
+        erros = Erros()
+        checar_esquema_resultado(coordenado, erros)
+        conferir_complemento(resultado, coordenado, entrada, conta, erros)
+        if erros:
+            raise Falha(EXIT_LIMITE, "complementação fora do contrato")
+        env["coordenacao"] = {k: coordenado[k] for k in CAMPOS_COMPLEMENTO}
     alterados = []
     remover_integridade_sensivel(env, "", alterados, declaradas_nao_sensiveis(entrada))
     # o texto livre dos achados de segurança e o que eles citam nunca é publicado
@@ -3625,7 +3659,8 @@ RESERVA = S.obj({"kind": S.enum("review_reserva"), "version": S.qualquer(),
                  "estado": S.enum(*ESTADOS_RESERVA),
                  "envelope_sha256": S.ident(r"^[0-9a-f]{64}$", nulo=True)},
                 # aditivo (parte C): instante UTC em que a reserva passou a `lancada`
-                {"lancada_em": S.ident(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", nulo=True)})
+                {"lancada_em": S.ident(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", nulo=True),
+                 "preparo_sha256": SHA256, "entrada_sha256": SHA256})
 NOME_ARQUIVO = re.compile(r"^r([0-9]{3})-t([0-9]{3})-([0-9a-f]{40}|[0-9a-f]{64})\.json$")
 RE_PONTEIRO = re.compile(r"(?:^|/)(?:r([0-9]{3})-t([0-9]{3})-|r([0-9]{3})/t([0-9]{3})-)([0-9a-f]{40}|[0-9a-f]{64})\.json$")
 MANIFESTO = "manifesto.json"
@@ -3840,10 +3875,78 @@ def reserva_por_nonce(raiz, issue, serie, nonce):
     raise Falha(EXIT_USO, f"não há reserva {nonce} na série")
 
 
-def _transitar(raiz, res, novo, envelope_sha256=None):
+def sha_objeto(obj):
+    return sha256_hex(canonico(obj))
+
+
+def hash_previo(entrada):
+    previa = {k: v for k, v in entrada.items() if k not in ("entrada_sha256", "observacao_execucao")}
+    previa["execucao"] = None
+    return sha_objeto(previa)
+
+
+def identidade_arvore(repo):
+    def ler(args):
+        return git(args, cwd=repo).stdout.decode().strip()
+
+    return {"head": ler(["rev-parse", "HEAD"]), "serie": ler(["branch", "--show-current"]),
+            "limpa": not ler(["status", "--porcelain=v1", "--untracked-files=all"])}
+
+
+def vincular_entrada(reserva, preparo):
+    if reserva.get("preparo_sha256") != sha_objeto(preparo):
+        raise Falha(EXIT_CONFLITO, "preparo divergente da reserva")
+    return dict(preparo, nonce=reserva["nonce"], rodada=reserva["rodada"], tentativa=reserva["tentativa"])
+
+
+def conferir_vinculo(reserva, entrada, previa=False):
+    if entrada is None or any(entrada.get(k) != reserva[k] for k in
+                              ("nonce", "issue", "serie", "rodada", "tentativa")):
+        raise Falha(EXIT_CONFLITO, "entrada-divergente: identidade da reserva")
+    if previa:
+        preparo = dict(entrada, nonce=None, tentativa=None)
+        if entrada["execucao"] is not None or reserva.get("preparo_sha256") != sha_objeto(preparo):
+            raise Falha(EXIT_CONFLITO, "entrada-divergente: conteúdo preparado")
+    elif (not reserva.get("entrada_sha256") or
+          reserva["entrada_sha256"] != entrada.get("entrada_sha256") or
+          reserva["entrada_sha256"] != hash_previo(entrada)):
+        raise Falha(EXIT_CONFLITO, "entrada-divergente: conteúdo entregue ao julgador")
+
+
+def projecao_execucao(ext, reserva):
+    ref = referencia_evidencia(ext, reserva)
+    ee = ext.get("entrada_execucao") if isinstance(ext, dict) else None
+    if (ref is None or not isinstance(ee, dict) or set(ee) != {"fonte", "id", "status"}
+            or ext.get("status") != ee["status"] or ext.get("entrada_sha256") != reserva.get("entrada_sha256")):
+        raise Falha(EXIT_CONFLITO, "execucao-inconsistente: status, reserva ou entrada entregue")
+    if (not ref["sessao"] or not ref["artefato_sha256"] or
+            (ee["status"] == "succeeded" and (not ee["id"] or not ee["fonte"] or not ref["bruto_sha256"]))):
+        raise Falha(EXIT_CONFLITO, "execucao-inconsistente: prova de conclusão incompleta")
+    return dict(ee, evidencia=ref)
+
+
+def fatos_execucao(ext, arvore):
+    dims = ext["dimensoes"]
+    obs = {"arvore": arvore, "sintetica": dims["sessao"]["natureza"] != "nativa-observada"}
+    for nome in ("runtime_observado", "modelo_configurado", "modelo_observado"):
+        dim = dims.get(nome) or {}
+        valor = dim.get("valor")
+        if isinstance(valor, list):
+            valor = valor[0] if len(valor) == 1 else None
+        obs[nome] = {"valor": valor, "fonte": dim.get("fonte") if valor is not None else None}
+    if "comandos" in ext:
+        obs["comandos"] = ext["comandos"]
+    if "consumo" in ext:
+        obs["consumo"] = ext["consumo"]
+    return obs
+
+
+def _transitar(raiz, res, novo, envelope_sha256=None, entrada_sha256=None):
     """Uma transição da tabela de D13, dentro da trava. Devolve a reserva."""
     atual = res["estado"]
     if atual == novo:
+        if entrada_sha256 and entrada_sha256 != res.get("entrada_sha256"):
+            raise Falha(EXIT_CONFLITO, "a reserva já foi lançada com outra entrada")
         if envelope_sha256 and res.get("envelope_sha256") not in (None, envelope_sha256):
             raise Falha(EXIT_CONFLITO, "a reserva já aponta para outro envelope")
         return res
@@ -3857,6 +3960,8 @@ def _transitar(raiz, res, novo, envelope_sha256=None):
     nova = dict(res, estado=novo)
     if novo == "lancada":
         nova["lancada_em"] = _agora_utc()
+        if entrada_sha256:
+            nova["entrada_sha256"] = entrada_sha256
     if envelope_sha256:
         if res.get("envelope_sha256") not in (None, envelope_sha256):
             raise Falha(EXIT_CONFLITO, "a reserva já aponta para outro envelope")
@@ -3924,6 +4029,10 @@ def reservar(raiz, entrada, remoto=None):
             raise Falha(EXIT_LIMITE, "tentativas demais na rodada")
         res = {"kind": "review_reserva", "version": 1, "nonce": nonce, "issue": issue, "serie": serie,
                "rodada": rodada, "tentativa": proxima, "estado": "reservada", "envelope_sha256": None}
+        if entrada.get("preparo"):
+            if any(entrada.get(k) is not None for k in ("nonce", "tentativa", "execucao", "entrada_sha256")):
+                raise Falha(EXIT_CONFLITO, "reserve recebe o preparo antes da vinculação")
+            res["preparo_sha256"] = sha_objeto(entrada)
         _exigir_trava(raiz, issue, serie)
         fd = _dir_reservas(raiz, issue, serie)
         try:
@@ -4216,7 +4325,7 @@ def ler_sem_bruto(raiz, res):
 
 
 def marcar_reserva(raiz, issue, serie, nonce, estado, bruto=None, entrada=None, classificacao=None,
-                   execucao=None, remoto=None, artefato=None):
+                   execucao=None, remoto=None, artefato=None, repo=None):
     """`store reserve --marcar lancada|concluida`. Na passagem a `concluida`, custodia
     também a classificação (D38) e a referência da evidência de execução (D40), se dadas.
     Com `artefato` (`--sem-bruto`), é a passagem da D43: sem bruto, só com todas as condições."""
@@ -4227,6 +4336,31 @@ def marcar_reserva(raiz, issue, serie, nonce, estado, bruto=None, entrada=None, 
             raise Falha(EXIT_USO, "a classificação e a evidência de execução só são custodiadas em --marcar concluida")
         if extras and res["estado"] not in ("lancada", "concluida"):
             raise Falha(EXIT_CONFLITO, f"a custódia da classificação vale só antes do put (reserva {res['estado']})")
+        sha_entrada = None
+        if res.get("preparo_sha256"):
+            conferir_vinculo(res, entrada, previa=estado == "lancada")
+            if estado == "lancada":
+                arvore = identidade_arvore(repo)
+                if arvore != {"head": entrada["head"], "serie": serie, "limpa": True}:
+                    raise Falha(EXIT_CONFLITO, "arvore-divergente: antes do lançamento")
+                if procurar_segredo(entrada):
+                    raise SegredoEncontrado()
+                sha_entrada = sha_objeto(entrada)
+                _gravar_lateral_json(raiz, issue, serie, f"{nonce}.entrada-previa", entrada)
+            else:
+                if not classificacao or not execucao or entrada.get("execucao") != projecao_execucao(execucao, res):
+                    raise Falha(EXIT_CONFLITO, "execucao-inconsistente: falta extração ou classificação vinculada")
+                obs = entrada.get("observacao_execucao") or {}
+                if (not obs.get("arvore") or fatos_execucao(execucao, obs["arvore"]) != obs
+                        or entrada["preparo"]["harness"] != execucao.get("harness")):
+                    raise Falha(EXIT_CONFLITO, "execucao-inconsistente: observação pós-execução divergente")
+                previa = _ler_lateral_json(raiz, issue, serie, f"{nonce}.entrada-previa")
+                if not previa or sha_objeto(previa) != res["entrada_sha256"]:
+                    raise Falha(EXIT_CORROMPIDO, "entrada entregue ausente ou alterada na custódia")
+                if procurar_segredo(entrada):
+                    raise SegredoEncontrado()
+        elif entrada and entrada.get("preparo"):
+            raise Falha(EXIT_CONFLITO, "tentativa formal exige reserva formal")
         if estado == "concluida":
             sem_bruto = artefato is not None
             if sem_bruto:
@@ -4251,10 +4385,12 @@ def marcar_reserva(raiz, issue, serie, nonce, estado, bruto=None, entrada=None, 
                 custodiado = bruto_da_reserva(raiz, res)
                 if custodiado is None or custodiado[0] != sha256_hex(bruto):
                     raise Falha(EXIT_CONFLITO, "a reserva já tem outro bruto custodiado")
+            if res.get("preparo_sha256"):
+                docs.append((f"{nonce}.entrada-final", entrada))
             for nome, doc in docs:
                 _gravar_lateral_json(raiz, issue, serie, nome, doc)
                 _falha_injetada(f"reserva-apos-{nome.split('.')[-1]}")
-        return _transitar(raiz, res, estado)
+        return _transitar(raiz, res, estado, entrada_sha256=sha_entrada)
 
 
 def retomar_reserva(raiz, issue, serie, nonce, artefato=None, bruto=None):
@@ -4265,6 +4401,8 @@ def retomar_reserva(raiz, issue, serie, nonce, artefato=None, bruto=None):
         if est == "reservada":
             return res, "lancar", EXIT_OK
         if est == "lancada":
+            if artefato == "achado" and res.get("preparo_sha256"):
+                return res, "extrair-e-concluir", EXIT_PENDENTE
             if artefato == "achado":
                 if bruto is None:
                     raise Falha(EXIT_USO, "--artefato achado exige --bruto")
@@ -4703,7 +4841,10 @@ def cmd_validate(a):
         elif estrutural:
             conta = None
             if a.classificacao:
-                dados = carregar_arquivo(a.classificacao, MAX_OBJETO)
+                try:
+                    dados = carregar_arquivo(a.classificacao, MAX_OBJETO)
+                except ErroJson as e:
+                    raise Falha(EXIT_INVALIDO, f"classificacao: {e.codigo}")
                 conta = dados.get("conta_como_correcao") if isinstance(dados, dict) else None
             conferir_complemento(bruto, rr, entrada, conta, erros)
     if a.classificacao and estrutural:
@@ -5273,6 +5414,14 @@ def _store_put_travado(a, raiz, entrada):
             raise Falha(EXIT_CONFLITO, "a entrada não corresponde à rodada e à tentativa da reserva")
         if reserva["estado"] not in ("concluida", "persistindo", "persistida", "fechada"):
             raise Falha(EXIT_CONFLITO, f"transição inválida da reserva: {reserva['estado']} -> persistindo")
+        if reserva.get("preparo_sha256"):
+            conferir_vinculo(reserva, entrada)
+            previa = _ler_lateral_json(raiz, issue, serie, f"{a.reserva}.entrada-previa")
+            final = _ler_lateral_json(raiz, issue, serie, f"{a.reserva}.entrada-final")
+            if not previa or sha_objeto(previa) != reserva["entrada_sha256"] or final != entrada:
+                raise Falha(EXIT_CORROMPIDO, "entrada custodiada ausente ou alterada")
+        elif entrada.get("preparo"):
+            raise Falha(EXIT_CONFLITO, "tentativa formal exige reserva formal")
         custodiado = bruto_da_reserva(raiz, reserva)
         if custodiado is None:
             raise Falha(EXIT_CORROMPIDO, "reserva sem bruto custodiado")
@@ -5315,7 +5464,7 @@ def _store_put_travado(a, raiz, entrada):
                 if canonico(informada) != canonico(class_cust["classificacao"]):
                     raise Falha(EXIT_CONFLITO, "a --classificacao informada difere da custodiada na reserva")
     else:
-        if ev_exec is not None:
+        if ev_exec is not None or entrada.get("preparo"):
             raise Falha(EXIT_CONFLITO, "a entrada cita uma evidência de execução sem reserva que a custodie")
         if not a.bruto:
             raise Falha(EXIT_USO, "store put exige --entrada e --bruto")
@@ -5486,15 +5635,20 @@ def _store_reserva(a, raiz):
             except ErroJson as e:
                 raise Falha(EXIT_USO, f"--execucao ilegível: {e.codigo}")
         res = marcar_reserva(raiz, a.issue, a.serie, a.nonce, a.marcar, bruto, entrada, classificacao,
-                             execucao, a.remoto, artefato)
+                             execucao, a.remoto, artefato, a.repo)
         acao, saida = "ok", EXIT_OK
     else:
         res, acao, saida = reservar(raiz, _ler_entrada(a.entrada), a.remoto), "lancar", EXIT_OK
     # `arquivo` (aditivo): o caminho da reserva na custódia, que o `extract --reserva` lê
     arquivo = os.path.join(raiz, "fabrica", "revisoes", f"issue-{res['issue']}",
                            f"serie-{codificar_serie(res['serie'])}", "reservas", f"{res['nonce']}.json")
-    print(json.dumps({"nonce": res["nonce"], "estado": res["estado"], "rodada": res["rodada"],
-                      "tentativa": res["tentativa"], "acao": acao, "arquivo": arquivo}, ensure_ascii=False, indent=2))
+    saida_reserva = {"nonce": res["nonce"], "estado": res["estado"], "rodada": res["rodada"],
+                      "tentativa": res["tentativa"], "acao": acao, "arquivo": arquivo}
+    if res.get("entrada_sha256"):
+        saida_reserva["entrada_sha256"] = res["entrada_sha256"]
+        if acao == "put":
+            saida_reserva["entrada"] = os.path.join(os.path.dirname(arquivo), f"{res['nonce']}.entrada-final")
+    print(json.dumps(saida_reserva, ensure_ascii=False, indent=2))
     return saida
 
 
