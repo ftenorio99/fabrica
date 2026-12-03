@@ -3,27 +3,23 @@
 #
 # Uso:
 #   issue-worktree.sh ensure <nº> <branch>  -> cria ou reusa; caminho na última linha
-#   issue-worktree.sh clean                 -> remove as worktrees de PR fechado e limpas
 #   issue-worktree.sh list                  -> "<nº> <branch> <caminho>", sem gh
 #
 # <clone> é a worktree principal do repositório, a mesma rodando no clone ou
-# dentro de uma worktree. Variável FABRICA_GH_BIN (padrão gh) troca o gh nos
-# testes.
+# dentro de uma worktree.
 #
 # Saídas do ensure: 0 pronto; 1 erro do git; 2 uso inválido; 3 a pasta da
 # issue está em outra branch; 4 a branch está em uso noutra pasta; 5 limite
-# de 3 worktrees de issue. Saídas do clean: 0 feito; 1 o gh falhou e nada
-# foi removido.
+# de 3 worktrees de issue.
 set -uo pipefail
 export LC_ALL=C.UTF-8
 
-gh_bin="${FABRICA_GH_BIN:-gh}"
 max_worktrees=3
 
 say() { echo "issue-worktree: $*" >&2; }
 
 usage() {
-  say "uso: issue-worktree.sh ensure <nº> <branch> | clean | list"
+  say "uso: issue-worktree.sh ensure <nº> <branch> | list"
   exit 2
 }
 
@@ -72,28 +68,50 @@ copy_included() {
     git -C "$clone" check-ignore -z --stdin)
 }
 
+report_worktree() {
+  local wt=$1 branch=$2 changes
+  if [[ $(git -C "$wt" rev-parse --show-toplevel 2>/dev/null) != "$wt" ||
+        $(git -C "$wt" symbolic-ref --quiet HEAD 2>/dev/null) != "refs/heads/$branch" ]]; then
+    say "o diretório da issue não corresponde ao registro Git ou à branch esperada."
+    return 3
+  fi
+  if ! git -C "$wt" merge-base HEAD refs/remotes/origin/main >/dev/null; then
+    say "não consegui confirmar uma base comum com origin/main."
+    return 1
+  fi
+  changes="$(git -C "$wt" status --porcelain=v1 --untracked-files=normal --ignored=matching)" || return 1
+  if [[ -n $changes ]]; then
+    say "a worktree contém alterações locais, arquivos não rastreados ou ignorados. Preserve-os e confira o estado antes de prosseguir."
+  fi
+  if ! git -C "$wt" merge-base --is-ancestor HEAD "refs/remotes/origin/$branch" 2>/dev/null; then
+    say "o HEAD ainda não consta na referência local de origin/$branch. Preserve os commits locais."
+  fi
+  echo "$wt"
+}
+
 cmd_ensure() {
   local n=${1:-} branch=${2:-}
   [[ $# -eq 2 && $n =~ ^[1-9][0-9]*$ && -n $branch ]] || usage
-  git check-ref-format --branch "$branch" >/dev/null 2>&1 || usage
+  case "$branch" in main|master|-*) usage ;; esac
+  git check-ref-format "refs/heads/$branch" >/dev/null 2>&1 || usage
   local wt="$base/$n" current other count busy
 
   if current="$(branch_of "$wt")"; then
     if [[ $current == "$branch" ]]; then
-      echo "$wt"
-      return 0
+      report_worktree "$wt" "$branch"
+      return $?
     fi
     say "a worktree $wt está na branch '$current', e não em '$branch'. Confira a issue e a branch."
     return 3
   fi
-  if [[ -e $wt ]]; then
+  if [[ -e $wt || -L $wt ]]; then
     say "a pasta $wt existe e não é uma worktree do git. Remova-a ou mova-a e repita."
     return 3
   fi
 
   other="$(worktree_rows | awk -F'\t' -v b="$branch" '$2 == b { print $1; exit }')"
   if [[ -n $other ]]; then
-    say "a branch '$branch' está em uso em $other. Troque essa pasta de branch (ex.: git -C $other switch main) e repita."
+    say "a branch '$branch' está em uso em $other. Retome o trabalho nessa pasta ou reconcilie o registro antes de tentar de novo."
     return 4
   fi
 
@@ -104,70 +122,23 @@ cmd_ensure() {
     return 5
   fi
 
-  ensure_exclude
-  mkdir -p "$base"
   if git -C "$clone" show-ref -q --verify "refs/heads/$branch"; then
+    git -C "$clone" merge-base "refs/heads/$branch" refs/remotes/origin/main >/dev/null || return 1
+    ensure_exclude && mkdir -p "$base" || return 1
     git -C "$clone" worktree add -q --relative-paths "$wt" "$branch" >&2 || return 1
   else
-    git -C "$clone" fetch -q origin >&2 || say "o git fetch falhou; sigo com as referências locais."
+    git -C "$clone" fetch -q origin >&2 || return 1
+    git -C "$clone" show-ref -q --verify refs/remotes/origin/main || return 1
+    ensure_exclude && mkdir -p "$base" || return 1
     if git -C "$clone" show-ref -q --verify "refs/remotes/origin/$branch"; then
+      git -C "$clone" merge-base "refs/remotes/origin/$branch" refs/remotes/origin/main >/dev/null || return 1
       git -C "$clone" worktree add -q --relative-paths --track -b "$branch" "$wt" "origin/$branch" >&2 || return 1
     else
       git -C "$clone" worktree add -q --relative-paths --no-track -b "$branch" "$wt" origin/main >&2 || return 1
     fi
   fi
   copy_included "$wt"
-  echo "$wt"
-}
-
-cmd_clean() {
-  [[ $# -eq 0 ]] || usage
-  local entry name branch path json pr state oid
-  local -a names=() branches=() paths=() prs=()
-
-  # Primeiro lê o PR de todas; se o gh falhar em qualquer uma, nada é removido.
-  if [[ -d $base ]]; then
-    for entry in "$base"/*/ "$base"/.[!.]*/; do
-      [[ -d $entry ]] || continue
-      path="${entry%/}"
-      name="${path##*/}"
-      if ! branch="$(branch_of "$path")" || [[ $branch == - ]]; then
-        echo "mantida $name - desconhecida"
-        continue
-      fi
-      json="$(cd "$clone" && "$gh_bin" pr list --head "$branch" --state all --json number,state,headRefOid)" || {
-        say "o gh falhou ao ler o PR da branch '$branch'; nenhuma worktree foi removida."
-        return 1
-      }
-      pr="$(jq -r 'if length == 0 then "NONE -" else (max_by(.number) | "\(.state) \(.headRefOid)") end' <<<"$json")" || {
-        say "resposta inesperada do gh para a branch '$branch'; nenhuma worktree foi removida."
-        return 1
-      }
-      names+=("$name") branches+=("$branch") paths+=("$path") prs+=("$pr")
-    done
-  fi
-
-  local i
-  for i in "${!names[@]}"; do
-    name=${names[i]} branch=${branches[i]} path=${paths[i]}
-    read -r state oid <<<"${prs[i]}"
-    if [[ $state != MERGED && $state != CLOSED ]]; then
-      echo "mantida $name $branch em-andamento"
-      continue
-    fi
-    if [[ -n $(git -C "$path" status --porcelain 2>/dev/null) ]] ||
-      ! git -C "$path" merge-base --is-ancestor HEAD "$oid" 2>/dev/null; then
-      echo "mantida $name $branch trabalho-local"
-      continue
-    fi
-    if git -C "$clone" worktree remove "$path" >&2 && git -C "$clone" branch -q -D "$branch" >&2; then
-      echo "removida $name $branch"
-    else
-      echo "mantida $name $branch erro"
-    fi
-  done
-  git -C "$clone" worktree prune
-  return 0
+  report_worktree "$wt" "$branch"
 }
 
 cmd_list() {
@@ -179,7 +150,7 @@ sub=${1:-}
 shift || true
 case $sub in
   ensure) cmd_ensure "$@" ;;
-  clean) cmd_clean "$@" ;;
+  clean) say "a limpeza foi retirada. Confira a integração e preserve o trabalho local antes de qualquer remoção."; exit 2 ;;
   list) cmd_list "$@" ;;
   *) usage ;;
 esac

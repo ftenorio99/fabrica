@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Testa o scripts/issue-worktree.sh (SPEC-182) com um HOME temporário,
-# repositórios locais com remote --bare e um gh falso no PATH, sem rede.
+# repositórios locais com remote --bare, sem rede.
 # Uso: bash scripts/test-issue-worktree.sh
 set -uo pipefail
 
@@ -31,21 +31,6 @@ result() {
   fi
 }
 
-# gh falso (cada new_repo cria a pasta $tmp/<nome>-gh): responde com $FAKE_GH/<branch com / trocada por _>.json (ou []),
-# falha com FAKE_GH_FAIL=1 e registra cada chamada em $FAKE_GH/calls.
-mkdir -p "$tmp/bin"
-cat >"$tmp/bin/gh" <<'EOF'
-#!/usr/bin/env bash
-echo "$*" >>"$FAKE_GH/calls"
-[[ ${FAKE_GH_FAIL:-0} == 1 ]] && { echo "gh: erro de rede" >&2; exit 1; }
-head=""
-while (($#)); do [[ $1 == --head ]] && head=$2; shift; done
-f="$FAKE_GH/${head//\//_}.json"
-if [[ -f $f ]]; then cat "$f"; else echo '[]'; fi
-EOF
-chmod +x "$tmp/bin/gh"
-export FABRICA_GH_BIN="$tmp/bin/gh"
-
 # new_repo <nome>: remote --bare com main e um clone dele em $tmp/<nome>.
 new_repo() {
   local r="$tmp/$1"
@@ -56,7 +41,6 @@ new_repo() {
   printf '.env\n*.log\n' >"$r/.gitignore"
   git -C "$r" add . && git -C "$r" commit -q -m inicial
   git -C "$r" push -q -u origin main
-  mkdir -p "$tmp/$1-gh"
   echo "$r"
 }
 
@@ -175,57 +159,42 @@ git -C "$tmp/movido/.worktrees/31" status >/dev/null 2>&1 \
   && [[ $(git -C "$tmp/movido/.worktrees/31" branch --show-current) == feat/31-f ]]
 result $? CA10 "depois de mover o clone, a worktree funciona sem git worktree repair"
 
-# CA11
+# Fábrica Next: nem o ensure nem uma chamada antiga a clean descartam trabalho.
 R5="$(new_repo e)"
-export FAKE_GH="$tmp/e-gh"
-for n in 40 41 42; do ens "$R5" "$n" "feat/$n-x"; done
-for n in 40 41 42; do
-  git -C "$R5/.worktrees/$n" commit -q --allow-empty -m "trabalho $n"
-done
-sha() { git -C "$R5/.worktrees/$1" rev-parse HEAD; }
-printf '[{"number":3,"state":"CLOSED","headRefOid":"aaaa"},{"number":5,"state":"MERGED","headRefOid":"%s"}]' "$(sha 40)" >"$FAKE_GH/feat_40-x.json"
-printf '[{"number":6,"state":"MERGED","headRefOid":"%s"}]' "$(sha 41)" >"$FAKE_GH/feat_41-x.json"
-echo sujo >"$R5/.worktrees/41/sujo.txt"
-printf '[{"number":7,"state":"OPEN","headRefOid":"%s"}]' "$(sha 42)" >"$FAKE_GH/feat_42-x.json"
-mkdir -p "$R5/.worktrees/lixo"
-# 43: PR fechado, mas com commit local que não está no PR. O limite de 3 já
-# foi atingido, então a worktree é criada à mão.
-git -C "$R5" worktree add -q --relative-paths -b feat/43-x "$R5/.worktrees/43" origin/main
-printf '[{"number":8,"state":"CLOSED","headRefOid":"%s"}]' "$(git -C "$R5/.worktrees/43" rev-parse HEAD)" >"$FAKE_GH/feat_43-x.json"
-git -C "$R5/.worktrees/43" commit -q --allow-empty -m "fora do PR"
-# 44: sem PR.
-git -C "$R5" worktree add -q --relative-paths -b feat/44-x "$R5/.worktrees/44" origin/main
-# Worktree registrada e apagada à mão: o prune limpa o registro.
-git -C "$R5" worktree add -q --relative-paths -b feat/99-x "$tmp/fantasma" origin/main
-rm -rf "$tmp/fantasma"
-clean_out="$(cd "$R5" && bash "$sut" clean 2>"$tmp/err")"; rc=$?
-[[ $rc -eq 0 ]] && grep -qx 'removida 40 feat/40-x' <<<"$clean_out" && [[ ! -e $R5/.worktrees/40 ]] \
-  && ! git -C "$R5" show-ref -q --verify refs/heads/feat/40-x
-result $? CA11 "PR MERGED (o mais recente) e worktree limpa: remove a worktree e a branch"
-grep -qx 'mantida 41 feat/41-x trabalho-local' <<<"$clean_out" && [[ -f $R5/.worktrees/41/sujo.txt ]]
-result $? CA11 "PR MERGED com arquivo não commitado: mantida trabalho-local"
-grep -qx 'mantida 43 feat/43-x trabalho-local' <<<"$clean_out" && [[ -d $R5/.worktrees/43 ]]
-result $? CA11 "PR CLOSED com commit fora do PR: mantida trabalho-local"
-grep -qx 'mantida 42 feat/42-x em-andamento' <<<"$clean_out" && grep -qx 'mantida 44 feat/44-x em-andamento' <<<"$clean_out"
-result $? CA11 "PR OPEN e sem PR: mantida em-andamento"
-grep -qx 'mantida lixo - desconhecida' <<<"$clean_out" && [[ -d $R5/.worktrees/lixo ]]
-result $? CA11 "pasta que não é worktree: mantida desconhecida, intocada"
-! git -C "$R5" worktree list | grep -q fantasma
-result $? CA11 "roda git worktree prune"
+ens "$R5" 40 feat/40-x
+wt="$R5/.worktrees/40"
+git -C "$wt" commit -q --allow-empty -m "trabalho fora de PR fechado"
+local_head="$(git -C "$wt" rev-parse HEAD)"
+printf 'mudança rastreada
+' >>"$wt/README.md"
+echo rascunho >"$wt/arquivo-novo"
+echo local >"$wt/x.log"
+ens "$R5" 40 feat/40-x
+[[ $rc -eq 0 && "$out" == "$wt" && "$(git -C "$wt" rev-parse HEAD)" == "$local_head" &&
+  $(cat "$wt/arquivo-novo") == rascunho && $(cat "$wt/x.log") == local ]] &&
+  grep -q 'alterações locais' "$tmp/err" && grep -q 'Preserve os commits locais' "$tmp/err"
+result $? Next "retomada sinaliza alterações, não rastreados, ignorados e commits locais"
 
-# CA12
-printf '[{"number":9,"state":"MERGED","headRefOid":"%s"}]' "$(git -C "$R5/.worktrees/42" rev-parse HEAD)" >"$FAKE_GH/feat_42-x.json"
-before="$(git -C "$R5" worktree list)"
-(cd "$R5" && FAKE_GH_FAIL=1 bash "$sut" clean >/dev/null 2>&1); rc=$?
-[[ $rc -eq 1 && $(git -C "$R5" worktree list) == "$before" && -d $R5/.worktrees/42 ]]
-result $? CA12 "gh com erro: saída 1 e nenhuma worktree removida"
+# Se consultado, o PR simulado daria CLOSED com o head atual.
+cat >"$tmp/gh" <<EOF
+#!/usr/bin/env bash
+touch "$tmp/gh-chamado"
+echo '[{"number":1,"state":"CLOSED","headRefOid":"$local_head"}]'
+EOF
+chmod +x "$tmp/gh"
+(cd "$R5" && FABRICA_GH_BIN="$tmp/gh" bash "$sut" clean >"$tmp/out" 2>"$tmp/err"); rc=$?
+[[ $rc -eq 2 && ! -e "$tmp/gh-chamado" && "$(git -C "$wt" rev-parse HEAD)" == "$local_head" &&
+  -f "$wt/arquivo-novo" && -f "$wt/x.log" ]]
+result $? Next "chamada antiga a clean preserva a worktree e a branch de PR fechado"
 
-# CA13
-rm -f "$FAKE_GH/calls"
-list_out="$(cd "$R5/.worktrees/42" && FAKE_GH_FAIL=1 bash "$sut" list)"; rc=$?
-[[ $rc -eq 0 && ! -e $FAKE_GH/calls ]] && grep -qx "42 feat/42-x $R5/.worktrees/42" <<<"$list_out" \
-  && grep -qx "41 feat/41-x $R5/.worktrees/41" <<<"$list_out" && ! grep -q lixo <<<"$list_out"
+list_out="$(cd "$wt" && bash "$sut" list)"; rc=$?
+[[ $rc -eq 0 && ! -e "$tmp/gh-chamado" ]] && grep -qx "40 feat/40-x $wt" <<<"$list_out"
 result $? CA13 "list imprime <nº> <branch> <caminho> sem chamar o gh"
+
+git -C "$R5" update-ref -d refs/remotes/origin/main
+ens "$R5" 40 feat/40-x
+[[ $rc -eq 1 && "$(git -C "$wt" rev-parse HEAD)" == "$local_head" && -f "$wt/x.log" ]]
+result $? Next "base não verificável para a retomada e deixa o trabalho intacto"
 
 # CA17
 bad="$(grep -nE 'git (switch|checkout)( |$)' "$repo_dir"/skills/{spec,implementar,revisar}/SKILL.md)"
