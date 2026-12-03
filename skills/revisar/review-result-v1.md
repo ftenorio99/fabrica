@@ -1,6 +1,6 @@
 # Esquema do Review Result v1
 
-Material de apoio do [`SKILL.md`](SKILL.md) e da [coordenação](coordenacao.md): o `revisar` passa o caminho deste arquivo ao revisor junto com o `review_input`. A tabela abaixo e o exemplo da primeira rodada, em [review-result-v1-exemplo.json](review-result-v1-exemplo.json), são cópias literais do ADR 0024 da fábrica (seções "Esquema do Review Result v1" e "Exemplos"), conferidas byte a byte pela suíte de testes da fábrica. As "seções" citadas na tabela são as do ADR. A validação que vale é a do `review-result.py validate --fase julgador`.
+Material de apoio do [`SKILL.md`](SKILL.md) e da [coordenação](coordenacao.md): o `revisar` passa o caminho deste arquivo ao revisor junto com o `review_input`. A tabela abaixo reproduz o esquema do ADR 0024. O [exemplo de saída bruta](review-result-v1-exemplo.json) corresponde à fase `julgador`. Os exemplos preenchidos do ADR ilustram a coordenação. Use `validade: null` e `gate: null` no bruto e copie as sentinelas de proveniência do exemplo. Preencha `spec.aprovada` a partir de `spec_aprovada` do Review Input. A extração preserva os bytes e a coordenação acrescenta seus campos após validar o bruto. O gate é calculado depois do store.
 
 ## Campos
 
@@ -33,3 +33,9 @@ Material de apoio do [`SKILL.md`](SKILL.md) e da [coordenação](coordenacao.md)
 | `gate` | `{pronto_revisao, avaliado_em_head, spec_aprovada_confere, evidencias_ci, bloqueios}` | coordenação | Seção 9. `evidencias_ci` traz as evidências `ci` obtidas depois do julgamento (seção 3). |
 | `conta_como_correcao` | booleano (opcional) | coordenação | Se a rodada consumiu uma correção, calculado pelos fatos do git (Compatibilidade, "Limite de duas rodadas"). |
 | `medicao` | objeto (opcional) | coordenação | `chamadas_julgador`, `duracao` (`{inicio, fim, duracao_s, coleta, fonte}`, desconhecido como `null`, e a coleta nunca substitui o início) e `tokens` (`{valor, fonte}`). Evidência reaproveitada não é medida de economia de tokens. |
+
+## Evidência e veredito
+
+- Use `leitura` para existência, com local e trecho. Reserve `ambiente` para `comando` e `ci`. Use `assinatura_ambiente` só em `comando`, com valor nulo quando não houver assinatura.
+- Relacione cada CA à evidência e à modalidade normativa. Para atendimento de comportamento, cite a observação do caso no head julgado. Uma anotação de implementação é referência à prova do bug.
+- Use `corrigir` com achado grave aberto, CA `parcial` ou `nao-atendido`, ou DoD não atendida sem exceção. Registre o achado de adiamento injustificado. Com pendências compatíveis e sem razão prioritária para corrigir, use `incompleta`. Com piso, CAs e DoD em conformidade, use `aprovar`.

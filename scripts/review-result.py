@@ -879,6 +879,32 @@ def veredito_esperado(rr):
     return "aprovar"
 
 
+# Campos que a coordenação pode acrescentar ao resultado bruto. Os campos da
+# árvore e da spec continuam sujeitos à comparação com a entrada vinculada.
+CAMPOS_COORDENACAO = ("validade", "gate", "conta_como_correcao", "medicao")
+CAMPOS_COMPLEMENTO = (*CAMPOS_COORDENACAO, "julgador")
+
+
+def complementar_resultado(bruto, entrada, conta):
+    """Materializa só os fatos disponíveis antes do store, a partir do bruto validado."""
+    dados = entrada.get("observacao_execucao") or {}
+    proveniencia = {"valor": None, "fonte": None}
+    julgador = {campo: dados.get(campo, proveniencia)
+                for campo in ("runtime_observado", "modelo_configurado", "modelo_observado")}
+    julgador["isolamento"] = {"garantia": "regra", "mecanismo": "conferência da árvore"}
+    return dict(bruto, validade={"resultado": "valido", "execucao": "succeeded", "motivo": None},
+                gate=None, conta_como_correcao=conta, medicao=None, julgador=julgador)
+
+
+def conferir_complemento(bruto, coordenado, entrada, conta, erros):
+    """Checa a preservação do julgamento e recalcula os campos da coordenação."""
+    esperado = complementar_resultado(bruto, entrada, conta)
+    for campo in sorted(set(esperado) | set(coordenado)):
+        if campo not in esperado or campo not in coordenado or canonico(esperado[campo]) != canonico(coordenado[campo]):
+            codigo = "coordenacao-divergente" if campo in CAMPOS_COMPLEMENTO else "julgamento-alterado"
+            erros.add(codigo, f"resultado.{campo}")
+
+
 def _estado_pelo_historico(historico):
     estado = None
     for ev in historico:
@@ -986,7 +1012,7 @@ def validar_coerencia(rr, entrada, anterior_rr, fase, erros, conferir_anterior=T
                 erros.add("arvore", f"{amb['id']}/{ig['id']} mudou durante a rodada")
     # campos da coordenação
     if fase == "julgador":
-        for campo in ("validade", "gate", "conta_como_correcao", "medicao"):
+        for campo in CAMPOS_COORDENACAO:
             if rr.get(campo) is not None:
                 erros.add("campo-da-coordenacao", campo)
     # veredito recalculado
@@ -4663,6 +4689,23 @@ def cmd_validate(a):
             print("invalido: ref-reaproveitada o anterior informado não é um resultado válido")
             return EXIT_INVALIDO
     erros, estrutural = validar_resultado(rr, entrada, anterior, a.fase)
+    if a.bruto:
+        if a.fase != "coordenacao" or entrada is None:
+            raise Falha(EXIT_USO, "--bruto exige --fase coordenacao e --entrada")
+        try:
+            bruto = carregar_arquivo(a.bruto, MAX_OBJETO)
+        except ErroJson as e:
+            raise Falha(EXIT_INVALIDO, f"bruto: {e.codigo}")
+        iniciais, _ = validar_resultado(bruto, entrada, anterior, "julgador")
+        if iniciais:
+            for codigo, detalhe in iniciais.itens:
+                erros.add(codigo, detalhe)
+        elif estrutural:
+            conta = None
+            if a.classificacao:
+                dados = carregar_arquivo(a.classificacao, MAX_OBJETO)
+                conta = dados.get("conta_como_correcao") if isinstance(dados, dict) else None
+            conferir_complemento(bruto, rr, entrada, conta, erros)
     if a.classificacao and estrutural:
         try:
             classif = carregar_arquivo(a.classificacao, MAX_OBJETO)
@@ -5511,6 +5554,7 @@ def main(argv=None):
     v.add_argument("--anterior")
     v.add_argument("--fase", choices=("julgador", "coordenacao"), default="julgador")
     v.add_argument("--classificacao")
+    v.add_argument("--bruto", help="valida a complementação contra o julgamento extraído")
     i = sub.add_parser("interval")
     i.add_argument("--anterior", required=True)
     i.add_argument("--head", required=True)

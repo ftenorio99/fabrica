@@ -723,7 +723,7 @@ check CA22 "estados.md descreve as linhas do núcleo sem estado novo nem label n
   "$(tem "$te" 'linhas do núcleo de revisão' '**Review Result:** <caminho> (sha256 <hash>, local|publicado)' 'não há label nova' '**Pedido processado:**' '**Gate (sombra):**')"
 check CA22 "nenhuma label nova no setup-labels.sh nem na tabela de labels" "" \
   "$(grep -iE 'review.?result|gate-sombra|nucleo' "$raiz/scripts/setup-labels.sh"; sed -n '/^## Labels/,/^## Estados/p' "$raiz/skills/status/estados.md" | grep -iE 'review result|sombra')"
-check CA24 "o esquema do julgador é a tabela literal do ADR 0024 e o exemplo é o primeiro bloco do ADR" "" \
+check CA24 "o esquema mantém a tabela do ADR e o exemplo define a saída bruta" "" \
   "$(python3 -I - "$raiz" <<'PY'
 import re, sys
 r = sys.argv[1]
@@ -734,11 +734,18 @@ md = open(f"{r}/skills/revisar/review-result-v1.md", encoding="utf-8").read()
 if [l for l in md.splitlines() if l.startswith("|")] != tab:
     print("tabela difere do ADR")
 bloco = re.findall(r"```json\n(.*?)\n```", adr, re.S)[0]
-if open(f"{r}/skills/revisar/review-result-v1-exemplo.json", encoding="utf-8").read() != bloco + "\n":
-    print("exemplo difere do ADR")
+import json
+exemplo = json.load(open(f"{r}/skills/revisar/review-result-v1-exemplo.json", encoding="utf-8"))
+adr = json.loads(bloco)
+for campo in ("validade", "gate", "julgador"):
+    adr.pop(campo)
+if {k: v for k, v in exemplo.items() if k not in ("validade", "gate", "julgador")} != adr:
+    print("o julgamento do exemplo difere do ADR")
+if any(exemplo[campo] is not None for campo in ("validade", "gate")):
+    print("sentinela do julgador preenchida")
 PY
 )"
-check CA24 "o exemplo do esquema passa no validate (fase coordenação, como no ADR)" 0 "$(rc rr validate --fase coordenacao "$raiz/skills/revisar/review-result-v1-exemplo.json")"
+check CA24 "o exemplo do esquema passa na fase julgador" 0 "$(rc rr validate --fase julgador "$raiz/skills/revisar/review-result-v1-exemplo.json")"
 check CA24 "o revisor e a coordenação apontam o esquema distribuído, não o ADR" sim \
   "$(r1="$(tem "$(cat "$raiz/agents/revisor.md")" 'review-result-v1.md')"; r2="$(tem "$tc" '<diretório base desta skill>/review-result-v1.md')"; r3="$(grep -c 'docs/adr/0024' "$raiz/agents/revisor.md" "$coord" | grep -v ':0$')"; [[ $r1 == sim && $r2 == sim && -z $r3 ]] && echo sim || echo "$r1 $r2 $r3")"
 check CA24 "guia novo, índice do manual e guia de revisão remetem ao Review Result" sim \

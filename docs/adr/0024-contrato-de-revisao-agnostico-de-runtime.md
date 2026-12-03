@@ -375,6 +375,11 @@ Os SHAs, a issue #900, o PR #901, o run do CI e o nome do modelo Codex são fict
 - **CA2:** `--json` imprime o estado e sai com 0 (teste automatizado);
 - **CA3:** o `docs/guias/dispatcher.md` cita a opção (leitura).
 
+O [exemplo distribuído ao julgador](../../skills/revisar/review-result-v1-exemplo.json) traz
+`validade` e `gate` nulos e sentinelas de proveniência. Os exemplos a seguir mostram
+a forma preenchida pela coordenação. A complementação preserva CAs, evidências,
+achados, DoD, histórico e veredito. O gate operacional vem do snapshot após o store.
+
 ### Primeira rodada
 ```json
 {
