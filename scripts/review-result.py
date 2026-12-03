@@ -1113,7 +1113,9 @@ def _modalidade_da_celula(celula):
         # Uma descrição depois de "leitura" ainda pode anunciar outra modalidade.
         rotulo += " (" + partes[1]
 
-    segmentos = re.split(r"\s*([,;+&(/]|\b(?:e/ou|ou|e|com|também)\b)\s*", rotulo)
+    padroes = "|".join(MARCADORES_MODALIDADE.values())
+    rotulo = re.sub(rf"^({padroes})/", r"\1 / ", rotulo)
+    segmentos = re.split(r"\s*([,;+&(]|(?<=\s)/|/(?=\s)|\b(?:e/ou|ou|e|com|também)\b)\s*", rotulo)
     modos = set()
     rotulo_simples = any(re.fullmatch(padrao, segmentos[0]) for padrao in MARCADORES_MODALIDADE.values())
     for i in range(0, len(segmentos), 2):
@@ -1155,7 +1157,8 @@ def modalidades_da_spec(texto):
                 if em_cas:
                     break
                 em_cas = nivel == 2 and bool(re.match(r"^crit[eé]rios de aceite\b", nome))
-            elif nivel == 3:
+                exemplo = False
+            elif nivel == 3 and em_cas:
                 exemplo = bool(re.match(r"^exemplos?\b", nome))
             continue
         if not em_cas or exemplo:

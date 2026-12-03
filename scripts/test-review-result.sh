@@ -392,7 +392,10 @@ import sys
 
 r = runpy.run_path(sys.argv[1])
 parse = r["modalidades_da_spec"]
-tabela = """## Critérios de aceite
+tabela = """## Contexto
+### Exemplo
+| CA1 | exemplo em outra seção | leitura |
+## Critérios de aceite
 ~~~markdown
 | CA1 | exemplo cercado | leitura |
 ## título dentro do bloco
@@ -419,13 +422,14 @@ tabela = """## Critérios de aceite
 | CA10 | previsto | depois do merge — dependência de produção |
 | CA11 | conflito | leitura CLI |
 | CA12 | ambígua | leitura/proposta |
+| CA13 | referência | leitura de scripts/README.md |
 ## Apêndice
 | CA1 | exemplo fora da seção | leitura |
 """
 assert parse(tabela) == {
     "CA1": "manual", "CA2": "automatizada", "CA3": None, "CA4": None,
     "CA5": None, "CA6": None, "CA7": None, "CA8": "leitura",
-    "CA9": None, "CA10": "depois-do-merge", "CA11": None, "CA12": None,
+    "CA9": None, "CA10": "depois-do-merge", "CA11": None, "CA12": None, "CA13": "leitura",
 }
 for local in ("README.md:10-5", "README.md:0", "README.md:-1", "README.md:2-0", "README.md"):
     assert not r["leitura_com_referencia"]({"local": local, "trecho": "x"})
@@ -1500,7 +1504,7 @@ gate_antes() { gsj "$1" "$2" "$gg2" "$(env_de "$2" 2 1)" | jq -c '[.pronto_revis
 
 cR="$(cadeia)"; sR="$(snap "$cR")"
 base_gate="$(gate_antes "$cR" "$sR")"
-check CA14 "controle: antes da reserva só a execução legado bloqueia a R2" '["execucao-nao-confirmada"]' "$(jq -c '.[1]' <<<"$base_gate")"
+check CA14 "controle: antes da reserva só a execução legado bloqueia a R2" '["execucao-nao-confirmada"]' "$(gsj "$cR" "$sR" "$gg2" "$(env_de "$sR" 2 1)" | jq -c .bloqueios)"
 e22="$(rent 2 null 1)"
 check CA14 "store reserve: reservada, tentativa 2 alocada, ação lançar (saída 0)" "0 reservada 2 lancar" \
   "$(rc rs "$cR" --entrada "$e22") $(jq -r '"\(.estado) \(.tentativa) \(.acao)"' "$tmp/out")"
