@@ -937,6 +937,11 @@ echo
 echo "== SPEC-284: prontidão, identidade e suficiência pelas interfaces reais"
 projeto_l2 f284-positiva "" manual
 check CA6 "manual com prova individual no head atende e calcula gate pronto em sombra"   '0 valido true []' "$(FONTE_MANUAL=1 roda_doc f284-pos '' pos284 feliz) $(dv f284-pos 'jq -r .estado "$T/put.json"; jq -c .pronto_revisao "$T/gate.json"; jq -c .efeitos_legado "$T/dec.json"' | tr '\n' ' ' | sed 's/ $//')"
+check CA1 "a validação final detecta alteração das referências do julgamento independente" '1 sim' \
+  "$(dv f284-pos 'jq ".resultado + .coordenacao | .cas[0].evidencias += [\"E2\"]" "$T/snap1/$(basename "$(jq -r .local "$T/put.json")")" >"$T/complemento-alterado.json";
+    python3 -I "'"$nucleo"'" validate "$T/complemento-alterado.json" --fase coordenacao --bruto "$T/bruto" \
+      --entrada "$T/in.json" --classificacao "$T/class.json" --diagnostico-json >"$T/complemento-validacao.json"; rc=$?;
+    jq -e "any(.diagnosticos[]; .codigo == \"julgamento-alterado\" and .campo_ou_ca == \"resultado.cas\")" "$T/complemento-validacao.json" >/dev/null && echo "$rc sim"')"
 for caso in modalidade referencia comportamento bug ci agregado; do
   projeto_l2 "f284-$caso" "" manual
   case "$caso" in

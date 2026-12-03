@@ -66,7 +66,8 @@ Com a `origem` `remoto`, o `REMOTO` é o `origin` desde a preparação. Nos outr
    ```bash
    python3 <diretório base desta skill>/../../scripts/review-input.py build --issue "$ISSUE" --wt "$PWD" --repo "$REPO" ${PR:+--pr "$PR"} --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} \
      ${MOTIVO:+--motivo-rodada "$MOTIVO"} --saida "$T/i0.json"
-   HARNESS="$(bash <diretório base desta skill>/../../scripts/harness.sh detect)"
+   bash <diretório base desta skill>/../../scripts/harness.sh detect >"$T/harness"
+   HARNESS="$(cat "$T/harness")"
    if [ -n "$FONTES_ORIGEM" ]; then cp -- "$FONTES_ORIGEM" "$T/fontes.json"; else printf '{}\n' >"$T/fontes.json"; fi
    python3 <diretório base desta skill>/../../scripts/review-input.py preflight --entrada "$T/i0.json" --fontes "$T/fontes.json" \
      --harness "$HARNESS" --wt "$PWD" --saida "$T/preparado.json" >"$T/preflight.json"

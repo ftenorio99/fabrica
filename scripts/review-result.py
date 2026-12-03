@@ -1105,10 +1105,11 @@ def modalidades_da_spec(texto):
         ca = colunas[0].strip()
         tipo = colunas[-1].strip(" `*").casefold() if len(colunas) >= 3 else ""
         modo = None
-        if re.match(r"^depois(?: do |-)merge\s*[—–:]\s*\S", tipo):
+        if re.match(r"^depois(?: do |-do-)merge\s*[—–:]\s*\S", tipo):
             modo = "depois-do-merge"
         elif re.match(r"^leitura\b", tipo):
-            modo = "leitura"
+            if not re.search(r"(?:\be|[,/+])\s*(?:teste|unitári[ao]|manual|automatizad[ao]|e2e)\b", tipo):
+                modo = "leitura"
         elif re.match(r"^(?:manual|verificação manual)\b", tipo):
             modo = "manual"
         elif re.match(r"^(?:automatizad[ao]|unitári[ao]|e2e|integração|teste|cli|regressão)\b", tipo):
