@@ -804,7 +804,7 @@ check CA24 "inventário do Codex: os arquivos novos do revisar e os três script
 check CA24 "inventário do Codex: o review-input.py depende do núcleo e do modo-gate.txt" '["scripts/review-result.py","skills/revisar/modo-gate.txt"]' \
   "$(jq -c '.dependencies["scripts/review-input.py"]' "$raiz/codex/resources.json")"
 check CA24 "paridade: os harnesses da coordenação são os do extract, e o Codex é recusado" sim \
-  "$(python3 -I -c 'import re,sys;s=open(sys.argv[1]).read();print("sim" if re.search(r"HARNESSES = \(\"claude-code\", \"opencode\", \"antigravity\"\)",s) else "não")' "$raiz/scripts/review-execution.py" | grep -q sim && tem "$tc" '--harness claude-code' '`--harness opencode` ou `--harness antigravity`' 'No Codex, o `extract` recusa o harness')"
+  "$(python3 -I -c 'import re,sys;s=open(sys.argv[1]).read();print("sim" if re.search(r"HARNESSES = \(\"claude-code\", \"opencode\", \"antigravity\"\)",s) else "não")' "$raiz/scripts/review-execution.py" | grep -q sim && tem "$tc" '--harness claude-code' 'O preflight formal de OpenCode e Antigravity informa a falta de um leitor nativo atribuível' 'Os leitores sintéticos continuam cobertos por fixtures')"
 check CA24 "paridade: o OpenCode lê o revisor e as skills do próprio repositório (sem cópia a manter)" sim \
   "$(grep -q 'join(root, "agents", "revisor.md")' "$raiz/opencode/server.ts" && grep -q 'join(root, "skills", folder, "SKILL.md")' "$raiz/opencode/server.ts" && echo sim)"
 

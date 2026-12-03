@@ -58,7 +58,7 @@ Com a `origem` `remoto`, o `REMOTO` é o `origin` desde a preparação. Nos outr
    ```
 2. **Preparo e prontidão.** Monte um manifesto JSON local indexado por CA já aprovado, com lista de fontes por CA. Trabalhe no ambiente autorizado da etapa. O preparo confere acesso e procedência. O julgador decide se a observação prova o CA. Use as formas abaixo:
    - `{"tipo":"leitura","caminho":"docs/guia.md"}` para um arquivo versionado que possa ser lido no head.
-   - `{"tipo":"executar","argv":["bash","scripts/test-exemplo.sh"],"caminhos":["scripts/test-exemplo.sh"]}` para um comando permitido e executável na worktree, com os arquivos necessários. A invocação Bash deve corresponder à representação de argv com aspas de shell (`shlex.join`). O comando precisa retornar pela ferramenta para o extrator registrar sua execução. O revisor ainda registra a observação.
+   - `{"tipo":"executar","argv":["bash","verifica-exemplo.sh"],"caminhos":["verifica-exemplo.sh"]}` para um comando permitido e executável na worktree, com os arquivos necessários. A invocação Bash deve corresponder à representação de argv com aspas de shell (`shlex.join`). O comando precisa retornar pela ferramenta para o extrator registrar sua execução. O revisor ainda registra a observação.
    - `{"tipo":"observacao","evidencia":{...}}` para evidência V1 de fonte já observada. Em `ci`, inclua também `ca`, `caso` e `observado`, ligados à asserção demonstrada. Um recibo agregado deixa a verificação do CA pendente.
    - `{"tipo":"adiada"}` para um adiamento previsto e justificado na spec.
    - Um manifesto lacunar gera diagnóstico por CA. Em `sombra` a revisão legada continua sem pedir o bloco formal e sem uma chamada extra.
