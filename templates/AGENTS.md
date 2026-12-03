@@ -9,7 +9,7 @@ Toda tarefa segue o mesmo loop, com duas aprovações humanas: a spec antes de q
 2. Spec em `specs/SPEC-<nº>.md` com critérios de aceite (`/fabrica:spec`), gravada na branch da issue → `spec-pronta`. A implementação continua na mesma branch, e spec e código chegam juntos no PR. Numa issue pequena e sem ambiguidade (atalho), a própria triagem publica uma spec curta no comentário dela e aplica `spec-pronta`, sem `/fabrica:spec`.
 3. O usuário aplica `spec-aprovada`. Sem essa label, não escreva código para a issue.
 4. Implementação (`/fabrica:implementar`) com `make test` e `make lint` verdes. Falhou duas vezes → pare e reporte na issue.
-5. Revisão automática contra a spec (`/fabrica:revisar`) → PR com `Fixes #<nº>` → `pronto-revisao`.
+5. Revisão técnica independente com o recurso nativo do harness, contra a spec aprovada (`/fabrica:revisar`) → PR com `Fixes #<nº>` → `pronto-revisao`.
 6. O usuário revisa e aprova o merge.
 
 Documentos: `docs/prd.md` (produto), `specs/` (uma spec por issue), `docs/adr/` (decisões de arquitetura).

@@ -152,7 +152,7 @@ Um repositório novo na fábrica precisa entrar no acesso do token. O token fine
 ## Projetos com o sandbox nativo
 Até a ADR 0010, o `/fabrica:setup` ligava o sandbox nativo do Claude Code, gravando um bloco `sandbox` no `.claude/settings.json` do projeto. Esse bloco ainda está nos projetos que passaram por aquele setup. Dentro da VM do `sbx`, ele liga um segundo sandbox e esconde o `GH_TOKEN` dos comandos do agente, e o `gh` e o `git push` falham.
 
-O `/fabrica:setup` faz a migração, nos dois modos:
+O setup da versão anterior fazia a migração descrita abaixo. Para um projeto legado, confira com `bash scripts/migrate-native-sandbox.sh --check` no projeto, usando o caminho do script no clone da Fábrica. A remoção depende da decisão do mantenedor.
 - **No projeto, sem perguntar:** remove a chave `sandbox` inteira do `.claude/settings.json`, na cópia de trabalho, e deixa as outras chaves como estão. Não há backup, porque o arquivo é versionado: o `git diff` mostra a mudança, e você a leva por uma branch e um PR.
 - **Na máquina, com a sua confirmação:** mostra o que encontrou e pergunta antes de remover. São os restos do setup antigo:
   - no `~/.claude/settings.json`, o `tlsTerminate` e as duas entradas de `mask` (a do `hosts.yml` do `gh` e a do `git-auth.gitconfig`), só quando estão idênticas às que a fábrica gravava. O que você mudou ou acrescentou no bloco `sandbox` fica;

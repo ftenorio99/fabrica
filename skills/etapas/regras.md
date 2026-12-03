@@ -15,4 +15,4 @@ Regras que valem para mais de uma etapa. Cada `SKILL.md` de etapa manda ler este
 - Todo comentário seu, na issue ou no PR, começa com o marcador `<!-- fabrica:<etapa> -->` numa linha própria. Os comentários do agente e do usuário saem da mesma conta do GitHub, e o marcador é o que os distingue (veja [estados.md](../status/estados.md)).
 
 ## Linha de custo
-- Logo antes de publicar, acrescente ao fim do arquivo do corpo a linha que registra o início, o fim e os tokens desta execução: `python3 <diretório base desta skill>/../../scripts/stage-usage.py --stage <etapa> --since <início> >> <arquivo>`. O `<início>` é o instante em UTC que a etapa guardou ao começar. O script nunca falha: sem log da sessão, a linha sai com `tokens=nao-medido`. Em quais comentários a linha entra está no `SKILL.md` da etapa.
+- A medição é opcional. Se a sessão já fornece uma linha de custo, anexe-a ao comentário apontado pela etapa. A ausência de medição não afeta a etapa. A coleta histórica fica no comando de métricas.

@@ -53,7 +53,7 @@ check CA20 "modo-gate.txt ausente sai com 7" 7 "$(rc ri modo --arquivo "$tmp/nao
 
 echo "== CA20: texto da skill e da coordenação"
 ts="$(cat "$skill")"; tc="$(cat "$coord" 2>/dev/null)"
-check CA20 "o SKILL.md remete à coordenacao.md e ao modo-gate.txt" sim "$(tem "$ts" 'coordenacao.md' 'modo-gate.txt')"
+check Next "a skill de revisão independe da coordenação legada" sim   "$(if grep -qE 'coordenacao[.]md|modo-gate[.]txt|review-(input|result|execution)[.]py' <<<"$ts"; then echo não; else echo sim; fi)"
 check CA20 "desligado: a skill não chama o review-result.py" sim "$(tem "$tc" '**`desligado`:**' 'não chame o `review-result.py`')"
 check CA20 "sombra: o legado decide label, orçamento e escalonamento sem consultar o núcleo" sim \
   "$(tem "$tc" '**`sombra`:**' 'sem consultar o núcleo' '**Núcleo (sombra):** indisponível' '**Gate (sombra):**')"
@@ -739,8 +739,8 @@ if open(f"{r}/skills/revisar/review-result-v1-exemplo.json", encoding="utf-8").r
 PY
 )"
 check CA24 "o exemplo do esquema passa no validate (fase coordenação, como no ADR)" 0 "$(rc rr validate --fase coordenacao "$raiz/skills/revisar/review-result-v1-exemplo.json")"
-check CA24 "o revisor e a coordenação apontam o esquema distribuído, não o ADR" sim \
-  "$(r1="$(tem "$(cat "$raiz/agents/revisor.md")" 'review-result-v1.md')"; r2="$(tem "$tc" '<diretório base desta skill>/review-result-v1.md')"; r3="$(grep -c 'docs/adr/0024' "$raiz/agents/revisor.md" "$coord" | grep -v ':0$')"; [[ $r1 == sim && $r2 == sim && -z $r3 ]] && echo sim || echo "$r1 $r2 $r3")"
+check CA24 "só a coordenação legada aponta o esquema distribuído" sim \
+  "$(r1="$(tem "$(cat "$raiz/agents/revisor.md")" 'review-result-v1.md')"; r2="$(tem "$tc" '<diretório base desta skill>/review-result-v1.md')"; r3="$(grep -c 'docs/adr/0024' "$raiz/agents/revisor.md" "$coord" | grep -v ':0$')"; [[ $r1 == não && $r2 == sim && -z $r3 ]] && echo sim || echo "$r1 $r2 $r3")"
 check CA24 "guia novo, índice do manual e guia de revisão remetem ao Review Result" sim \
   "$([[ -f "$raiz/docs/guias/review-result.md" ]] && grep -q 'guias/review-result.md' "$raiz/docs/README.md" && grep -q '(review-result.md)' "$raiz/docs/guias/revisar-pr.md" && echo sim)"
 check CA24 "o guia novo descreve os três modos e o modo entregue" sim \

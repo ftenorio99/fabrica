@@ -22,11 +22,7 @@ No Claude Code:
 ```
 
 ## Configurar a máquina e o repositório
-Rode `/fabrica:setup` no clone de um projeto. Ele faz quatro coisas:
-- **`gh`:** confere se ele está instalado, autenticado e na versão mínima. Se estiver desatualizado, mostra como atualizar, sem instalar nada.
-- **Labels:** cria ou corrige as labels do fluxo no repositório. É seguro rodar de novo.
-- **Hooks do git:** na primeira vez em cada máquina, pede confirmação e instala os hooks globais que recusam commit e push na `main`. Veja [Princípios](principios.md#main-protegida).
-- **Statusline (opcional):** pergunta se você quer a statusline da fábrica no rodapé do Claude Code, com o repositório, a branch e a issue, o PR, quantas issues esperam você, o backlog, o contexto usado e os limites de 5 h e de 7 dias da assinatura. A contagem de issues é aproximada pelas labels; o quadro exato é o `/fabrica:status`.
+Rode `/fabrica:setup` no clone do projeto para conferir o GitHub CLI, as labels, os hooks Git, o isolamento e o CI. Veja as opções no [comando Setup](comandos.md#fabricasetup-donorepo).
 
 Num projeto novo, o `/fabrica:prd` já cria as labels ao terminar. Se o repositório ainda não existir no GitHub, rode `/fabrica:setup` depois do `gh repo create`.
 

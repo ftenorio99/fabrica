@@ -1,6 +1,8 @@
-# Dispatcher no GitHub Actions (piloto)
+# Dispatcher legado no GitHub Actions
 
-O dispatcher é um workflow do GitHub Actions que roda as etapas de agente sem sessão na sua máquina: a cada gesto seu na issue ou no PR, o runner instala o Claude Code e o plugin, relê o estado da issue e roda as etapas até o próximo portão em que você age ([ADR 0015](../adr/0015-dispatcher-no-github-actions.md), [ADR 0017](../adr/0017-leitor-de-estado-em-codigo-para-o-dispatcher.md)). O `/fabrica:setup` instala o workflow num projeto, com a sua confirmação (veja [Como ligar num repositório](#como-ligar-num-repositório)); o primeiro projeto real a recebê-lo é o kairo.
+O dispatcher é um workflow do GitHub Actions que roda as etapas de agente sem sessão na sua máquina: a cada gesto seu na issue ou no PR, o runner instala o Claude Code e o plugin, relê o estado da issue e roda as etapas até o próximo portão em que você age ([ADR 0015](../adr/0015-dispatcher-no-github-actions.md), [ADR 0017](../adr/0017-leitor-de-estado-em-codigo-para-o-dispatcher.md)). O primeiro piloto foi planejado para o Kairo.
+
+A Fábrica Next opera em sessão nativa. Para manter um consumidor existente, use o workflow e o plugin da mesma revisão legada. O workflow antigo baixa o marketplace durante cada job. Fixe a origem numa revisão compatível antes de migrar o fluxo.
 
 ## Os gestos que acordam o workflow
 | Gesto | Evento |
@@ -25,20 +27,20 @@ O evento só acorda o workflow; quem decide a etapa é o estado da issue, relido
 
 Exemplos: aplicar `agente` numa issue nova roda a triagem e a spec e para em "Spec para aprovar"; aplicar `spec-aprovada` roda o `implementar` com o `revisar` e para em "PR para revisar"; um comentário no PR roda o `revisar`.
 
-O dispatcher não faz o escalonamento de modelo do `/fabrica:avancar` (lição `modelo` e troca da `modelo:*`): ele usa a `modelo:*` da issue como está.
+O executor Claude do dispatcher legado lê a label `modelo:*` da issue para escolher o modelo.
 
 **Concorrência e tempo:** um run por número de evento de cada vez (grupo `fabrica-<nº da issue ou do PR>`, sem cancelar o que está rodando; o GitHub guarda só o pendente mais novo do grupo, e ele relê o estado). O run barrado pelo filtro fica num grupo só dele (`fabrica-ignorado-<run_id>`), para não tomar a vez do run de um gesto. A trava entre um evento da issue e um do PR é a `em-andamento`. O passo do despacho tem 100 min e o job, 110 min, abaixo das 2 h da `em-andamento`, para caber o `implementar` com o `revisar`.
 
 ## Freio
 O filtro por marcador é a trava principal contra cascata, mas um comentário de etapa sem marcador (um erro da etapa) faria cada run disparar o seguinte. O freio limita essa corrente: com 8 ou mais eventos `labeled em-andamento` na issue nos últimos 60 min (3.600 s, inclusive), o dispatcher não roda a etapa e comenta na issue com `<!-- fabrica:dispatcher -->`, o motivo `freio` e o número de execuções. Confira os comentários da issue e, se estiver tudo certo, rode `/fabrica:avancar <nº>` na sua máquina. O freio sai sozinho quando a janela de 1 h passa.
 
-O agente roda isolado (veja [Isolamento do job](#isolamento-do-job)). A lógica fica no `scripts/dispatch.sh` do plugin; o workflow só prepara o runner e chama o script. A etapa roda pelo mesmo `scripts/stage-model.sh run` do `/fabrica:avancar`, com o modelo de [modelos.md](../../skills/avancar/modelos.md) e o modo de permissão `auto`.
+O agente roda isolado (veja [Isolamento do job](#isolamento-do-job)). A lógica fica no `scripts/dispatch.sh` do plugin; o workflow só prepara o runner e chama o script. A etapa legada roda pelo `scripts/stage-model.sh run`, com o modelo de [modelos.md](../../skills/avancar/modelos.md) e o modo de permissão `auto`.
 
 ## Como ligar num repositório
-1. **Rode o `/fabrica:setup` no clone do projeto.** Ele cria as labels e, no passo do dispatcher, confere o workflow com o `scripts/setup-dispatcher.sh --check`: sem `.github/workflows/agente.yml`, explica o dispatcher e pergunta se instala; com o arquivo igual ao `templates/workflows/agente.yml` do plugin, não pergunta nada; com o arquivo diferente, mostra quantas linhas mudam e pergunta se substitui. Uma edição local do workflow também aparece como diferença e se perde na troca. O setup grava o arquivo na cópia de trabalho e não faz o commit.
+1. **Prepare as labels e o workflow legado.** Na revisão legada que você opera, rode `/fabrica:setup` para as labels. O script de instalação do workflow dessa revisão continua disponível para manutenção de consumidores existentes. Confira a revisão que o runner carrega antes de atualizar a cópia do workflow.
 2. **Leve o workflow à branch padrão por um PR.** O GitHub só roda workflows de `issues` a partir dela, e a `main` é protegida. Se o projeto precisa de hosts a mais (veja [Hosts do projeto](#hosts-do-projeto)), o `.fabrica/dominios.txt` pode ir no mesmo PR.
 
-O setup termina com um checklist dos três secrets abaixo, marcando como feito o que já está cadastrado: ele lê só os nomes, com `gh secret list --json name`, e nunca cadastra um secret nem pede o valor de um token. O cadastro é seu:
+O setup da revisão legada termina com um checklist dos três secrets abaixo, marcando como feito o que já está cadastrado: ele lê só os nomes, com `gh secret list --json name`, e nunca cadastra um secret nem pede o valor de um token. O cadastro é seu:
 
 3. **Secret `CLAUDE_CODE_OAUTH_TOKEN`:** gere com `claude setup-token` na sua máquina (usa a sua assinatura). Copie o valor **inteiro**, começando em `sk-ant-oat01-`, e cadastre sem colar no prompt: com o valor numa variável do terminal, `printf '%s' "$TOKEN" | gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo <dono>/<repo>`. Antes, teste o valor na sua máquina: `env -u ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN="$TOKEN" claude -p "responda ok" --output-format json` deve dar `is_error` falso.
 4. **Secret `FABRICA_PLUGIN_TOKEN`:** o repositório `ftenorio99/fabrica` é privado, e o token do job só alcança o próprio repositório. Crie um token *fine-grained* em GitHub → Settings → Developer settings → Fine-grained tokens, com acesso só ao repositório `ftenorio99/fabrica` e só a permissão **Contents: read**, e cadastre com `gh secret set FABRICA_PLUGIN_TOKEN --repo <dono>/<repo>`.

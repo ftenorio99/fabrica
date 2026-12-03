@@ -52,13 +52,7 @@
       "skills/avancar/modelos.md"
     ],
     "skills/avancar/SKILL.md": [
-      "scripts/harness.sh",
-      "scripts/issue-worktree.sh",
-      "scripts/stage-model.sh",
-      "skills/implementar/SKILL.md",
-      "skills/revisar/SKILL.md",
-      "skills/spec/SKILL.md",
-      "skills/triagem/SKILL.md"
+      "scripts/check-gh.sh"
     ],
     "skills/avancar/modelos.md": [
       "scripts/stage-model.sh"
@@ -66,14 +60,13 @@
     "skills/backlog/SKILL.md": [
       "scripts/check-gh.sh"
     ],
-    "skills/etapas/regras.md": [
-      "scripts/stage-usage.py"
+    "skills/etapas/aprovacao.md": [
+      "scripts/issue-state.py"
     ],
     "skills/implementar/SKILL.md": [
       "scripts/check-gh.sh",
       "scripts/issue-worktree.sh",
-      "scripts/setup-isolation.sh",
-      "scripts/stage-usage.py"
+      "scripts/setup-isolation.sh"
     ],
     "skills/lancamento/SKILL.md": [
       "scripts/acao-status.py",
@@ -99,11 +92,9 @@
       "scripts/base-drift.sh",
       "scripts/check-gh.sh",
       "scripts/ci-wait.sh",
-      "scripts/harness.sh",
       "scripts/issue-worktree.sh",
       "scripts/publish-screenshots.sh",
-      "scripts/setup-isolation.sh",
-      "scripts/stage-model.sh"
+      "scripts/setup-isolation.sh"
     ],
     "skills/revisar/coordenacao.md": [
       "scripts/review-execution.py",
@@ -113,27 +104,24 @@
     ],
     "skills/setup/SKILL.md": [
       "scripts/check-gh.sh",
-      "scripts/migrate-native-sandbox.sh",
-      "scripts/sbx-context.sh",
       "scripts/setup-ci.sh",
-      "scripts/setup-dispatcher.sh",
       "scripts/setup-githooks.sh",
       "scripts/setup-isolation.sh",
-      "scripts/setup-labels.sh",
-      "scripts/setup-statusline.sh"
+      "scripts/setup-labels.sh"
     ],
     "skills/setup/gh.md": [
       "scripts/check-gh.sh"
     ],
     "skills/spec/SKILL.md": [
       "scripts/check-gh.sh",
+      "scripts/issue-state.py",
       "scripts/issue-worktree.sh",
-      "scripts/review-input.py",
       "skills/spec/template.md"
     ],
     "skills/status/SKILL.md": [
       "scripts/acao-status.py",
       "scripts/base-drift.sh",
+      "scripts/issue-state.py",
       "scripts/issue-worktree.sh"
     ],
     "skills/status/acao-externa.md": [
@@ -143,12 +131,10 @@
       "scripts/acao-status.py",
       "scripts/issue-state.py",
       "scripts/issue-worktree.sh",
-      "scripts/setup-labels.sh",
-      "skills/avancar/modelos.md"
+      "scripts/setup-labels.sh"
     ],
     "skills/triagem/SKILL.md": [
-      "scripts/check-gh.sh",
-      "scripts/harness.sh"
+      "scripts/check-gh.sh"
     ]
   },
   "files": [
@@ -248,6 +234,7 @@
     "skills/avancar/SKILL.md",
     "skills/avancar/modelos.md",
     "skills/backlog/SKILL.md",
+    "skills/etapas/aprovacao.md",
     "skills/etapas/regras.md",
     "skills/implementar/SKILL.md",
     "skills/lancamento/SKILL.md",
@@ -259,6 +246,7 @@
     "skills/metricas/diagnostic_input.py",
     "skills/metricas/durations.py",
     "skills/metricas/quality.py",
+    "skills/pesquisar/SKILL.md",
     "skills/prd/SKILL.md",
     "skills/prd/template.md",
     "skills/retro/SKILL.md",

@@ -93,12 +93,12 @@ import { readFileSync } from "node:fs"
 const parsed = parseFrontmatter(readFileSync(process.argv[2], "utf8"))
 if (!parsed) { console.log("sem frontmatter"); process.exit(0) }
 const f = parsed.fields
-console.log(JSON.stringify({ name: f["name"], description: f["description"], autoinvoke: f["disable-model-invocation"] !== "true" }))
+console.log(JSON.stringify({ name: f["name"], description: Boolean(f["description"]), autoinvoke: f["disable-model-invocation"] !== "true" }))
 EOF
   parse() { node --experimental-strip-types --no-warnings "$tmp/parse.ts" "$1" 2>&1; }
   for s in status metricas setup avancar; do
     git -C "$root" show "origin/main:skills/$s/SKILL.md" > "$tmp/$s-main.md"
-    check CA7 "$s: name, description e autoinvoke iguais aos da origin/main" \
+    check CA7 "$s: name e autoinvoke preservados e description presente" \
       "$(parse "$tmp/$s-main.md")" "$(parse "$skills/$s/SKILL.md")"
   done
 fi

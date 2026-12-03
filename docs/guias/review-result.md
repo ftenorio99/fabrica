@@ -1,8 +1,10 @@
 # Review Result e o gate da revisão
 
+Registro do fluxo formal da SPEC-262. A revisão da Fábrica Next usa o parecer nativo no PR. Para reproduzir este fluxo legado, carregue uma revisão do plugin que ainda o executava.
+
 O `/fabrica:revisar` passou a ter um núcleo determinístico ao lado da revisão de sempre (SPEC-262, ADR 0024 e ADR 0027, no repositório da fábrica). O revisor, além do relatório em Markdown, devolve o **Review Result v1**: um bloco JSON com os critérios, os achados e as evidências. O núcleo valida esse bloco, guarda cada rodada e calcula um **gate**: a resposta, sem julgamento de modelo, à pergunta "este head pode ir para `pronto-revisao`?".
 
-Este guia explica o que muda para você. As regras ficam na [coordenação do revisar](../../skills/revisar/coordenacao.md), no [revisor](../../agents/revisor.md) e no [esquema](../../skills/revisar/review-result-v1.md).
+Este guia explica o que muda para você. As regras ficam na [coordenação do revisar](../../skills/revisar/coordenacao.md) e no [esquema](../../skills/revisar/review-result-v1.md).
 
 ## Os três modos
 O modo é uma linha do plugin, em `skills/revisar/modo-gate.txt`, e só muda por PR na fábrica.

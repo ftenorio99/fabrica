@@ -1,18 +1,18 @@
 # Adaptador da fábrica para o OpenCode
 
-O `opencode/server.ts` leva ao OpenCode o que o plugin do Claude Code faz: as 13 skills, um comando `/fabrica:<etapa>` por skill, o subagente `fabrica/revisor` e os hooks de proteção da main, de produção e do `~/.claude`. O texto das skills e do revisor vem dos arquivos do repositório, lidos a cada reload; o adaptador não guarda cópia.
+O `opencode/server.ts` leva ao OpenCode o que o plugin do Claude Code faz: as 14 skills, um comando `/fabrica:<etapa>` por skill, o subagente `fabrica/revisor` e os hooks de proteção da main, de produção e do `~/.claude`. O texto das skills e do revisor vem dos arquivos do repositório, lidos a cada reload; o adaptador não guarda cópia.
 
 O plugin do Claude Code não muda: esta pasta é inerte para ele e nada em `~/.claude/` é criado ou alterado pela instalação.
 
 | Recurso | No OpenCode |
 |---|---|
-| Skills | as 13, com ID `fabrica-<pasta>`; `autoinvoke: false` nas 11 com `disable-model-invocation: true` |
-| Comandos | os 13 `/fabrica:<etapa>`, com o argumento no lugar de `$ARGUMENTS` |
+| Skills | as 14, com ID `fabrica-<pasta>`; `autoinvoke: false` nas 11 com `disable-model-invocation: true` |
+| Comandos | os 14 `/fabrica:<etapa>`, com o argumento no lugar de `$ARGUMENTS` |
 | Revisor | `fabrica/revisor`, subagente com o prompt do `agents/revisor.md`; não edita arquivos |
 | Proteções | `hooks/protect-main.sh`, `hooks/protect-production.sh` e o guarda-corpo do `~/.claude` e da statusline, com as mesmas mensagens |
 | Statusline | não existe no OpenCode; não foi portada |
-| Custo | `scripts/stage-usage.py` não lê o log do OpenCode: a linha sai com `tokens=nao-medido` |
-| Harness | `server.ts` injeta `FABRICA_HARNESS=opencode` no ambiente dos comandos de shell; o `/fabrica:avancar` detecta a harness e roda as etapas na sessão, sem `claude -p`, sem label `modelo:*` e sem escalonamento. `OPENCODE_SESSION_ID` é a reserva |
+| Custo | Consulte a medição disponível na sessão. |
+| Harness | O adaptador mantém `FABRICA_HARNESS=opencode` para caminhos legados. Avançar usa o modelo e as permissões da sessão. |
 
 ## Requisitos
 
@@ -44,14 +44,14 @@ Vale só no projeto. É a opção quando a fábrica deve existir apenas nos proj
 }
 ```
 
-Vale em todos os projetos: as 13 skills, os 13 comandos `/fabrica:*`, o `fabrica/revisor` e os hooks de proteção, avaliados com o diretório de cada projeto. Com ela, o `protect-production.sh` lê o `.fabrica/producao.txt` do projeto da sessão.
+Vale em todos os projetos: as 14 skills, os 14 comandos `/fabrica:*`, o `fabrica/revisor` e os hooks de proteção, avaliados com o diretório de cada projeto. Com ela, o `protect-production.sh` lê o `.fabrica/producao.txt` do projeto da sessão.
 
 As duas entradas podem conviver: o OpenCode mantém um plugin `fabrica`, sem duplicar os comandos nem as negações.
 
 - O caminho é uma **pasta** (a que tem o `server.ts`), não o arquivo. Caminho de arquivo é ignorado.
 - Se o `opencode.jsonc` já existe, acrescente a pasta à lista de `"plugins"` que estiver lá.
 - Recarregue com `opencode reload` (ou `/reload` no TUI). Se o plugin não aparecer, reinicie o serviço com `opencode service restart` e abra o projeto de novo.
-- Para conferir, abra o TUI do OpenCode **na pasta do projeto** e digite `/fabrica:`; os 13 comandos aparecem. Pela API, `GET /api/plugin` com `location[directory]=<projeto>` mostra o `fabrica` com `state.status: "active"`.
+- Para conferir, abra o TUI do OpenCode **na pasta do projeto** e digite `/fabrica:`; os 14 comandos aparecem. Pela API, `GET /api/plugin` com `location[directory]=<projeto>` mostra o `fabrica` com `state.status: "active"`.
 - Projetos com `AGENTS.md` recebem as regras sozinhos. Num projeto só com `CLAUDE.md`, acrescente `"instructions": ["CLAUDE.md"]` ao mesmo `opencode.jsonc` do projeto.
 
 ## Atualização
@@ -78,17 +78,17 @@ O `--install` escolhe a instalação: `projeto`, `global`, `ambos` (a entrada gl
 Ele sobe um `opencode serve` local, sem modelo, e confere pela API, em cada modo:
 
 - o plugin `fabrica` ativo, vindo desta raiz, com um único plugin mesmo com as duas entradas;
-- os 13 comandos e as 13 skills, com o `autoinvoke` certo;
+- os 14 comandos e as 14 skills, com o `autoinvoke` certo;
 - o subagente `fabrica/revisor`;
 - as decisões de permissão: commit com `--no-verify` e padrão de produção negados no projeto A, `curl https://prod.exemplo.com` liberado no projeto B, escrita no `~/.claude` negada, `git status` liberado e a linha encadeada negada;
-- a janela de inicialização fechada pelo pré-carregamento (`aquecido: sem janela`): num servidor novo, depois de `GET /api/command` listar os 13 comandos, 8 avaliações seguidas de `curl https://prod.exemplo.com` saem `deny`;
+- a janela de inicialização fechada pelo pré-carregamento (`aquecido: sem janela`): num servidor novo, depois de `GET /api/command` listar os 14 comandos, 8 avaliações seguidas de `curl https://prod.exemplo.com` saem `deny`;
 - o motivo do `permissão: commit`: a API devolve só o `deny`, então o teste lê a linha `shell negado` do servidor e só dá `ok` se o motivo for a recusa de `--no-verify`, e não "hooks do git não instalados". Para isso o servidor roda com um `git config --global` próprio, com o `core.hooksPath` apontando para a pasta de hooks que o `protect-main.sh` espera no ambiente isolado; um `~/.gitconfig` da VM não interfere;
 - uma linha de negação por comando negado no modo `ambos`;
 - nenhum erro do plugin na saída do servidor e no log do OpenCode, desde o começo do servidor.
 
 A configuração global do OpenCode é isolada por `XDG_CONFIG_HOME` e `XDG_DATA_HOME` numa pasta temporária, definidas só no ambiente do servidor e do cliente da API (nunca no resto do script). Se a versão instalada não respeitar as variáveis, o teste copia o `opencode.jsonc` global existente e o restaura no `trap`, no sucesso e na falha (inclusive em `INT` e `TERM`). Em nenhum caso ele deixa a entrada do plugin na configuração global, e o `ok config global intacta` confere isso.
 
-Imprime `ok <verificação>` ou `falha <verificação>: <motivo>`, uma por linha, e sai com 1 se alguma falhar. `--root <pasta>` aponta para outra cópia da fábrica: é assim que se prova que o teste falha, com uma cópia sem o registro de comandos (`falha global: 13 comandos`) e outra com o `cwd` do `setup` no diretório pessoal (`falha global: produção do projeto`), e outra sem a linha da recusa de `--no-verify` no `hooks/protect-main.sh` (`falha projeto: permissão: commit`, porque nada mais nega o commit com o git global isolado). Na VM, a configuração global do OpenCode deve ficar sem o adaptador: o teste isola a configuração global que o servidor lê, então a instalação global da VM não interfere, e o modo `projeto` confere exatamente um plugin `fabrica`, vindo do projeto.
+Imprime `ok <verificação>` ou `falha <verificação>: <motivo>`, uma por linha, e sai com 1 se alguma falhar. `--root <pasta>` aponta para outra cópia da fábrica: é assim que se prova que o teste falha, com uma cópia sem o registro de comandos (`falha global: 14 comandos`) e outra com o `cwd` do `setup` no diretório pessoal (`falha global: produção do projeto`), e outra sem a linha da recusa de `--no-verify` no `hooks/protect-main.sh` (`falha projeto: permissão: commit`, porque nada mais nega o commit com o git global isolado). Na VM, a configuração global do OpenCode deve ficar sem o adaptador: o teste isola a configuração global que o servidor lê, então a instalação global da VM não interfere, e o modo `projeto` confere exatamente um plugin `fabrica`, vindo do projeto.
 
 ## Rollback
 
@@ -125,7 +125,7 @@ Nada em `~/.claude/` é tocado em nenhum dos dois sentidos.
 O que fecha a janela de inicialização é **pré-carregar a localização** antes da primeira etapa de agente, e isso é do cliente (TUI, `opencode run`, quem chama a API), não do plugin:
 
 1. Chame `GET /api/command` com `location[directory]=<projeto>`.
-2. Espere a resposta listar os 13 comandos `fabrica:*`. Esse é o sinal de "pronto": a localização carregou com o plugin. Outro sinal é `GET /api/plugin` mostrar o `fabrica` com `state.status: "active"`.
+2. Espere a resposta listar os 14 comandos `fabrica:*`. Esse é o sinal de "pronto": a localização carregou com o plugin. Outro sinal é `GET /api/plugin` mostrar o `fabrica` com `state.status: "active"`.
 3. Só então abra a sessão e deixe o agente rodar.
 
 Depois disso, nenhuma avaliação de permissão passa sem o hook: o teste de aceite prova com `ok <modo>: aquecido: sem janela`, que pré-carrega num servidor e numa localização novos e avalia `curl https://prod.exemplo.com` 8 vezes seguidas, todas `deny`, nos três modos de instalação.
