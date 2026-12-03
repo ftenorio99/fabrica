@@ -1669,6 +1669,7 @@ def construir_envelope(bruto, entrada, anterior_rr, parcial, publicar, classific
         # a identidade e a continuidade ficam, e o gate recalcula de novo.
         if classificacao is not None and divergencia_de_classificacao(env, entrada, classificacao):
             env["estado"], env["motivos"] = "julgamento-invalido", [MOTIVO_CLASSIFICACAO]
+            env.pop("coordenacao", None)
     if len(canonico(env)) > MAX_ENVELOPE:
         raise Falha(EXIT_LIMITE, "envelope acima do limite")
     return env
