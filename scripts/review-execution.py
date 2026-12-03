@@ -395,10 +395,14 @@ def resumir_consumo(linhas, pai, agente, completo=True, teto=None):
     for nome, chave in CONTADORES_USO.items():
         valores = [m[chave] for m in mensagens.values() if chave in m]
         contadores[nome] = sum(valores) if valores else None
-    integral = bool(mensagens) and not sem_id and completo and all(
-        all(k in m for k in CONTADORES_USO.values()) for m in mensagens.values())
+    cobertas = {nome: sum(chave in m for m in mensagens.values())
+                for nome, chave in CONTADORES_USO.items()}
+    observacao_completa = bool(mensagens) and not sem_id and completo
+    integral = observacao_completa and all(n == len(mensagens) for n in cobertas.values())
     total = sum(contadores.values()) if integral else None
-    sem_cache = (contadores["entrada_sem_cache"] + contadores["saida"] if integral else None)
+    sem_cache = None
+    if observacao_completa and cobertas["entrada_sem_cache"] == cobertas["saida"] == len(mensagens):
+        sem_cache = contadores["entrada_sem_cache"] + contadores["saida"]
     custo = None
     if pai and agente:
         try:
@@ -418,8 +422,10 @@ def resumir_consumo(linhas, pai, agente, completo=True, teto=None):
     return dict(contadores, subtotal_sem_cache=sem_cache, total_derivado=total,
                 fonte="claude-code:message.usage", cobertura="completa" if integral else
                 ("parcial" if any(v is not None for v in contadores.values()) else "nao-medida"),
-                custo_usd_informado=custo, cota_plano=None,
-                limites_tecnicos={"teto_observado": teto}, teto_configurado=None)
+                mensagens_observadas=len(mensagens), mensagens_por_contador=cobertas,
+                custo_usd_informado=custo,
+                fonte_custo="claude-code:toolUseResult.total_cost_usd" if custo is not None else None,
+                cota_plano=None, limites_tecnicos={"teto_observado": teto}, teto_configurado=None)
 
 
 def comandos_observados(linhas):
@@ -550,8 +556,9 @@ def extrair_claude(a, nat, reserva):
     # truncamento e conclusão
     final = linhas[-1] if linhas[-1].get("type") == "assistant" else None
     fmsg = final["message"] if final else {}
-    teto = (any(l.get("type") == "assistant" and l["message"].get("stop_reason") == "max_tokens" for l in linhas)
-            or any(l.get("type") == "system" and l.get("subtype") == "error_max_turns" for l in linhas))
+    teto_saida = any(l.get("type") == "assistant" and l["message"].get("stop_reason") == "max_tokens" for l in linhas)
+    teto_turnos = any(l.get("type") == "system" and l.get("subtype") == "error_max_turns" for l in linhas)
+    teto = teto_saida or teto_turnos
     if truncado:
         r.motivos.add("artefato-truncado")
     if teto:
@@ -569,6 +576,7 @@ def extrair_claude(a, nat, reserva):
     if r.entrada_sha256:
         r.comandos = comandos_observados(linhas)
         r.consumo = resumir_consumo(linhas, pai, aid, completo=fim and pai_ok and not truncado, teto=teto)
+        r.consumo["limites_tecnicos"].update(saida_observada=teto_saida, turnos_observados=teto_turnos)
 
     # modelos observados
     modelos = sorted({l["message"]["model"] for l in linhas if l.get("type") == "assistant"

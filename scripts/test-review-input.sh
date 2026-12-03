@@ -588,8 +588,9 @@ ent_d="$tmp/dec-ent.json"
 # D40: o caminho feliz traz a referência da evidência de execução, completa e coerente com a entrada
 N_D="$(printf 'd%.0s' {1..32})"; EV_SESSAO="5e55a110-0000-4000-8000-000000000001"
 jq -n --arg h "$H2" --arg n "$N_D" --arg s "$EV_SESSAO" --arg a "$(printf '7%.0s' {1..64})" --arg b "$(printf '8%.0s' {1..64})" --arg e "$(printf '9%.0s' {1..64})" \
-  '{head:$h,rodada:2,tentativa:1,nonce:$n,execucao:{fonte:"claude-code:artefato-nativo",id:"a1",status:"succeeded",
-    evidencia:{sha256:$e,artefato_sha256:$a,bruto_sha256:$b,nonce:$n,sessao:$s,rodada:2,tentativa:1}}}' >"$ent_d"
+  '{head:$h,rodada:2,tentativa:1,nonce:$n,entrada_sha256:$e,preparo:{harness:"claude-code"},
+    observacao_execucao:{sintetica:false},execucao:{fonte:"claude-code:artefato-nativo",id:"a1",status:"succeeded",
+    evidencia:{sha256:$e,artefato_sha256:$a,bruto_sha256:$b,nonce:$n,sessao:$s,rodada:2,tentativa:1,entrada_sha256:$e}}}' >"$ent_d"
 esha() { python3 -I -c 'import json,sys,hashlib;o=json.load(open(sys.argv[1]));print(hashlib.sha256((json.dumps(o,ensure_ascii=False,sort_keys=True,separators=(",",":"))+"\n").encode()).hexdigest())' "$1"; }
 mkgate() { # mkgate <arquivo> <filtro jq sobre o gate pronto> [entrada vinculada, padrão a do caminho feliz]
   jq -n --arg h "$H2" --arg e "$(esha "${3:-$ent_d}")" '{pronto_revisao:true,avaliado_em_head:$h,rodada:2,tentativa:1,bloqueios:[],escalonar:false,correcoes_total_issue:1,correcoes_ciclo:1,ciclo:{id:1,fonte:"inicial"},catalogo_versao:1,entrada_sha256:$e}' | jq "$2" >"$1"; }
@@ -696,6 +697,10 @@ check D40 "entrada sem nonce: não autoriza" "$NEG40" "$(d40 'del(.nonce)')"
 check D40 "tentativa da referência diferente da entrada: não autoriza" "$NEG40" "$(d40 '.execucao.evidencia.tentativa=2')"
 check D40 "rodada da referência diferente da entrada: não autoriza" "$NEG40" "$(d40 '.execucao.evidencia.rodada=1')"
 check D40 "hash fora do formato: não autoriza" "$NEG40" "$(d40 '.execucao.evidencia.sha256="x"')"
+check D40 "histórico sem vínculo formal permanece observável e não autoriza" "escalonar entrada-sem-vinculo-formal false" \
+  "$(d40 'del(.preparo,.entrada_sha256,.observacao_execucao)')"
+check D40 "prova sintética formal não autoriza" "escalonar execucao-sintetica-ou-indeterminada false" \
+  "$(d40 '.observacao_execucao.sintetica=true')"
 check D40 "controle: a referência completa e coerente autoriza" "permitir-pronto-revisao gate-e-regra-atual-concordam true" "$(d40 '.')"
 jq 'del(.execucao.evidencia)' "$ent_d" >"$tmp/dec-ent40.json"; mkgate "$tmp/dec-g40.json" '.' "$tmp/dec-ent40.json"
 dd ent="$tmp/dec-ent40.json" gate="$tmp/dec-g40.json" modo=sombra >/dev/null
@@ -795,8 +800,9 @@ arq = {}
 canon = lambda o: (json.dumps(o, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode()
 nonce = "d" * 32
 ev = {"sha256": "9" * 64, "artefato_sha256": "7" * 64, "bruto_sha256": "8" * 64, "nonce": nonce,
-      "sessao": "5e55a110-0000-4000-8000-000000000001", "rodada": 2, "tentativa": 1}
+      "sessao": "5e55a110-0000-4000-8000-000000000001", "rodada": 2, "tentativa": 1, "entrada_sha256": "9" * 64}
 base = {"head": h2, "rodada": 2, "tentativa": 1, "nonce": nonce,
+        "entrada_sha256": "9" * 64, "preparo": {"harness": "claude-code"}, "observacao_execucao": {"sintetica": False},
         "execucao": {"fonte": "claude-code:artefato-nativo", "id": "a1", "status": "succeeded"}}
 entradas = {"completa": dict(base, execucao=dict(base["execucao"], evidencia=ev)), "sem-evidencia": base,
             "incoerente": dict(base, execucao=dict(base["execucao"], evidencia=dict(ev, tentativa=2)))}
@@ -927,8 +933,8 @@ check CA6 "controle positivo: a aprovação estruturada vem da timeline (evento,
   "$(jq -c '.aprovacao|[.evento.id,.aprovador_permissao,.pedido.commit,.pedido.blob,.revogada,.substituida,.blob_existe]' "$tmp/ca6-pos/in.json")"
 check CA6 "controle positivo: o envelope do snapshot é o persistido pelo put, com a execução sintética declarada" \
   "valido sintetica:teste-ca6" "$(jq -r '"\(.estado) \(.entrada.execucao.fonte)"' "$(cat "$tmp/ca6-pos/env")")"
-check CA6 "controle positivo: só a concordância com continuidade comprovada autoriza; em sombra nada é executado" \
-  '["permitir-pronto-revisao",["aplicar-label:pronto-revisao"],true] ["registrar-gate",[],false]' \
+check CA6 "controle histórico: sem vínculo formal a concordância não autoriza; em sombra nada é executado" \
+  '["escalonar",["aplicar-label:escalonado","comentar"],false] ["registrar-gate",[],false]' \
   "$(decide_real pos comprovada concordancia) $(decide_real pos comprovada sombra)"
 
 # --- revogação da aprovação ------------------------------------------------------------------------------

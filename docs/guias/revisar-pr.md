@@ -2,6 +2,11 @@
 
 O PR chegou com `pronto-revisao`: a revisão automática passou e o CI está verde. Falta você.
 
+Quando a revisão roda com o núcleo formal, a prontidão aponta as fontes ausentes por CA antes da
+reserva. O pacote pode indicar uma prova já produzida ou uma verificação que o revisor consegue
+executar. A decisão sobre a suficiência continua com o revisor. Confira os diagnósticos e a
+recuperação no [guia do Review Result](review-result.md).
+
 ## Por onde começar
 Leia o **Resumo** para entender o problema da issue, como o PR o resolve e onde encontrar a spec. O [passo 5 de `/fabrica:revisar`](../../skills/revisar/SKILL.md#5-abrir-o-pr) orienta o título e o resumo.
 

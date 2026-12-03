@@ -315,6 +315,28 @@ CLAUDE_CODE_SESSION_ID=outra-sessao extv "$tmp/v-d43-tipo" >/dev/null
 check CA28 "formato-desconhecido com outra sessão no ambiente: sessão e retorno não comprovados" '[false,false]' \
   "$(jq -c '[(.dimensoes.sessao.valor!=null),.dimensoes.conclusao.valor.retorno_ao_pai]' "$tmp/e")"
 
+check CA9 "consumo distingue cache, cobertura, zero conhecido e informação indisponível" "72173 10112 parcial 10" \
+  "$(python3 -I - "$script" <<'PYTEST'
+import runpy
+import sys
+
+consumo = runpy.run_path(sys.argv[1])["resumir_consumo"]
+usage = dict(input_tokens=6, cache_creation_input_tokens=35733,
+             cache_read_input_tokens=26328, output_tokens=10106)
+linha = {"type": "assistant", "message": {"id": "msg-fixture", "usage": usage}}
+resumo = consumo([linha, linha], None, None)
+assert resumo["entrada_sem_cache"] == 6 and resumo["criacao_cache"] == 35733
+assert resumo["leitura_cache"] == 26328 and resumo["saida"] == 10106
+assert resumo["custo_usd_informado"] is None and resumo["cota_plano"] is None
+parcial = consumo([{"type": "assistant", "message": {"id": "z", "usage":
+                  {"input_tokens": 0, "output_tokens": 10}}}], None, None)
+assert parcial["entrada_sem_cache"] == 0 and parcial["leitura_cache"] is None
+assert parcial["total_derivado"] is None and parcial["subtotal_sem_cache"] == 10
+assert resumo["total_derivado"] - 40000 == 32173
+print(resumo["total_derivado"], resumo["subtotal_sem_cache"], parcial["cobertura"], parcial["subtotal_sem_cache"])
+PYTEST
+)"
+
 echo
 echo "$((total - failures))/$total ok"
 [[ "$failures" -eq 0 ]]

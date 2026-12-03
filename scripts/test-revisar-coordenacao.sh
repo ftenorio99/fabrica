@@ -140,29 +140,99 @@ julgado() { # julgado <entrada> <saída>: a R1 da fixture, aprovando, julgada so
   jq -s '.[0] as $e | .[1] | .validade=null | .gate=null | .pr=$e.pr | .head=$e.head | .base=$e.base | .arvore=$e.arvore
     | .spec=($e.spec + {aprovada: $e.spec_aprovada}) | .veredito="aprovar" | .cas|=map(.estado="atendido") | .achados=[]' "$1" "$tmp/r1.json" >"$2"
 }
-execucao_sintetica() { # <nonce> <bruto>: saída sintética do extract, com custódia e sessão (D15, D40)
-  jq -n --arg n "$1" --arg b "$(sha256sum "$2" | cut -d' ' -f1)" --arg a "$(printf '7%.0s' {1..64})" \
-    '{kind:"review_execucao",version:1,harness:"claude-code",suporte:"nao-comprovado",nonce:$n,status:null,
-      entrada_execucao:{fonte:"sintetica:teste-coordenacao",id:"exec-1",status:"succeeded"},
-      dimensoes:{custodia:{valor:{sha256_transcricao:$a,sha256_bruto:$b},fonte:"sha256-do-arquivo",natureza:"sintetica",versao:null,origem:null},
-                 sessao:{valor:"5e55a110-0000-4000-8000-000000000001",fonte:"sintetica",natureza:"sintetica",versao:null,origem:null}}}'
+SESD=5e55a110-0000-4000-8000-0000000000dc
+export CLAUDE_CONFIG_DIR="$tmp/claude-cfg" CLAUDE_CODE_SESSION_ID="$SESD" FABRICA_HARNESS=claude-code
+mkdir -p "$CLAUDE_CONFIG_DIR/projects/-proj-doc/$SESD/subagents"
+printf '%s\n' "{\"type\":\"session-owner\",\"sessionId\":\"$SESD\"}" >"$CLAUDE_CONFIG_DIR/projects/-proj-doc/$SESD.jsonl"
+julgado_seguinte() { # julgado_seguinte <entrada> <envelope anterior> <julgamento anterior> <classify> <saída>: a rodada
+  # completa seguinte, sobre o mesmo head: evidências novas e as anteriores como o classify as classifica. As
+  # evidências do julgamento novo ganham IDs depois do maior ID da rodada anterior (na 3ª rodada em diante, os IDs
+  # frescos da fixture não estão entre os da anterior, que já foram renumerados)
+  jq --slurpfile e "$1" --slurpfile a "$2" --slurpfile c "$4" '($a[0].resultado) as $r | $e[0] as $e
+    | ($r.evidencias|map(.id|ltrimstr("E")|tonumber)|max) as $n | (.evidencias|map(.id)) as $novos
+    | (reduce range(0; $novos|length) as $i ({}; .[$novos[$i]] = "E\($i + 1 + $n)")) as $m
+    | .rodada=$e.rodada | .head_anterior=$e.head_anterior | .resultado_anterior={rodada:$r.rodada, head:$r.head}
+    | .intervalo="\($r.head)..\($e.head)" | .evidencias|=map(.id=$m[.id] | .reaproveitada_de=null) | .cas|=map(.evidencias|=map($m[.]))
+    | .evidencias_invalidadas=[$c[0].evidencias[]|select(.classe=="invalidada")|{id,regras}]
+    | .evidencias_nao_reutilizadas=[$c[0].evidencias[]|select(.classe=="reutilizavel")|{id,motivo:"rodada-completa"}]' "$3" >"$5"
 }
-rodada() { # rodada <rótulo>: aprovação, julgamento e persistência pelas interfaces reais; imprime o gate
-  local d="$tmp/r-$1" c n e; mkdir -m 700 "$d"; c="$(mktemp -d "$tmp/custodia-XXXXXX")"; echo "$c" >"$d/custodia"
-  ri build --issue 900 --wt "$p" --repo exemplo/projeto --pr 77 --custodia "$c" --ambiente "$ambiente" --saida "$d/i0.json" >/dev/null 2>"$d/err" || { echo build0; return 1; }
-  rr store reserve --custodia "$c" --entrada "$d/i0.json" >"$d/res.json" 2>>"$d/err" || { echo reserve; return 1; }
-  n="$(jq -r .nonce "$d/res.json")"
-  rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n" --marcar lancada >/dev/null 2>>"$d/err"
-  julgado "$d/i0.json" "$d/bruto.json"; execucao_sintetica "$n" "$d/bruto.json" >"$d/exec.json"
-  ri build --issue 900 --wt "$p" --repo exemplo/projeto --pr 77 --custodia "$c" --reserva "$n" --execucao "$d/exec.json" --ambiente "$ambiente" --saida "$d/in.json" >/dev/null 2>>"$d/err" || { echo build; return 1; }
-  mkdir -m 700 "$d/hist"; rr classify --entrada "$d/in.json" --historico "$d/hist" --repo "$p" >"$d/class.json" 2>>"$d/err"
-  rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n" --marcar concluida --bruto "$d/bruto.json" \
-    --execucao "$d/exec.json" --entrada "$d/in.json" --classificacao "$d/class.json" --repo "$p" >/dev/null 2>>"$d/err" || { echo concluida; return 1; }
-  rr store put --custodia "$c" --reserva "$n" --entrada "$d/in.json" --bruto "$d/bruto.json" --repo "$p" >"$d/put.json" 2>>"$d/err" || { echo put; return 1; }
-  rr store snapshot --custodia "$c" --issue 900 --serie "$serie" --saida "$d/snap" >/dev/null 2>>"$d/err"
-  e="$(find "$d/snap" -name 'r001-t001-*.json' | head -1)"; echo "$e" >"$d/env"
-  rr gate --snapshot "$d/snap" --custodia "$c" --repo "$p" --resultado "$e" --entrada "$d/in.json" >"$d/gate.json" 2>>"$d/err"
-  jq -c '[.pronto_revisao,.bloqueios]' "$d/gate.json"
+revisor_sintetico() { # revisor_sintetico <nonce> <agente> <variante: feliz|sem-bloco|sem-pai>: grava a chamada do revisor na sessão
+  julgado "$T/entrada-julgador.json" "$T/julgado-original.json"
+  jq --slurpfile fontes "$T/fontes.json" '(.evidencias[] | select(.id=="E1").exit_code)=0 |
+      (.evidencias[] | select(.id=="E5").local)="README.md:1" |
+      (.evidencias[] | select(.id=="E5").trecho)="# README" |
+      if ($fontes[0].CA1[0].evidencia // null) != null
+        then .evidencias += [$fontes[0].CA1[0].evidencia]
+        | .cas[0].verificacao="manual" | .cas[0].evidencias=["E7"]
+        else . end' \
+      "$T/julgado-original.json" >"$T/julgado.json"
+  if [[ -n "$ANTERIOR" ]]; then
+    python3 -I "$nucleo" store get --issue "$ISSUE" --serie "$SERIE" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} --destino "$T/hist-revisor" >/dev/null
+    python3 -I "$nucleo" classify --entrada "$T/entrada-julgador.json" --historico "$T/hist-revisor" --repo "$PWD" >"$T/class-revisor.json"
+    julgado_seguinte "$T/entrada-julgador.json" "$ANTERIOR" "$T/julgado.json" "$T/class-revisor.json" "$T/julgado2.json" && mv "$T/julgado2.json" "$T/julgado.json"
+  fi
+  if [[ -n "${MUTACAO_RESULTADO:-}" ]]; then
+    jq "$MUTACAO_RESULTADO" "$T/julgado.json" >"$T/julgado-mutacao.json"
+    mv "$T/julgado-mutacao.json" "$T/julgado.json"
+  fi
+  python3 -I - "$CLAUDE_CONFIG_DIR/projects/-proj-doc" "$SESD" "$1" "$2" "$3" "$T/julgado.json" "$INPUT_SHA" <<'PY'
+import json, sys
+base, ses, nonce, ag, var, jul, entrada_sha = sys.argv[1:8]
+t = lambda n: f"2099-01-01T00:00:{n:02d}.000Z"
+def L(tipo, n, **k):
+    return dict({"type": tipo, "sessionId": ses, "agentId": ag, "timestamp": t(n), "version": "2.1.332"}, **k)
+bloco = "```json\n" + json.dumps(json.load(open(jul)), ensure_ascii=False) + "\n```\n"
+final = "Sem bloco." if var != "feliz" else "Resumo.\n\n" + bloco
+linhas = [L("user", 1, message={"role": "user", "content": "Revise. nonce=" + nonce + "\nreview_input_sha256=" + entrada_sha}),
+          {"type": "data-flow-records", "sessionId": ses, "agentId": ag},
+          L("assistant", 2, message={"id": "tool-" + ag, "content": [
+              {"type": "tool_use", "name": "Bash", "id": "cmd-" + ag, "input": {"command": "make test"}}],
+              "stop_reason": "tool_use", "model": "claude-sint"}),
+          L("user", 3, message={"content": [
+              {"type": "tool_result", "tool_use_id": "cmd-" + ag, "is_error": False, "content": "ok"}]}),
+          L("assistant", 4, message={"id": "m-" + ag, "role": "assistant", "model": "claude-sint", "stop_reason": "end_turn",
+                                     "content": [{"type": "text", "text": final}]})]
+open(f"{base}/{ses}/subagents/agent-{ag}.jsonl", "w").write("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in linhas))
+if var != "sem-pai":
+    with open(f"{base}/{ses}.jsonl", "a") as f:
+        f.write(json.dumps({"type": "user", "sessionId": ses, "timestamp": t(9), "version": "2.1.332",
+                            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t-" + ag, "content": "ok"}]},
+                            "toolUseResult": {"agentId": ag, "status": "completed"}}) + "\n")
+PY
+}
+escrever_fontes() {
+  printf '%s\n' '{"CA1":[{"tipo":"executar","argv":["make","test"],"caminhos":["Makefile"]}],"CA2":[{"tipo":"executar","argv":["make","test"],"caminhos":["Makefile"]}],"CA3":[{"tipo":"leitura","caminho":"README.md"}]}' >"$1"
+}
+rodada() { # Com prova de formato nativo em fixture; só o gh falso recebe ações de label.
+  local d="$tmp/r-$1" c n e INPUT_SHA ANTERIOR="" T agente
+  mkdir -m 700 "$d"; c="$(mktemp -d "$tmp/custodia-XXXXXX")"; echo "$c" >"$d/custodia"
+  T="$d"; agente="jan-$1"
+  escrever_fontes "$d/fontes.json"
+  (
+    set -e
+    ri build --issue 900 --wt "$p" --repo exemplo/projeto --pr 77 --custodia "$c" --ambiente "$ambiente" --saida "$d/i0.json" >/dev/null
+    ri preflight --entrada "$d/i0.json" --fontes "$d/fontes.json" --wt "$p" --harness claude-code --saida "$d/preparado.json" >/dev/null
+    rr store reserve --custodia "$c" --entrada "$d/preparado.json" --repo "$p" >"$d/res.json"
+    n="$(jq -r .nonce "$d/res.json")"
+    ri vincular --entrada "$d/preparado.json" --wt "$p" --fontes "$d/fontes.json" --reserva "$n" --custodia "$c" \
+      --saida "$d/entrada-julgador.json" >"$d/vinculo.json"
+    INPUT_SHA="$(jq -r .entrada_sha256 "$d/vinculo.json")"
+    rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n" --marcar lancada --repo "$p" \
+      --entrada "$d/entrada-julgador.json" >/dev/null
+    revisor_sintetico "$n" "$agente" feliz
+    python3 -I "$raiz/scripts/review-execution.py" extract --harness claude-code --nonce "$n" --dir "$CLAUDE_CONFIG_DIR/projects/-proj-doc/$SESD" \
+      --reserva "$(jq -r .arquivo "$d/res.json")" --entrada "$d/entrada-julgador.json" --fontes "$d/fontes.json" \
+      --natureza nativa-observada --saida-bruto "$d/bruto.json" --saida-execucao "$d/exec.json"
+    ri finalizar --entrada "$d/entrada-julgador.json" --wt "$p" --reserva "$n" --custodia "$c" --execucao "$d/exec.json" --saida "$d/in.json"
+    mkdir -m 700 "$d/hist"; rr classify --entrada "$d/in.json" --historico "$d/hist" --repo "$p" >"$d/class.json"
+    rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n" --marcar concluida --bruto "$d/bruto.json" \
+      --execucao "$d/exec.json" --entrada "$d/in.json" --classificacao "$d/class.json" --repo "$p" >/dev/null
+    rr store put --custodia "$c" --reserva "$n" --entrada "$d/in.json" --repo "$p" >"$d/put.json"
+    rr store snapshot --custodia "$c" --issue 900 --serie "$serie" --saida "$d/snap" >/dev/null
+    e="$d/snap/$(basename "$(jq -r .local "$d/put.json")")"; echo "$e" >"$d/env"
+    rr gate --snapshot "$d/snap" --custodia "$c" --repo "$p" --resultado "$e" --entrada "$d/in.json" >"$d/gate.json"
+    jq -c '[.pronto_revisao,.bloqueios]' "$d/gate.json"
+  ) 2>"$d/err"
 }
 janela() { # janela <rótulo> <modo> [extras]: a janela de D18 sobre a rodada; saída em r-<rótulo>/janela.json
   local d="$tmp/r-$1" m="$2"; shift 2; rm -rf "$d/jan"
@@ -311,70 +381,10 @@ check C262-03 "a tabela de falhas: cada decide traz --modo, --gate, --regra-atua
   "$(grep -c ' decide ' "$blocos/inline.txt") $(grep ' decide ' "$blocos/inline.txt" | while read -r l; do for o in --modo --gate --regra-atual --put-saida; do grep -q -- "$o" <<<"$l" || echo "falta $o"; done; done | wc -l | tr -d ' ')"
 
 # --- execução dos blocos ---------------------------------------------------------------------------------
-SESD=5e55a110-0000-4000-8000-0000000000dc
-export CLAUDE_CONFIG_DIR="$tmp/claude-cfg" CLAUDE_CODE_SESSION_ID="$SESD" FABRICA_HARNESS=claude-code
-mkdir -p "$CLAUDE_CONFIG_DIR/projects/-proj-doc/$SESD/subagents"
-printf '%s\n' "{\"type\":\"session-owner\",\"sessionId\":\"$SESD\"}" >"$CLAUDE_CONFIG_DIR/projects/-proj-doc/$SESD.jsonl"
-julgado_seguinte() { # julgado_seguinte <entrada> <envelope anterior> <julgamento anterior> <classify> <saída>: a rodada
-  # completa seguinte, sobre o mesmo head: evidências novas e as anteriores como o classify as classifica. As
-  # evidências do julgamento novo ganham IDs depois do maior ID da rodada anterior (na 3ª rodada em diante, os IDs
-  # frescos da fixture não estão entre os da anterior, que já foram renumerados)
-  jq --slurpfile e "$1" --slurpfile a "$2" --slurpfile c "$4" '($a[0].resultado) as $r | $e[0] as $e
-    | ($r.evidencias|map(.id|ltrimstr("E")|tonumber)|max) as $n | (.evidencias|map(.id)) as $novos
-    | (reduce range(0; $novos|length) as $i ({}; .[$novos[$i]] = "E\($i + 1 + $n)")) as $m
-    | .rodada=$e.rodada | .head_anterior=$e.head_anterior | .resultado_anterior={rodada:$r.rodada, head:$r.head}
-    | .intervalo="\($r.head)..\($e.head)" | .evidencias|=map(.id=$m[.id] | .reaproveitada_de=null) | .cas|=map(.evidencias|=map($m[.]))
-    | .evidencias_invalidadas=[$c[0].evidencias[]|select(.classe=="invalidada")|{id,regras}]
-    | .evidencias_nao_reutilizadas=[$c[0].evidencias[]|select(.classe=="reutilizavel")|{id,motivo:"rodada-completa"}]' "$3" >"$5"
-}
-revisor_sintetico() { # revisor_sintetico <nonce> <agente> <variante: feliz|sem-bloco|sem-pai>: grava a chamada do revisor na sessão
-  julgado "$T/entrada-julgador.json" "$T/julgado-original.json"
-  jq --slurpfile fontes "$T/fontes.json" '(.evidencias[] | select(.id=="E1").exit_code)=0 |
-      (.evidencias[] | select(.id=="E5").local)="README.md:1" |
-      (.evidencias[] | select(.id=="E5").trecho)="# README" |
-      if ($fontes[0].CA1[0].evidencia // null) != null
-        then .evidencias += [$fontes[0].CA1[0].evidencia]
-        | .cas[0].verificacao="manual" | .cas[0].evidencias=["E7"]
-        else . end' \
-      "$T/julgado-original.json" >"$T/julgado.json"
-  if [[ -n "$ANTERIOR" ]]; then
-    python3 -I "$nucleo" store get --issue "$ISSUE" --serie "$SERIE" --custodia "$CUSTODIA" ${REMOTO:+--remoto "$REMOTO"} --destino "$T/hist-revisor" >/dev/null
-    python3 -I "$nucleo" classify --entrada "$T/entrada-julgador.json" --historico "$T/hist-revisor" --repo "$PWD" >"$T/class-revisor.json"
-    julgado_seguinte "$T/entrada-julgador.json" "$ANTERIOR" "$T/julgado.json" "$T/class-revisor.json" "$T/julgado2.json" && mv "$T/julgado2.json" "$T/julgado.json"
-  fi
-  if [[ -n "${MUTACAO_RESULTADO:-}" ]]; then
-    jq "$MUTACAO_RESULTADO" "$T/julgado.json" >"$T/julgado-mutacao.json"
-    mv "$T/julgado-mutacao.json" "$T/julgado.json"
-  fi
-  python3 -I - "$CLAUDE_CONFIG_DIR/projects/-proj-doc" "$SESD" "$1" "$2" "$3" "$T/julgado.json" "$INPUT_SHA" <<'PY'
-import json, sys
-base, ses, nonce, ag, var, jul, entrada_sha = sys.argv[1:8]
-t = lambda n: f"2099-01-01T00:00:{n:02d}.000Z"
-def L(tipo, n, **k):
-    return dict({"type": tipo, "sessionId": ses, "agentId": ag, "timestamp": t(n), "version": "2.1.332"}, **k)
-bloco = "```json\n" + json.dumps(json.load(open(jul)), ensure_ascii=False) + "\n```\n"
-final = "Sem bloco." if var != "feliz" else "Resumo.\n\n" + bloco
-linhas = [L("user", 1, message={"role": "user", "content": "Revise. nonce=" + nonce + "\nreview_input_sha256=" + entrada_sha}),
-          {"type": "data-flow-records", "sessionId": ses, "agentId": ag},
-          L("assistant", 2, message={"id": "tool-" + ag, "content": [
-              {"type": "tool_use", "name": "Bash", "id": "cmd-" + ag, "input": {"command": "make test"}}],
-              "stop_reason": "tool_use", "model": "claude-sint"}),
-          L("user", 3, message={"content": [
-              {"type": "tool_result", "tool_use_id": "cmd-" + ag, "is_error": False, "content": "ok"}]}),
-          L("assistant", 4, message={"id": "m-" + ag, "role": "assistant", "model": "claude-sint", "stop_reason": "end_turn",
-                                     "content": [{"type": "text", "text": final}]})]
-open(f"{base}/{ses}/subagents/agent-{ag}.jsonl", "w").write("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in linhas))
-if var != "sem-pai":
-    with open(f"{base}/{ses}.jsonl", "a") as f:
-        f.write(json.dumps({"type": "user", "sessionId": ses, "timestamp": t(9), "version": "2.1.332",
-                            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t-" + ag, "content": "ok"}]},
-                            "toolUseResult": {"agentId": ag, "status": "completed"}}) + "\n")
-PY
-}
 roda_doc() { # roda_doc <rótulo> <MOTIVO> <agente> <variante>: os blocos do documento em sequência; imprime o código
   # (TROCA_04 e TROCA_06, opcionais: uma expressão do sed aplicada ao bloco do passo 3 ou do passo 6)
   local d="$tmp/doc-$1" b; mkdir -m 700 "$d"
-  printf '%s\n' '{"CA1":[{"tipo":"executar","argv":["make","test"],"caminhos":["scripts/issue-state.py"]}],"CA2":[{"tipo":"executar","argv":["make","test"],"caminhos":["scripts/issue-state.py"]}],"CA3":[{"tipo":"leitura","caminho":"README.md"}]}' >"$d/fontes.json"
+  escrever_fontes "$d/fontes.json"
   if [[ ${FONTE_MANUAL:-0} == 1 ]]; then
     jq --arg h "${HEAD_ORIGEM_MANUAL:-$H2}" --arg b "$H1" '.CA1=[{tipo:"observacao",evidencia:{
       id:"E7",tipo:"usuario",natureza:"comportamento",head:$h,base_sha:$b,escopo:["scripts/issue-state.py"],
