@@ -176,9 +176,12 @@ revisor_sintetico() { # revisor_sintetico <nonce> <agente> <variante: feliz|sem-
     mv "$T/julgado-mutacao.json" "$T/julgado.json"
   fi
   python3 -I - "$CLAUDE_CONFIG_DIR/projects/-proj-doc" "$SESD" "$1" "$2" "$3" "$T/julgado.json" "$INPUT_SHA" \
-    "${CAMINHO_ENTREGUE:-$T/entrada-julgador.json}" "$T/fontes.json" <<'PY'
+    "${CAMINHO_ENTREGUE:-$T/entrada-julgador.json}" "$T/fontes.json" "${BASH_IS_ERROR:-false}" <<'PY'
 import json, sys
-base, ses, nonce, ag, var, jul, entrada_sha, entrada_path, fontes_path = sys.argv[1:10]
+base, ses, nonce, ag, var, jul, entrada_sha, entrada_path, fontes_path, is_error = sys.argv[1:11]
+retorno_bash = {"type": "tool_result", "tool_use_id": "cmd-" + ag, "content": "ok"}
+if is_error != "ausente":
+    retorno_bash["is_error"] = json.loads(is_error)
 t = lambda n: f"2099-01-01T00:00:{n:02d}.000Z"
 def L(tipo, n, **k):
     return dict({"type": tipo, "sessionId": ses, "agentId": ag, "timestamp": t(n), "version": "2.1.332"}, **k)
@@ -190,8 +193,7 @@ linhas = [L("user", 1, message={"role": "user", "content": ("Revise. nonce=" + n
           L("assistant", 2, message={"id": "tool-" + ag, "content": [
               {"type": "tool_use", "name": "Bash", "id": "cmd-" + ag, "input": {"command": "make test"}}],
               "stop_reason": "tool_use", "model": "claude-sint"}),
-          L("user", 3, message={"content": [
-              {"type": "tool_result", "tool_use_id": "cmd-" + ag, "is_error": False, "content": "ok"}]}),
+          L("user", 3, message={"content": [retorno_bash]}),
           L("assistant", 4, message={"id": "m-" + ag, "role": "assistant", "model": "claude-sint", "stop_reason": "end_turn",
                                      "content": [{"type": "text", "text": final}]})]
 open(f"{base}/{ses}/subagents/agent-{ag}.jsonl", "w").write("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in linhas))
@@ -229,6 +231,18 @@ rodada() { # Com prova de formato nativo em fixture; só o gh falso recebe açõ
     mkdir -m 700 "$d/hist"; rr classify --entrada "$d/in.json" --historico "$d/hist" --repo "$p" >"$d/class.json"
     rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n" --marcar concluida --bruto "$d/bruto.json" \
       --execucao "$d/exec.json" --entrada "$d/in.json" --classificacao "$d/class.json" --repo "$p" >/dev/null
+    if [[ ${TESTA_TRANSICAO_INVALIDA:-0} == 1 ]]; then
+      previa="$(find "$c" -name "$n.entrada-previa")"
+      mv "$previa" "$d/previa-original"
+      find "$c" -type f -print0 | sort -z | xargs -0 sha256sum >"$d/custodia-antes"
+      rc=0
+      rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n" --marcar lancada \
+        --repo "$p" --entrada "$d/entrada-julgador.json" 2>"$d/invalid.stderr" || rc=$?
+      find "$c" -type f -print0 | sort -z | xargs -0 sha256sum >"$d/custodia-depois"
+      printf '%s %s %s\n' "$rc" "$(jq -r .estado "$(jq -r .arquivo "$d/res.json")")" \
+        "$(cmp -s "$d/custodia-antes" "$d/custodia-depois" && echo intacta || echo mudou)" >"$d/transicao"
+      mv "$d/previa-original" "$previa"
+    fi
     rr store put --custodia "$c" --reserva "$n" --entrada "$d/in.json" --repo "$p" >"$d/put.json"
     rr store snapshot --custodia "$c" --issue 900 --serie "$serie" --saida "$d/snap" >/dev/null
     e="$d/snap/$(basename "$(jq -r .local "$d/put.json")")"; echo "$e" >"$d/env"
@@ -246,7 +260,9 @@ escritas() { cat "$gd/escritas.log" 2>/dev/null | paste -sd'|'; }
 
 echo "== CA20: janela da label (D18) em concordância, com o gh falso"
 base_gh
-check CA20 "rodada real: aprovação válida, julgamento persistido e gate pronto" '[true,[]]' "$(rodada pos)"
+check CA20 "rodada real: aprovação válida, julgamento persistido e gate pronto" '[true,[]]' "$(TESTA_TRANSICAO_INVALIDA=1 rodada pos)"
+check CA4 "RR-4 concluida → lancada recusa antes de qualquer escrita na custódia" '3 concluida intacta' \
+  "$(cat "$tmp/r-pos/transicao")"
 check CA20 "controle: concordância revalida, aplica pronto-revisao, verifica e fica aplicado" \
   "0 aplicado $H2 POST $R/issues/900/labels" "$(janela pos concordancia) $(jj pos .acao) $(jj pos .head_autorizado) $(escritas)"
 check CA20 "a revalidação usou gate e decide sobre a mesma entrada (identidade canônica no gate revalidado)" sim \
@@ -944,11 +960,101 @@ check CA1 "a validação final detecta alteração das referências do julgament
     python3 -I "'"$nucleo"'" validate "$T/complemento-alterado.json" --fase coordenacao --bruto "$T/bruto" \
       --entrada "$T/in.json" --classificacao "$T/class.json" --diagnostico-json >"$T/complemento-validacao.json"; rc=$?;
     jq -e "any(.diagnosticos[]; .codigo == \"julgamento-alterado\" and .campo_ou_ca == \"resultado.cas\")" "$T/complemento-validacao.json" >/dev/null && echo "$rc sim"')"
-for caso in modalidade referencia comportamento bug ci agregado; do
+check CA1 "ACH-3 gate programático revalida bruto e todos os campos da coordenação" 'ok' \
+  "$(python3 -I - "$nucleo" "$p" "$(dv f284-pos 'echo "$T"')" <<'PYTEST'
+import copy
+import json
+from pathlib import Path
+import runpy
+import sys
+
+modulo, repo, pasta = sys.argv[1:]
+rr = runpy.run_path(modulo)
+d = Path(pasta)
+entrada = json.loads((d / "in.json").read_bytes())
+put = json.loads((d / "put.json").read_bytes())
+env = json.loads((d / "snap1" / Path(put["local"]).name).read_bytes())
+bruto = (d / "bruto").read_bytes()
+verificacao = {"codigos": set(), "abandonadas": []}
+
+def gate(envelope, julgamento=bruto):
+    return rr["avaliar_gate"](envelope, entrada, [envelope], repo, verificacao, julgamento)
+
+assert gate(env)["pronto_revisao"]
+mudancas = (
+    ("julgador", "runtime_observado", "valor"),
+    ("julgador", "modelo_configurado", "valor"),
+    ("julgador", "modelo_observado", "valor"),
+    ("julgador", "modelo_observado", "fonte"),
+    ("julgador", "isolamento", "mecanismo"),
+    ("medicao",), ("conta_como_correcao",),
+    ("validade", "execucao"), ("gate",),
+)
+for caminho in mudancas:
+    adulterado = copy.deepcopy(env)
+    alvo = adulterado["coordenacao"]
+    for campo in caminho[:-1]:
+        alvo = alvo[campo]
+    alvo[caminho[-1]] = "adulterado"
+    assert "resultado-invalido" in gate(adulterado)["bloqueios"], caminho
+adulterado = copy.deepcopy(env)
+adulterado["resultado"]["nao_encontrado"].append("alteração na projeção independente")
+assert "resultado-invalido" in gate(adulterado)["bloqueios"]
+assert "resultado-invalido" in gate(env, bruto + b" ")["bloqueios"]
+assert "resultado-invalido" in gate(env, None)["bloqueios"]
+print("ok")
+PYTEST
+)"
+
+# Repete RR-1 com a mesma SPEC manual e uma custódia independente da rodada formal.
+d_pos="$(dv f284-pos 'echo "$T"')"
+c_legado="$(mktemp -d "$tmp/legado-XXXXXX")"
+jq 'del(.preparo,.entrada_sha256,.observacao_execucao,.execucao.evidencia) | .nonce=null' \
+  "$d_pos/in.json" >"$c_legado/entrada.json"
+jq 'del(.evidencias[] | select(.id=="E7")) | .cas[0] |= (.verificacao="leitura" | .evidencias=["E5"])' \
+  "$d_pos/bruto" >"$c_legado/bruto.json"
+val_legado="$(rc rr validate --repo "$p" --entrada "$c_legado/entrada.json" "$c_legado/bruto.json")"
+rr store reserve --custodia "$c_legado" --entrada "$c_legado/entrada.json" >"$c_legado/reserva.json"
+n_legado="$(jq -r .nonce "$c_legado/reserva.json")"
+rr store reserve --custodia "$c_legado" --issue 900 --serie "$serie" --nonce "$n_legado" --marcar lancada >/dev/null
+rr store reserve --custodia "$c_legado" --issue 900 --serie "$serie" --nonce "$n_legado" \
+  --marcar concluida --bruto "$c_legado/bruto.json" >/dev/null
+rr store put --custodia "$c_legado" --reserva "$n_legado" --entrada "$c_legado/entrada.json" --repo "$p" >"$c_legado/put.json"
+rr store snapshot --custodia "$c_legado" --issue 900 --serie "$serie" --saida "$c_legado/snap" >"$c_legado/snapshot.json"
+env_legado="$(jq -r .local "$c_legado/put.json")"
+rr gate --custodia "$c_legado" --snapshot "$c_legado/snap" --repo "$p" --entrada "$c_legado/entrada.json" \
+  --resultado "$c_legado/snap/$(basename "$env_legado")" >"$c_legado/gate.json"
+check CA7 "RR-1 nova tentativa V1 sem preparo conserva o julgamento e não adquire prontidão" \
+  '0 valido ok [false,["execucao-nao-confirmada"]]' \
+  "$val_legado $(jq -r .estado "$c_legado/put.json") $(jq -r .estado "$c_legado/snapshot.json") $(jq -c '[.pronto_revisao,.bloqueios]' "$c_legado/gate.json")"
+
+projeto_l2 f284-mista "" "leitura e integração"
+rc_mista="$(roda_doc f284-mista '' mista284 feliz)"
+d_mista="$(dv f284-mista 'echo "$T"')"
+check CA5 "ACH-1 modalidade composta bloqueia o preflight sem reservar nem julgar" '7 0 modalidade-indeterminada' \
+  "$rc_mista $(nres) $(jq -r '.falhas[] | select(.ca=="CA1") | .codigo' "$d_mista/preflight.json")"
+jq '.preparo={harness:"claude-code",fontes_sha256:("a"*64),
+    cas:{"CA1":{verificacao:"leitura",fontes:[{tipo:"leitura",sha256:("a"*64)}]},
+    "CA2":{verificacao:"automatizada",fontes:[{tipo:"executar",sha256:("a"*64)}]},
+    "CA3":{verificacao:"leitura",fontes:[{tipo:"leitura",sha256:("a"*64)}]}}}' "$d_mista/i0.json" >"$d_mista/prep-forjado.json"
+check CA3 "ACH-1 reserva recusa pacote que disfarça a modalidade mista como leitura" '3 0' \
+  "$(rc rr store reserve --entrada "$d_mista/prep-forjado.json" --custodia "$p/.git" --repo "$p") $(nres)"
+
+for valor in ausente true 0; do
+  projeto_l2 "f284-bash-$valor" ""
+  rc_bash="$(BASH_IS_ERROR=$valor roda_doc "f284-bash-$valor" '' "bash-$valor" feliz)"
+  d_bash="$(dv "f284-bash-$valor" 'echo "$T"')"
+  check CA6 "ACH-2 retorno Bash $valor não comprova comportamento na cadeia formal" '0 julgamento-invalido false' \
+    "$rc_bash $(jq -r .estado "$d_bash/put.json") $(jq -r .pronto_revisao "$d_bash/gate.json")"
+done
+for caso in modalidade referencia faixa-invertida linha-inexistente arquivo-ausente comportamento bug ci agregado; do
   projeto_l2 "f284-$caso" "" manual
   case "$caso" in
     modalidade) mut='.cas[0].verificacao="leitura" | .cas[0].evidencias=[]' ;;
     referencia) mut='.cas[2].evidencias=[]' ;;
+    faixa-invertida) mut='(.evidencias[] | select(.id=="E5")).local="README.md:10-5"' ;;
+    linha-inexistente) mut='(.evidencias[] | select(.id=="E5")).local="README.md:1-20"' ;;
+    arquivo-ausente) mut='(.evidencias[] | select(.id=="E5")).local="inexistente.md:1"' ;;
     comportamento) mut='.cas[0].evidencias=["E2"]' ;;
     bug) mut='.cas[0].prova_do_bug=true | (.evidencias[] | select(.id=="E7")) |=
         (del(.comando,.saida) | .tipo="anotacao-implementar" | .teste="teste" | .erro="falha" | .reproduzida=false)' ;;

@@ -337,6 +337,34 @@ print(resumo["total_derivado"], resumo["subtotal_sem_cache"], parcial["cobertura
 PYTEST
 )"
 
+check R1 "Bash: somente false booleano e atribuição inequívoca dão crédito" "ok" \
+  "$(python3 -I - "$script" <<'PYTEST'
+import runpy
+import sys
+
+observados = runpy.run_path(sys.argv[1])["comandos_observados"]
+cmd = {"type": "assistant", "message": {"role": "assistant", "content": [
+    {"type": "tool_use", "id": "u1", "name": "Bash", "input": {"command": "make test"}}]}}
+outro = {"type": "assistant", "message": {"content": [
+    {"type": "tool_use", "id": "u1", "name": "Read", "input": {}}]}}
+
+def retorno(**campos):
+    return {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "u1", "content": "ok", **campos}]}}
+
+sucesso = retorno(is_error=False)
+assert len(observados([cmd, sucesso])) == 1
+for valor in (True, None, 0, 1, 0.0, "false", "", [], {}):
+    assert observados([cmd, retorno(is_error=valor)]) == [], valor
+assert observados([cmd, retorno()]) == []
+assert observados([sucesso, cmd]) == []
+assert observados([cmd, outro, sucesso]) == []
+assert observados([cmd, sucesso, sucesso]) == []
+assert observados([cmd, {**sucesso, "type": "assistant"}]) == []
+print("ok")
+PYTEST
+)"
+
 echo
 echo "$((total - failures))/$total ok"
 [[ "$failures" -eq 0 ]]

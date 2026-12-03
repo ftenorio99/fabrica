@@ -381,7 +381,8 @@ CONFLITOS = {frozenset(p) for p in [("lb-nulo", "lb-esc"), ("lb-nulo", "lb-acao"
 
 base = Ctx()
 out_base = base.rodar()
-check("cenário-base sem bloqueio", out_base["pronto_revisao"] and out_base["bloqueios"] == [], saida(out_base))
+check("cenário-base V1 legado só bloqueia pela execução", not out_base["pronto_revisao"]
+      and out_base["bloqueios"] == ["execucao-nao-confirmada"], saida(out_base))
 check("cenário-base: correções do ciclo e da issue", (out_base["correcoes_total_issue"], out_base["correcoes_ciclo"]) == (2, 2),
       saida(out_base))
 unitarias = {}
@@ -440,10 +441,9 @@ for nome, mut in {
     out = c.rodar()
     # a única mudança admitida vem do recálculo da validade: resultado-invalido e, como no #134,
     # o limite-correcoes que um resultado inválido com duas correções no ciclo faz valer
-    check(f"P5 {nome}", out["bloqueios"] == orig["bloqueios"] or (
-        set(orig["bloqueios"]) <= set(out["bloqueios"])
-        and set(out["bloqueios"]) - set(orig["bloqueios"]) <= {"resultado-invalido", "limite-correcoes"}),
-        saida(out))
+    outros = set(out["bloqueios"]) - set(orig["bloqueios"])
+    check(f"P5 {nome}", not out["pronto_revisao"]
+          and outros <= {"resultado-invalido", "limite-correcoes"}, saida(out))
 
 # ---------------------------------------------------------------------------
 # P5 integrada (D22, D24): o `store put --classificacao` real e o gate real
@@ -584,11 +584,13 @@ def p5_integrada():
         # --- o resultado compatível: o gravado só muda a saída pelo recálculo
         hist, env_arq, _ = cenas["compativel"]
         orig = gate(hist, env_arq)
-        check("P5i: o gate real da R2 compatível está pronto, com as contagens esperadas", orig["pronto_revisao"] is True and orig["bloqueios"] == [] and orig["correcoes_total_issue"] == 1, str(orig))
+        check("P5i: R2 legado, apenas execução bloqueia e a contagem permanece",
+              not orig["pronto_revisao"] and orig["bloqueios"] == ["execucao-nao-confirmada"]
+              and orig["correcoes_total_issue"] == 1, str(orig))
         for nome, mut in gravadas.items():
             out = gate(hist, env_arq, mut)
             ok = out is not None and all(out[k] == orig[k] for k in fatos) \
-                and set(orig["bloqueios"]) <= set(out["bloqueios"]) \
+                and not out["pronto_revisao"] \
                 and set(out["bloqueios"]) - set(orig["bloqueios"]) <= {"resultado-invalido", "limite-correcoes"} \
                 and "limite-correcoes" not in out["bloqueios"] and out["escalonar"] is False
             check(f"P5i compatível: {nome} não concede autoridade, não reinicia o orçamento nem muda os fatos", ok, json.dumps(out))

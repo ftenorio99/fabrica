@@ -927,7 +927,7 @@ decide_real() { # decide_real <rótulo> <continuidade|-> <modo> [estado do snaps
 
 # --- controle positivo ---------------------------------------------------------------------------------
 base_gh
-check CA6 "controle positivo: a rodada real persiste válida, o snapshot sai ok e o gate fica pronto sem bloqueio" 'ok 0 0 valido [true,[]]' "$(cadeia pos)"
+check CA6 "registro legado: a rodada persiste válida, com snapshot íntegro e sem autoridade no gate" 'ok 0 0 valido [false,["execucao-nao-confirmada"]]' "$(cadeia pos)"
 check CA6 "controle positivo: a aprovação estruturada vem da timeline (evento, permissão, pedido com commit e blob)" \
   "[1001,\"admin\",\"$SPEC_COMMIT\",\"$SPEC_BLOB\",false,false,true]" \
   "$(jq -c '.aprovacao|[.evento.id,.aprovador_permissao,.pedido.commit,.pedido.blob,.revogada,.substituida,.blob_existe]' "$tmp/ca6-pos/in.json")"
@@ -976,7 +976,7 @@ check CA6 "continuidade: o ponteiro de A chegou à entrada de B, e B só tem o s
   "[\"$ptrA\"] sim sim" "$(jq -c '[.ponteiros_publicados[].caminho]' "$tmp/ca6-cont2/in.json") $([[ "$(cat "$tmp/ca6-cont2/custodia")" != "$(cat "$tmp/ca6-pos/custodia")" ]] && echo sim) $([[ -n "$envB" && "$(sha256sum <"$envB")" != "$(sha256sum <"$envA")" ]] && echo sim)"
 check CA6 "continuidade: com o snapshot corrompido, a decisão escala mesmo declarando continuidade comprovada" \
   '["escalonar",["aplicar-label:escalonado","comentar"],false]' "$(decide_real cont2 comprovada concordancia corrompido)"
-check CA6 "continuidade incerta (ou não informada) com o gate pronto: concordancia escala e sombra não executa nada" \
+check CA6 "continuidade incerta (ou não informada) no registro legado: concordancia escala e sombra não executa nada" \
   '["escalonar",["aplicar-label:escalonado","comentar"],false] ["escalonar",["aplicar-label:escalonado","comentar"],false] ["registrar-gate",[],false]' \
   "$(decide_real pos incerta concordancia) $(decide_real pos - concordancia) $(decide_real pos incerta sombra)"
 echo "== D38 e D40: classificação e evidência de execução custodiadas na reserva (interfaces reais, offline)"
@@ -1018,7 +1018,7 @@ check D40 "gate: nonce da entrada diferente do da referência: execucao-nao-conf
 jq 'del(.execucao.evidencia)' "$d/in.json" >"$tmp/d40-g3.json"
 check D40 "gate: a referência julgada some da entrada atual: entrada-divergente:execucao e execucao-nao-confirmada" "sim sim" \
   "$(r="$(gate_de pos "$tmp/d40-g3.json")"; grep -q 'entrada-divergente:execucao' <<<"$r" && echo sim) $(gate_de pos "$tmp/d40-g3.json" | grep -q execucao-nao-confirmada && echo sim)"
-check D40 "gate: controle com a entrada julgada" '[true,[]]' "$(gate_de pos)"
+check D40 "gate: identidade D40 preservada e execução sem preparo bloqueada" '[false,["execucao-nao-confirmada"]]' "$(gate_de pos)"
 
 ate_concluida e40a >/dev/null
 jq '.execucao.evidencia.sessao="outra-sessao"' "$tmp/ca6-e40a/in.json" >"$tmp/ca6-e40a/in-x.json"
@@ -1041,7 +1041,7 @@ r1="$(putr r38a)"; e1="$(sha "$(env_local r38a)")"; t1="$(jq -r .estado "$d/put.
 check D38 "interrupção em concluida: o put --reserva sem --classificacao usa a custodiada e persiste válido" "0 valido fechada" "$r1 $t1 $(estado_res r38a)"
 check D38 "recuperação idempotente: repetir o put (com ou sem a --classificacao igual) dá o mesmo envelope" "0 0 sim" \
   "$(putr r38a) $(putr r38a --classificacao "$d/class.json") $([[ "$(sha "$(env_local r38a)")" == "$e1" ]] && echo sim)"
-check D38 "a autoridade continua recalculada pelo gate sobre o estado atual: pronto" '[true,[]]' "$(gate_de r38a)"
+check D38 "gate recalcula sobre o estado atual e exige vínculo formal" '[false,["execucao-nao-confirmada"]]' "$(gate_de r38a)"
 echo '{"x":1}' >"$d/class-outra.json"
 check D38 "uma --classificacao informada diferente da custodiada é recusada (3)" "3" "$(putr r38a --classificacao "$d/class-outra.json")"
 
@@ -1088,7 +1088,7 @@ check D38 "evidência incompleta na reserva (sem o contexto): corrompida (4); a 
   "$(putr r38g) $(estado_res r38g) $sg"
 
 ate_concluida r38h >/dev/null; d="$tmp/ca6-r38h"; c="$(cust r38h)"
-putr r38h >/dev/null; check D38 "superação: a t1 persiste válida e o gate a autoriza" '[true,[]]' "$(gate_de r38h)"
+putr r38h >/dev/null; check D38 "superação: a t1 legado persiste válida sem nova autoridade" '[false,["execucao-nao-confirmada"]]' "$(gate_de r38h)"
 rr store reserve --custodia "$c" --entrada "$d/i0.json" >"$d/res2.json" 2>/dev/null; n2="$(jq -r .nonce "$d/res2.json")"
 rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n2" --marcar lancada >/dev/null 2>&1
 rr store reserve --custodia "$c" --issue 900 --serie "$serie" --nonce "$n2" --marcar concluida --bruto "$d/bruto.json" >/dev/null 2>&1
@@ -1310,7 +1310,7 @@ check CA28 "sem autoridade: a tentativa sem bruto da rodada seguinte conclui e p
   "$(D43_MOTIVO=ci-pendente d43_marca aut) $(d43_put aut) $(jq -r .estado "$(d43_env aut 1 r002)")"
 d43_snap aut >/dev/null
 d43_gate aut "$(find "$(cat "$tmp/d43-aut/snapdir")" -name 'r001-t001-*.json' | head -1)" "$tmp/ca6-aut/in.json"
-check CA28 "sem autoridade: a anterior que aprovava fica superada e sem pronto (I1, P4)" "true false" \
+check CA28 "sem autoridade: a decisão anterior legado fica superada e segue sem pronto (I1, P4)" "false false" \
   "$(echo "$g1" | jq -r '.[0]') $(jq -r '.pronto_revisao' "$tmp/d43-aut/gate.json")"
 check CA28 "sem autoridade: o bloqueio da anterior é tentativa-superada ou rodada-superada" "sim" \
   "$(jq -r '.bloqueios|map(select(.=="tentativa-superada" or .=="rodada-superada"))|length>0|if . then "sim" else "nao" end' "$tmp/d43-aut/gate.json")"
