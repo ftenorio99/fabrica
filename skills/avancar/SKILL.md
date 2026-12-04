@@ -9,7 +9,7 @@ disallowed-tools: AskUserQuestion
 
 Issue: $ARGUMENTS
 
-Antes de avançar, leia [Autorização de operações](../etapas/regras.md#autorização-de-operações).
+Antes de avançar, leia [Autorização de operações](../etapas/regras.md#autorização-de-operações). Quando a próxima etapa for `spec`, `implementar` ou `revisar`, aplique também [Vínculo com a worktree](../etapas/regras.md#vínculo-com-a-worktree) antes de alterar arquivos ou SPEC.
 
 ## 1. Escolher e ler
 - Confira o `gh` com `bash <diretório base desta skill>/../../scripts/check-gh.sh`. Use somente o repositório atual.

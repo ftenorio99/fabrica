@@ -25,6 +25,7 @@ Pare e explique o motivo (no chat e, quando indicado, na issue) se algum destes 
 ## 2. Preparar a branch
 - **Worktree da issue** ([ADR 0014](../../docs/adr/0014-uma-worktree-por-issue.md)): rode `bash <diretório base desta skill>/../../scripts/issue-worktree.sh ensure <nº> <branch>`. Guarde a última linha impressa como `<wt>`, a pasta `<clone>/.worktrees/<nº>`: o `ensure` reusa a worktree que a spec criou ou, se ela não existe, cria a worktree com a branch local, com a de `origin` ou, no atalho, com uma branch nova a partir da `origin/main`.
 - Se o `ensure` falhar: pare sem commit e repita no chat a mensagem do script. A saída 5 é o limite de 3 worktrees de issue por clone; não comente na issue.
+- Aplique [Vínculo com a worktree](../etapas/regras.md#vínculo-com-a-worktree) antes de alterar qualquer arquivo: confirme issue, branch, `<wt>`, raiz efetiva das ferramentas e proteções aplicáveis; se a sessão não estiver ancorada em `<wt>`, pare e informe o comando mínimo para iniciá-la lá.
 - Daqui em diante, rode todo comando `git`, `make` e `gh pr` como `cd <wt> && …`, no mesmo comando, e leia e escreva os arquivos do repositório pelo caminho absoluto dentro de `<wt>`. Não troque a branch do clone principal: ele fica na branch em que o usuário o deixou.
 - Em `<wt>`, confira `git status` e o diff local antes de editar. Preserve o que já existe. Pare se a autoria ou o escopo das alterações locais for incerto.
 - Aplique a [verificação da aprovação](../etapas/aprovacao.md) em `<wt>` antes de alterar arquivos, retomar uma ação externa ou integrar a base.

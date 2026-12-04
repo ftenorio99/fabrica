@@ -31,6 +31,7 @@ Tudo acontece no GitHub do próprio projeto: as tarefas são issues, o estado de
 | [Lançamento](guias/lancamento.md) | O projeto vai para produção pela primeira vez. |
 | [Fechar um marco](guias/fechar-marco.md) | O marco atual está acabando e é hora de puxar o próximo. |
 | [Isolamento do agente](guias/isolamento-do-agente.md) | Escolher entre a VM do `sbx` e o modo sem sandbox, preparar a VM, ampliar os domínios e listar os padrões de produção. |
+| [Proteções por harness](guias/protecoes-por-harness.md) | Garantias reais, perfis nativos (Codex, Claude, OpenCode e Antigravity), limites conhecidos e comportamento dos hooks. |
 | [Corpus de pesquisa](guias/pesquisa.md) | Cadastrar uma projeção autorizada nas instruções pessoais do harness e reutilizá-la nas pesquisas. |
 | [Migrar para o AGENTS.md](guias/migrar-para-agents-md.md) | O projeto tem as regras só no `CLAUDE.md`, ou tem os dois arquivos sem o import. |
 | [Pacotes da Next](guias/distribuicao-next.md) | Gerar e testar os pacotes filtrados em cada harness. |

@@ -21,3 +21,15 @@ Regras que valem para mais de uma etapa. Cada `SKILL.md` de etapa manda ler este
 
 ## Linha de custo
 - A medição é opcional. Se a sessão já fornece uma linha de custo, anexe-a ao comentário apontado pela etapa. A ausência de medição não afeta a etapa. A coleta histórica fica no comando de métricas.
+
+## Vínculo com a worktree
+- Criar a worktree com `issue-worktree.sh ensure` não muda o diretório nem o workspace do harness já aberto. Antes de alterar código ou SPEC (`specs/SPEC-<nº>.md`), confirme:
+  1. a identidade da issue e a branch esperada;
+  2. a worktree esperada (`<wt>`, em `<clone>/.worktrees/<nº>`, sem criar worktree redundante com `--worktree` ou `-w` do harness quando a da issue já existe);
+  3. a raiz efetiva das ferramentas (`pwd` ou workspace da sessão) e as proteções aplicáveis (hooks ativos e sandbox ou permissões do harness).
+- Se a raiz efetiva da sessão não estiver em `<wt>` e o harness não trocar o workspace de modo confiável, pare antes de editar arquivos e informe o comando mínimo para abrir a sessão já em `<wt>`:
+  - Claude Code: `cd <wt> && claude`
+  - Codex CLI: `codex -C <wt> -P <perfil>`
+  - OpenCode: `cd <wt> && opencode` (ou sessão com `location.directory=<wt>`)
+  - Antigravity (`agy`): `cd <wt> && agy`
+- Preserve a convenção `.worktrees/<número>` e não faça limpeza automática de worktrees.
