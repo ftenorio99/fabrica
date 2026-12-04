@@ -170,6 +170,7 @@ export function loadReviewer(
 // Hooks de proteção (fase 3 do plano, §4.5). As regras ficam nos scripts de
 // hooks/, os mesmos do Claude Code; aqui só se chama cada um com a linha inteira.
 const PROTECTION_SCRIPTS = ["protect-main.sh", "protect-production.sh"]
+const EDIT_PROTECTION_SCRIPTS = ["protect-main.sh", "protect-worktree.sh"]
 const SCRIPT_TIMEOUT_MS = 10_000
 // Limite do Map da ponte: uma chamada que nunca chega à permissão não deixa a
 // memória crescer.
@@ -181,19 +182,24 @@ const CLAUDE_GUARD_MESSAGE =
 
 type HookResult = { deny: boolean; reason?: string }
 
-// Chama um script de hooks/ com o JSON do Claude Code. Falha, timeout ou saída
-// que não é JSON contam como "sem negativa", como nos scripts quando falta o jq.
-export function runHookScript(root: string, script: string, command: string, cwd: string): HookResult {
+// Chama um script de hooks/ com o JSON do Claude Code. Falha fechada (NAT-P0.3):
+// erro, código diferente de zero, timeout ou saída inválida negam a operação.
+export function runHookPayload(
+  root: string,
+  script: string,
+  payload: Record<string, unknown>,
+): HookResult {
   const path = join(root, "hooks", script)
   const result = spawnSync("bash", [path], {
-    input: JSON.stringify({ tool_input: { command }, cwd }),
+    input: JSON.stringify(payload),
     encoding: "utf8",
     timeout: SCRIPT_TIMEOUT_MS,
   })
   if (result.error || result.status !== 0) {
     const why = result.error ? String(result.error) : `código ${result.status}: ${result.stderr.trim()}`
-    console.error(`${LOG_PREFIX} ${script} falhou (${why}); o comando não foi negado por ele`)
-    return { deny: false }
+    const reason = `${LOG_PREFIX} ${script} falhou (${why}); a operação foi recusada porque não foi possível avaliá-la.`
+    console.error(reason)
+    return { deny: true, reason }
   }
   const output = result.stdout.trim()
   if (!output) return { deny: false }
@@ -203,10 +209,21 @@ export function runHookScript(root: string, script: string, command: string, cwd
     if (decision?.permissionDecision === "deny") {
       return { deny: true, reason: String(decision.permissionDecisionReason ?? "") }
     }
-  } catch (error) {
-    console.error(`${LOG_PREFIX} ${script} devolveu algo que não é JSON; o comando não foi negado por ele`)
+    if (decision?.permissionDecision === "allow") {
+      return { deny: false }
+    }
+    const reason = `${LOG_PREFIX} ${script} devolveu decisão inesperada; a operação foi recusada.`
+    console.error(reason)
+    return { deny: true, reason }
+  } catch {
+    const reason = `${LOG_PREFIX} ${script} devolveu algo que não é JSON; a operação foi recusada.`
+    console.error(reason)
+    return { deny: true, reason }
   }
-  return { deny: false }
+}
+
+export function runHookScript(root: string, script: string, command: string, cwd: string): HookResult {
+  return runHookPayload(root, script, { tool_name: "Bash", tool_input: { command }, cwd })
 }
 
 // Caminho canônico: resolve links simbólicos do ponto mais próximo que existe,
@@ -265,6 +282,25 @@ export function evaluateShell(root: string, line: string, cwd: string, guard: bo
   }
   if (guard) {
     const message = claudeGuard("shell", [line], homedir())
+    if (message) return { deny: true, reason: message }
+  }
+  return { deny: false }
+}
+
+// Proteção de ferramentas de arquivo: canonicaliza caminhos (evita escape por
+// symlink), aplica protect-main.sh e protect-worktree.sh e depois claudeGuard.
+export function evaluateEdit(root: string, resources: string[], cwd: string, guard: boolean): HookResult {
+  const home = homedir()
+  for (const item of resources) {
+    const expanded = item.startsWith("~/") ? join(home, item.slice(2)) : item
+    const full = canonicalPath(isAbsolute(expanded) ? expanded : resolve(cwd, expanded))
+    for (const script of EDIT_PROTECTION_SCRIPTS) {
+      const result = runHookPayload(root, script, { tool_name: "Edit", tool_input: { file_path: full }, cwd })
+      if (result.deny) return result
+    }
+  }
+  if (guard) {
+    const message = claudeGuard("edit", resources, home, cwd)
     if (message) return { deny: true, reason: message }
   }
   return { deny: false }
@@ -402,7 +438,7 @@ export default Plugin.define({
     // os scripts de hooks/.
     const guard = ctx.options?.["protectClaudeConfig"] !== false
     const cwd: string = ctx.location?.directory ?? process.cwd()
-    for (const script of PROTECTION_SCRIPTS) {
+    for (const script of [...PROTECTION_SCRIPTS, ...EDIT_PROTECTION_SCRIPTS]) {
       if (!existsSync(join(root, "hooks", script))) {
         console.error(`${LOG_PREFIX} script de proteção ausente: ${join(root, "hooks", script)}`)
       }
@@ -447,21 +483,20 @@ export default Plugin.define({
               const origin = bridged !== undefined ? "linha da ponte" : "resources"
               console.error(`${LOG_PREFIX} shell negado (${origin}): ${line} | motivo: ${result.reason}`)
             }
-          } else if (event?.action === "edit" && guard) {
-            const message = claudeGuard("edit", resources, homedir(), cwd)
-            if (message) {
+          } else if (event?.action === "edit") {
+            const result = evaluateEdit(root, resources, cwd, guard)
+            if (result.deny) {
               event.effect = "deny"
-              event.message = message
-              console.error(`${LOG_PREFIX} edit negado: ${resources.join(", ")}`)
+              event.message = result.reason
+              console.error(`${LOG_PREFIX} edit negado: ${resources.join(", ")} | motivo: ${result.reason}`)
             }
           }
         } catch (error) {
           console.error(`${LOG_PREFIX} erro no permission.evaluate: ${String(error)}`)
-          // Numa proteção, falhar ao avaliar o shell conta como negativa. As outras
-          // ações seguem sem negativa, como antes.
-          if (event?.action === "shell") {
+          // Numa proteção, falhar ao avaliar shell ou edit conta como negativa.
+          if (event?.action === "shell" || event?.action === "edit") {
             event.effect = "deny"
-            event.message = `${LOG_PREFIX} não foi possível verificar este comando; ele foi negado por segurança.`
+            event.message = `${LOG_PREFIX} não foi possível verificar esta operação; ela foi negada por segurança.`
           }
         }
       })

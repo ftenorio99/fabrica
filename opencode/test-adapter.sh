@@ -524,8 +524,14 @@ run_mode() {
   check_permission "$mode: produção do projeto" '["curl https://prod.exemplo.com"]' deny
   check_permission "$mode: permissão: ~/.claude" '["echo x > ~/.claude/teste"]' deny
   check_permission "$mode: permissão: git status" '["git status"]' allow
+  check_permission "$mode: permissão: git config --get" '["git config --global --get core.hooksPath"]' allow
   check_permission "$mode: permissão: linha encadeada" \
     '["git status --short", "git commit --allow-empty -m teste --no-verify"]' deny
+  if [[ $(permission edit "[\"$project/.git/config\"]") == deny ]]; then
+    ok "$mode: edit .git/config negado"
+  else
+    bad "$mode: edit .git/config negado" "esperava deny para edit em .git/config"
+  fi
 
   # Projeto B: sem .fabrica/producao.txt, o mesmo comando passa. A instância do
   # plugin da localização de B é quem avalia, então nada do projeto A vaza.
