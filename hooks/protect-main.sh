@@ -14,11 +14,37 @@
 #   Claude Code:  .tool_input.command          -> hookSpecificOutput
 #                 .tool_input.file_path        -> hookSpecificOutput
 #   Antigravity:  .toolCall.args.CommandLine   -> {decision, reason}
+#                 .toolCall.args.Path | TargetFile | AbsolutePath -> {decision, reason}
+#
+# Falha fechada (NAT-P0.1): sem jq, sem git, entrada vazia, JSON inválido, ou
+# ferramenta coberta sem o campo de comando/caminho esperado não autorizam.
 
-input=$(cat)
+block() {
+  echo "protect-main: $1 A operação foi recusada porque não foi possível avaliá-la." >&2
+  exit 2
+}
+
+command -v jq >/dev/null 2>&1 || block "O jq não está instalado."
+command -v git >/dev/null 2>&1 || block "O git não está instalado."
+
+input=$(cat) || block "Não consegui ler a entrada do hook."
+[[ -n ${input//[[:space:]]/} ]] || block "A entrada do hook está vazia."
+jq -e 'type == "object"' <<<"$input" >/dev/null 2>&1 || block "A entrada do hook não é um objeto JSON."
+
+eval "$(jq -r '
+  def s: if type == "string" then . else "" end;
+  def args: ((.toolCall.args? | objects) // (.tool_input? | objects) // {});
+  @sh "agy=\(has("toolCall"))",
+  @sh "tool=\(((.toolCall.name? // .tool_name? // "") | s))",
+  @sh "has_file=\(args | ((.file_path? // .Path? // .TargetFile? // .AbsolutePath?) | type == "string"))",
+  @sh "file=\((args | (.file_path // .Path // .TargetFile // .AbsolutePath // "") | s))",
+  @sh "has_cmd=\(args | ((.command? // .CommandLine?) | type == "string"))",
+  @sh "cmd=\((args | (.command // .CommandLine // "") | s))",
+  @sh "cwd_in=\(((.cwd? // "") | s))"
+' <<<"$input")" || block "Não consegui ler os campos da entrada."
 
 deny() {
-  if jq -e 'has("toolCall")' <<<"$input" >/dev/null 2>&1; then
+  if [[ $agy == true ]]; then
     jq -n --arg r "$1" '{decision: "deny", reason: $r}'
   else
     jq -n --arg r "$1" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}'
@@ -26,19 +52,29 @@ deny() {
   exit 0
 }
 
+# Ferramenta coberta sem o campo esperado (ex.: schema desconhecido) -> falha fechada.
+if [[ $has_file != true && $has_cmd != true ]]; then
+  case $tool in
+    Edit | Write | MultiEdit | Bash | run_command | write_file | edit_file | write_to_file | replace_file_content | multi_replace_file_content)
+      deny "O hook protect-main não reconheceu o campo de caminho ou de comando de $tool; a operação foi recusada porque não foi possível avaliá-la." ;;
+    "")
+      deny "O hook protect-main recebeu uma entrada sem ferramenta, caminho nem comando; a operação foi recusada porque não foi possível avaliá-la." ;;
+  esac
+  exit 0
+fi
+
 # Mesmo destino de scripts/setup-githooks.sh, ou o que o job grava em
 # FABRICA_GITHOOKS_DEST (SPEC-107, CA25).
 dest="${FABRICA_GITHOOKS_DEST:-${XDG_CONFIG_HOME:-$HOME/.config}/fabrica/githooks}"
 
-# Edit, Write e MultiEdit: o caminho é resolvido a partir do cwd da entrada
-# (relativo, .. e links simbólicos; o trecho que não existe fica como está) e
-# comparado com os arquivos que o git lê como configuração e com a pasta dos
-# hooks. A checagem de "hooks não instalados", mais abaixo, só vale no Bash.
-file=$(jq -r '.tool_input.file_path // ""' <<<"$input")
-if [[ -n $file ]]; then
+# Edit, Write, MultiEdit e ferramentas de arquivo do agy: o caminho é resolvido
+# a partir do cwd da entrada (relativo, .. e links simbólicos; o trecho que não
+# existe fica como está) e comparado com os arquivos que o git lê como
+# configuração e com a pasta dos hooks.
+if [[ $has_file == true ]]; then
+  [[ -n $file ]] || deny "O hook protect-main recebeu um caminho vazio para $tool; a operação foi recusada."
   if [[ $file != /* ]]; then
-    cwd=$(jq -r '.cwd // ""' <<<"$input")
-    file="${cwd:-$PWD}/$file"
+    file="${cwd_in:-$PWD}/$file"
   fi
   path=$(realpath -m -- "$file" 2>/dev/null) || path=$file
   config_msg="Este arquivo é a configuração do git; editá-lo pode desligar os hooks que protegem a main. Se for intencional, edite você mesmo no terminal."
@@ -56,7 +92,6 @@ if [[ -n $file ]]; then
   exit 0
 fi
 
-cmd=$(jq -r '.tool_input.command // .toolCall.args.CommandLine // ""' <<<"$input")
 [[ -n $cmd ]] || exit 0
 
 disable() {
@@ -77,24 +112,52 @@ flat=${cmd//$'\\\n'/ }
 # commit seguido de uma opção curta com n (-n, -nm, -an) no mesmo trecho,
 # até ; & | ou o fim da linha.
 grep -Eq 'commit[^;&|]*[[:space:]]-[[:alnum:]]*n' <<<"$flat" && disable "commit -n"
-[[ ${cmd,,} == *hookspath* ]] && disable "core.hooksPath"
-[[ $cmd == *GIT_CONFIG* ]] && disable "variável GIT_CONFIG*"
+
+# Checa por trecho (separado por ; & | \n) para não bloquear consultas
+# legítimas (ex.: git config --get, grep, ls), mantendo o bloqueio quando um
+# trecho de escrita é encadeado.
+segment_is_readonly_query() {
+  local seg="$1"
+  # Redirecionamento no trecho impede tratar como somente leitura.
+  [[ $seg == *'>'* ]] && return 1
+  # Remove espaços iniciais.
+  seg="${seg#"${seg%%[![:space:]]*}"}"
+  case $seg in
+    "grep "* | "rg "* | "git grep "* | "ls "* | "stat "* | "readlink "* | "realpath "* | "cat "* | "head "* | "tail "* | "wc "* | "file "*)
+      return 0 ;;
+  esac
+  # git config com --get / --get-all / --get-regexp / --get-urlmatch / --list / -l
+  # e sem --unset / --replace-all / --add / = / -c.
+  if [[ $seg =~ ^git[[:space:]]+config([[:space:]]|$) ]] &&
+    [[ $seg =~ [[:space:]](--get|--get-all|--get-regexp|--get-urlmatch|--list|-l)([[:space:]]|$) ]] &&
+    [[ $seg != *=* ]] &&
+    ! [[ $seg =~ [[:space:]](--unset|--unset-all|--replace-all|--add)([[:space:]]|$) ]]; then
+    return 0
+  fi
+  return 1
+}
+
+if [[ ${cmd,,} == *hookspath* ]]; then
+  while IFS= read -r seg; do
+    [[ ${seg,,} == *hookspath* ]] || continue
+    segment_is_readonly_query "$seg" || disable "core.hooksPath"
+  done < <(printf '%s\n' "${flat//[;&|]/$'\n'}")
+fi
+
+[[ $cmd =~ (^|[^[:alnum:]_])GIT_CONFIG[[:alnum:]_]*= ]] && disable "variável GIT_CONFIG*"
 [[ $cmd =~ (^|[^[:alnum:]_])(HOME|XDG_CONFIG_HOME)= ]] && disable "troca do ${BASH_REMATCH[2]}"
-[[ $cmd == *fabrica/githooks* ]] && disable "mexe na pasta dos hooks"
+
+if [[ $cmd == *fabrica/githooks* ]]; then
+  while IFS= read -r seg; do
+    [[ $seg == *fabrica/githooks* ]] || continue
+    segment_is_readonly_query "$seg" || disable "mexe na pasta dos hooks"
+  done < <(printf '%s\n' "${flat//[;&|]/$'\n'}")
+fi
+
 [[ $cmd == *FABRICA_GITHOOKS_DEST* ]] && disable "variável FABRICA_GITHOOKS_DEST"
 
 # SPEC-262, CA15: o `store reconcile` do review-result.py abandona uma reserva
-# aberta e é decisão do usuário. É uma camada defensiva, NÃO uma prova de
-# autoridade humana: a fábrica não distingue o usuário do agente (mesma conta,
-# mesmo UID), e uma variável, uma cópia do script ou um `python3 -c` contornam
-# esta checagem de texto. Ela só barra o caminho óbvio, no mesmo trecho
-# (até ; & | ou o fim da linha): review-result, `store` e `reconcile`, com
-# qualquer caminho, espaços ou aspas. Falso positivo raro é aceito.
-# O pré-filtro em bash puro só passa ao grep o comando que contém os três
-# literais da expressão (review-result, store e reconcile). Todo trecho que a
-# expressão casa contém os três, então o pré-filtro não muda nenhuma decisão:
-# só evita o processo grep e a here-string nos comandos sem relação, como o de
-# 40 KB do teste de tempo do CA6.
+# aberta e é decisão do usuário. Ver comentário histórico: camada defensiva.
 if [[ $flat == *review-result* && $flat == *store* && $flat == *reconcile* ]] &&
   grep -Eq "review-result[^;&|]*[[:space:]'\"]store[[:space:]'\"]([^;&|]*[[:space:]'\"])?reconcile([[:space:]'\"=]|$)" <<<"$flat"; then
   deny "O store reconcile abandona uma reserva e é decisão sua, não do agente. Rode você mesmo no terminal (com ! no Claude Code)."

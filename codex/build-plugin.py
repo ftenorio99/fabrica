@@ -45,6 +45,7 @@ NATIVE_FILES = (
     "hooks/hooks.json",
     "hooks/protect-main.sh",
     "hooks/protect-production.sh",
+    "hooks/protect-worktree.sh",
     "hooks/session-start.sh",
     "opencode/server.ts",
 )
