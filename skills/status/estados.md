@@ -37,7 +37,7 @@ A **spec da issue** e a **branch da issue** vêm de um destes comentários, nest
 
 Toda etapa e todo comando que lê a spec, a branch ou o PR de uma issue usa esta regra.
 
-A branch da issue vive na **worktree da issue**, `<clone>/.worktrees/<nº>`, criada pela primeira etapa que precisa dela e removida depois do PR fechado pelo `scripts/issue-worktree.sh` ([ADR 0014](../../docs/adr/0014-uma-worktree-por-issue.md)). As etapas trabalham nela e nunca trocam a branch do clone principal.
+A branch da issue vive na **worktree da issue**, `<clone>/.worktrees/<nº>`. A primeira etapa que precisa dela usa `ensure` do `scripts/issue-worktree.sh`, e as seguintes retomam a worktree registrada. O fechamento do PR mantém a worktree e a branch local disponíveis ([ADR 0014](../../docs/adr/0014-uma-worktree-por-issue.md)). As etapas trabalham nela e nunca trocam a branch do clone principal.
 
 | # | Condição | Estado | Quem age | Próximo passo |
 |---|---|---|---|---|
@@ -55,9 +55,9 @@ A branch da issue vive na **worktree da issue**, `<clone>/.worktrees/<nº>`, cri
 | 10 | PR aberto com CI falhando | CI vermelho | agente | `/fabrica:revisar <nº>` |
 | 11 | PR aberto com review `CHANGES_REQUESTED` ou com pedido novo no PR. Com a conta do usuário, o caminho é o comentário: o GitHub não deixa o autor pedir mudanças no próprio PR; a review vale para PR aberto por outra conta, como um bot | Ajustes do PR pedidos | agente | `/fabrica:revisar <nº>` |
 | 12 | PR aberto sem `pronto-revisao` ou com head disponível sem parecer para esse SHA | Em revisão automática | agente | `/fabrica:revisar <nº>` (se não houver `em-andamento` recente) |
-| 13 | PR aberto com `pronto-revisao`, após as verificações anteriores | PR para revisar | usuário | Revisar o PR e fazer o merge com squash. |
+| 13 | PR aberto inequivocamente associado, com `pronto-revisao` e parecer para o head atual, após as verificações anteriores | PR para revisar | usuário | Revisar o PR e fazer o merge com squash. |
 
-No dispatcher (job do GitHub Actions), a linha 10 não vale: o token do job não lê o CI do PR ([SPEC-107](https://github.com/ftenorio99/fabrica/blob/2072908262daafdaa8a609c4d7b4b3b66dd09e58/specs/SPEC-107.md), CA28 e CA29). Um PR com CI vermelho cai na linha 12 ou 13 para o dispatcher. O `/fabrica:status` local continua aplicando a linha 10.
+**Histórico do dispatcher:** a coleta legada omitia o head e o CI do PR. A linha 10 não se aplicava ao job e a linha 13 aceitava a label na ausência do campo de head. Veja a [SPEC-107](https://github.com/ftenorio99/fabrica/blob/2072908262daafdaa8a609c4d7b4b3b66dd09e58/specs/SPEC-107.md), CA28 e CA29.
 
 Uma issue com `agente` que não cai em nenhuma linha (por exemplo, o PR da branch já mergeado com a issue aberta, ou PR fechado sem merge) é estado do usuário: linha `-`. O dispatcher não age nela, e o `/fabrica:status` mostra o alerta. O PR fechado sem merge com a issue ainda aberta também gera a [inconsistência](#inconsistências) `pr-fechado-sem-merge`.
 
@@ -117,6 +117,8 @@ O estado sai do comentário de ação `<!-- fabrica:acao etapa=lancamento -->` m
 
 ## Inconsistências
 Sinalize como alerta, sem tentar corrigir:
+- `pr-associacao-ambigua`: dois ou mais PRs abertos da branch no próprio repositório, ou vários encerrados sem um único aberto. Um único aberto tem precedência sobre o histórico encerrado. Informe os números e espere o mantenedor resolver a associação.
+- `pr-consulta-inconclusiva`: consulta de PR com falha, resposta inválida, lista que atingiu o limite de 100 itens ou head indisponível. Informe estado desconhecido e pare o avanço. Só uma consulta completa pode confirmar ausência de PR.
 - `spec-aprovada` sem spec da issue (nem comentário de spec, nem triagem com atalho), ou marcador de spec sem a branch que ele cita. No atalho, a branch só nasce no `/fabrica:implementar`, e a falta dela antes disso não é inconsistência.
 - `pronto-revisao` sem PR aberto.
 - `acao-externa` sem comentário de ação, com um comentário de ação sem itens de checklist ou com uma etapa no marcador fora de `implementar` e `revisar` (saídas `sem-comentario`, `sem-itens` e `etapa-invalida` do `acao-status.py`). Na issue de runbook, valem as inconsistências da seção [Lançamento](#lançamento).
