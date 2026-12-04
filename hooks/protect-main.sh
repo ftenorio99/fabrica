@@ -63,9 +63,22 @@ if [[ $has_file != true && $has_cmd != true ]]; then
   exit 0
 fi
 
+# Expande "~" e "~/..." para $HOME sem usar eval.
+expand_tilde() {
+  local p="$1"
+  if [[ $p == "~" ]]; then
+    printf '%s\n' "$HOME"
+  elif [[ $p == "~/"* ]]; then
+    printf '%s\n' "$HOME/${p#"~/"}"
+  else
+    printf '%s\n' "$p"
+  fi
+}
+
 # Mesmo destino de scripts/setup-githooks.sh, ou o que o job grava em
 # FABRICA_GITHOOKS_DEST (SPEC-107, CA25).
-dest="${FABRICA_GITHOOKS_DEST:-${XDG_CONFIG_HOME:-$HOME/.config}/fabrica/githooks}"
+dest=$(expand_tilde "${FABRICA_GITHOOKS_DEST:-${XDG_CONFIG_HOME:-$HOME/.config}/fabrica/githooks}")
+rdest=$(realpath -m -- "$dest" 2>/dev/null) || rdest=$dest
 
 # Edit, Write, MultiEdit e ferramentas de arquivo do agy: o caminho é resolvido
 # a partir do cwd da entrada (relativo, .. e links simbólicos; o trecho que não
@@ -73,6 +86,11 @@ dest="${FABRICA_GITHOOKS_DEST:-${XDG_CONFIG_HOME:-$HOME/.config}/fabrica/githook
 # configuração e com a pasta dos hooks.
 if [[ $has_file == true ]]; then
   [[ -n $file ]] || deny "O hook protect-main recebeu um caminho vazio para $tool; a operação foi recusada."
+  if [[ $file == "~"* && $file != "~" && $file != "~/"* ]]; then
+    deny "O hook protect-main não conseguiu resolver o caminho '$file'; a operação foi recusada."
+  fi
+  file=$(expand_tilde "$file")
+  [[ -n $cwd_in ]] && cwd_in=$(expand_tilde "$cwd_in")
   if [[ $file != /* ]]; then
     file="${cwd_in:-$PWD}/$file"
   fi
@@ -83,11 +101,10 @@ if [[ $has_file == true ]]; then
       deny "$config_msg" ;;
   esac
   protected=("$HOME/.gitconfig" "${XDG_CONFIG_HOME:-$HOME/.config}/git/config")
-  [[ -n ${GIT_CONFIG_GLOBAL:-} ]] && protected+=("$GIT_CONFIG_GLOBAL")
+  [[ -n ${GIT_CONFIG_GLOBAL:-} ]] && protected+=("$(expand_tilde "$GIT_CONFIG_GLOBAL")")
   for p in "${protected[@]}"; do
     [[ $path == "$(realpath -m -- "$p" 2>/dev/null)" ]] && deny "$config_msg"
   done
-  rdest=$(realpath -m -- "$dest" 2>/dev/null) || rdest=$dest
   [[ $path == "$rdest" || $path == "$rdest"/* ]] && deny "$config_msg"
   exit 0
 fi
@@ -99,7 +116,13 @@ disable() {
 }
 
 # Sem os hooks instalados, a main fica sem proteção: bloqueia na dúvida.
-if [[ "$(git config --global --get core.hooksPath 2>/dev/null)" != "$dest" && $cmd =~ commit|push ]]; then
+# Normaliza ~/, barras finais e symlinks de core.hooksPath antes de comparar.
+hooks_path=$(git config --global --get core.hooksPath 2>/dev/null || true)
+if [[ -n $hooks_path ]]; then
+  hooks_path=$(expand_tilde "$hooks_path")
+  hooks_path=$(realpath -m -- "$hooks_path" 2>/dev/null) || hooks_path=""
+fi
+if [[ $hooks_path != "$rdest" && $cmd =~ commit|push ]]; then
   deny "Os hooks do git que protegem a main não estão instalados. Rode /fabrica:setup e repita o comando."
 fi
 
@@ -116,10 +139,15 @@ grep -Eq 'commit[^;&|]*[[:space:]]-[[:alnum:]]*n' <<<"$flat" && disable "commit 
 # Checa por trecho (separado por ; & | \n) para não bloquear consultas
 # legítimas (ex.: git config --get, grep, ls), mantendo o bloqueio quando um
 # trecho de escrita é encadeado.
+# Limites da proteção textual (sem parser universal de shell):
+# - Redirecionamentos (>), substituições de comando ($(...) e `...`) e
+#   substituições de processo (<(...)) impedem tratar o trecho como somente
+#   leitura, mesmo dentro de aspas, para evitar execução oculta.
+# - O separador [;&|] pode quebrar expressões literais com "|" (ex.: grep -E).
 segment_is_readonly_query() {
   local seg="$1"
-  # Redirecionamento no trecho impede tratar como somente leitura.
-  [[ $seg == *'>'* ]] && return 1
+  # Redirecionamento, substituição de comando ou de processo impede tratar como somente leitura.
+  [[ $seg == *'>'* || $seg == *'$('* || $seg == *'`'* || $seg == *'<('* ]] && return 1
   # Remove espaços iniciais.
   seg="${seg#"${seg%%[![:space:]]*}"}"
   case $seg in
@@ -127,11 +155,11 @@ segment_is_readonly_query() {
       return 0 ;;
   esac
   # git config com --get / --get-all / --get-regexp / --get-urlmatch / --list / -l
-  # e sem --unset / --replace-all / --add / = / -c.
+  # e sem --unset / --replace-all / --add / --edit / -e / --set* / --*-section / = / -c.
   if [[ $seg =~ ^git[[:space:]]+config([[:space:]]|$) ]] &&
     [[ $seg =~ [[:space:]](--get|--get-all|--get-regexp|--get-urlmatch|--list|-l)([[:space:]]|$) ]] &&
     [[ $seg != *=* ]] &&
-    ! [[ $seg =~ [[:space:]](--unset|--unset-all|--replace-all|--add)([[:space:]]|$) ]]; then
+    ! [[ $seg =~ [[:space:]](--unset|--unset-all|--replace-all|--add|--edit|-e|--set|--set-all|--rename-section|--remove-section|-c)([[:space:]]|$) ]]; then
     return 0
   fi
   return 1

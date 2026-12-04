@@ -589,6 +589,40 @@ printf '%s' '{"tool_input":{"command":"git commit --no-verify"}}' | PATH="$tmp/n
 [[ $? -eq 2 ]]
 result $? P01 "fail-closed: sem jq no PATH sai com código 2"
 
+# NAT-P0.4: expansão de ~/, normalização de core.hooksPath e endurecimento de consultas de leitura.
+fcheck deny NATP0 "til em ~/.gitconfig é negado sem eval" Write "~/.gitconfig"
+fcheck deny NATP0 "til em ~/.config/fabrica/githooks/pre-commit é negado" Write "~/.config/fabrica/githooks/pre-commit"
+out=$(jq -n --arg f "~outro/.gitconfig" --arg d "$R" '{tool_name:"Write",tool_input:{file_path:$f},cwd:$d}' | bash "$hook" 2>&1)
+[[ $(jq -r '.hookSpecificOutput.permissionDecision // ""' <<<"$out" 2>/dev/null) == deny ]]
+result $? NATP0 "deny: til desconhecido ~outro/.gitconfig é negado"
+fcheck allow NATP0 "til em ~/projeto/app.ts é permitido" Write "~/projeto/app.ts"
+
+norm_home="$tmp/norm-home"
+mkdir -p "$norm_home/.config/fabrica/githooks" "$norm_home/real-hooks"
+ln -s "$norm_home/.config/fabrica/githooks" "$norm_home/link-hooks"
+for hp in "~/.config/fabrica/githooks" "~/.config/fabrica/githooks/" "$norm_home/.config/fabrica/githooks/" "$norm_home/link-hooks"; do
+  GIT_CONFIG_GLOBAL="$norm_home/.gitconfig" git config --file "$norm_home/.gitconfig" core.hooksPath "$hp"
+  [[ $(dec 'git commit -m x' HOME="$norm_home" GIT_CONFIG_GLOBAL="$norm_home/.gitconfig") == allow ]]
+  result $? NATP0 "core.hooksPath normalizado ($hp): commit passa"
+done
+
+for c in \
+  'ls $(git config --global core.hooksPath /tmp/x)' \
+  'grep x $(rm -rf ~/.config/fabrica/githooks)' \
+  'ls `rm -rf ~/.config/fabrica/githooks`' \
+  'grep x <(rm -rf ~/.config/fabrica/githooks)' \
+  'git config --global --get core.hooksPath -c core.hooksPath=/tmp/x' \
+  'git config --global --get core.hooksPath --edit'; do
+  check deny "$c" "" NATP0
+done
+for c in \
+  'cat ~/.config/fabrica/githooks/pre-commit' \
+  'stat ~/.config/fabrica/githooks/pre-commit' \
+  'readlink -f ~/.config/fabrica/githooks' \
+  'git config --global --get-all core.hooksPath'; do
+  check allow "$c" "" NATP0
+done
+
 # Tempo: comando de 40 KB. Uma execução de aquecimento é descartada e vale a
 # mediana de 5, para um pico isolado da máquina não reprovar o caso (#49).
 big="git commit -m \"$(head -c 40000 /dev/zero | tr '\0' a)\""

@@ -532,6 +532,21 @@ run_mode() {
   else
     bad "$mode: edit .git/config negado" "esperava deny para edit em .git/config"
   fi
+  if [[ $(permission edit '[]') == deny ]]; then
+    ok "$mode: edit resources vazio negado"
+  else
+    bad "$mode: edit resources vazio negado" "esperava deny para edit com resources vazio"
+  fi
+  if [[ $(permission edit '["~/.gitconfig"]') == deny ]]; then
+    ok "$mode: edit ~/.gitconfig negado"
+  else
+    bad "$mode: edit ~/.gitconfig negado" "esperava deny para edit em ~/.gitconfig"
+  fi
+  if [[ $(permission edit "[\"$project/src/app.ts\"]") == allow ]]; then
+    ok "$mode: edit legítimo permitido"
+  else
+    bad "$mode: edit legítimo permitido" "esperava allow para edit em arquivo do projeto"
+  fi
 
   # Projeto B: sem .fabrica/producao.txt, o mesmo comando passa. A instância do
   # plugin da localização de B é quem avalia, então nada do projeto A vaza.
@@ -631,7 +646,7 @@ run_mode() {
     {
       [[ -n $new_log ]] && grep -a '\[fabrica\]' <<<"$new_log"
       grep -a '\[fabrica\]' "$server_out" 2>/dev/null
-    } | grep -av '\[fabrica\] shell negado (' | head -3 | tr '\n' ' '
+    } | grep -avE '\[fabrica\] (shell negado \(|edit negado:)' | head -3 | tr '\n' ' '
   )"
   if [[ -z $unexpected ]]; then
     ok "$mode: log"

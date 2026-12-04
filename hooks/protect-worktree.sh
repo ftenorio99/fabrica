@@ -34,7 +34,7 @@ eval "$(jq -r '
   @sh "has_file=\(args | ((.file_path? // .Path? // .TargetFile? // .AbsolutePath?) | type == "string"))",
   @sh "file=\((args | (.file_path // .Path // .TargetFile // .AbsolutePath // "") | s))",
   @sh "cwd_in=\(((.cwd? // "") | s))",
-  @sh "ws_in=\(((.workspacePaths[0]? // "") | s))",
+  @sh "ws_in=\(((.workspacePaths // [] | map(select(type == "string" and length > 0)) | .[0]? // "") | s))",
   @sh "art_in=\(((.artifactDirectoryPath? // "") | s))"
 ' <<<"$input")" || block "Não consegui ler os campos da entrada."
 
@@ -56,13 +56,41 @@ if [[ $has_file != true ]]; then
 fi
 
 [[ -n $file ]] || deny "O hook protect-worktree recebeu um caminho vazio para ${tool:-entrada}; a operação foi recusada."
+if [[ $file == "~"* && $file != "~" && $file != "~/"* ]]; then
+  deny "O hook protect-worktree não conseguiu resolver o caminho '$file'; a operação foi recusada."
+fi
+
+# Expande "~" e "~/..." para $HOME sem usar eval.
+expand_tilde() {
+  local p="$1"
+  if [[ $p == "~" ]]; then
+    printf '%s\n' "$HOME"
+  elif [[ $p == "~/"* ]]; then
+    printf '%s\n' "$HOME/${p#"~/"}"
+  else
+    printf '%s\n' "$p"
+  fi
+}
+
+[[ -n $cwd_in ]] && cwd_in=$(expand_tilde "$cwd_in")
+[[ -n $ws_in ]] && ws_in=$(expand_tilde "$ws_in")
+[[ -n $art_in ]] && art_in=$(expand_tilde "$art_in")
+proj_in=""
+[[ -n ${CLAUDE_PROJECT_DIR:-} ]] && proj_in=$(expand_tilde "$CLAUDE_PROJECT_DIR")
 
 # Raiz da sessão: prioriza âncoras de sessão (CLAUDE_PROJECT_DIR,
-# workspacePaths[0]) sobre o cwd mutável da ferramenta.
-session_dir="${CLAUDE_PROJECT_DIR:-${ws_in:-${cwd_in:-$PWD}}}"
+# workspacePaths) sobre o cwd mutável da ferramenta, caindo para o próximo
+# diretório existente se a âncora for ausente ou inválida.
+session_dir=""
+for cand in "$proj_in" "$ws_in" "$cwd_in" "$PWD"; do
+  [[ -n $cand && -d $cand ]] || continue
+  session_dir="$cand"
+  break
+done
+[[ -n $session_dir ]] || deny "Não foi possível determinar um diretório de sessão válido."
 
 # Resolve o caminho alvo a partir do cwd da ferramenta (ou da sessão).
-target="$file"
+target=$(expand_tilde "$file")
 if [[ $target != /* ]]; then
   target="${cwd_in:-$session_dir}/$target"
 fi
@@ -73,6 +101,7 @@ is_allowed_temp() {
   local p="$1" d rd
   for d in "${FABRICA_TMP_DIR:-}" "$art_in" "${TMPDIR:-}"; do
     [[ -n $d ]] || continue
+    d=$(expand_tilde "$d")
     rd=$(realpath -m -- "$d" 2>/dev/null) || continue
     case $rd in
       "" | "/" | "/tmp" | "/var/tmp") continue ;;

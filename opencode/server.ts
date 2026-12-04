@@ -226,6 +226,13 @@ export function runHookScript(root: string, script: string, command: string, cwd
   return runHookPayload(root, script, { tool_name: "Bash", tool_input: { command }, cwd })
 }
 
+// Expande "~" e "~/..." para a pasta pessoal sem usar eval.
+export function expandTilde(path: string, home: string): string {
+  if (path === "~") return home
+  if (path.startsWith("~/")) return join(home, path.slice(2))
+  return path
+}
+
 // Caminho canônico: resolve links simbólicos do ponto mais próximo que existe,
 // para que um link para ~/.claude não escape da checagem. O resto, que ainda
 // não existe, é anexado como está.
@@ -263,10 +270,11 @@ export function claudeGuard(
   }
   if (action === "edit") {
     const realClaudeDir = canonicalPath(claudeDir)
+    const resolvedCwd = canonicalPath(expandTilde(cwd, home))
     const inside = (item: string) => {
-      const path = item.startsWith("~/") ? join(home, item.slice(2)) : item
+      const path = expandTilde(item, home)
       // Caminho relativo vale a partir do diretório do projeto.
-      const full = canonicalPath(isAbsolute(path) ? path : resolve(cwd, path))
+      const full = canonicalPath(isAbsolute(path) ? path : resolve(resolvedCwd, path))
       return full === realClaudeDir || full.startsWith(realClaudeDir + "/")
     }
     return items.some(inside) ? CLAUDE_GUARD_MESSAGE : undefined
@@ -276,12 +284,14 @@ export function claudeGuard(
 
 // Os três passos de uma linha de shell, na ordem, parando na primeira negativa.
 export function evaluateShell(root: string, line: string, cwd: string, guard: boolean): HookResult {
+  const home = homedir()
+  const resolvedCwd = canonicalPath(expandTilde(cwd, home))
   for (const script of PROTECTION_SCRIPTS) {
-    const result = runHookScript(root, script, line, cwd)
+    const result = runHookScript(root, script, line, resolvedCwd)
     if (result.deny) return result
   }
   if (guard) {
-    const message = claudeGuard("shell", [line], homedir())
+    const message = claudeGuard("shell", [line], home, resolvedCwd)
     if (message) return { deny: true, reason: message }
   }
   return { deny: false }
@@ -289,18 +299,46 @@ export function evaluateShell(root: string, line: string, cwd: string, guard: bo
 
 // Proteção de ferramentas de arquivo: canonicaliza caminhos (evita escape por
 // symlink), aplica protect-main.sh e protect-worktree.sh e depois claudeGuard.
-export function evaluateEdit(root: string, resources: string[], cwd: string, guard: boolean): HookResult {
+// Falha fechada quando resources está vazio, ausente ou inválido.
+export function evaluateEdit(root: string, resources: unknown, cwd: string, guard: boolean): HookResult {
+  if (!Array.isArray(resources) || resources.length === 0) {
+    return {
+      deny: true,
+      reason: `${LOG_PREFIX} edit sem recursos válidos; a operação foi recusada por segurança.`,
+    }
+  }
+  if (typeof cwd !== "string" || cwd.trim().length === 0) {
+    return {
+      deny: true,
+      reason: `${LOG_PREFIX} edit sem diretório de trabalho válido; a operação foi recusada por segurança.`,
+    }
+  }
   const home = homedir()
+  const resolvedCwd = canonicalPath(expandTilde(cwd, home))
+  const validResources: string[] = []
   for (const item of resources) {
-    const expanded = item.startsWith("~/") ? join(home, item.slice(2)) : item
-    const full = canonicalPath(isAbsolute(expanded) ? expanded : resolve(cwd, expanded))
+    if (typeof item !== "string" || item.trim().length === 0) {
+      return {
+        deny: true,
+        reason: `${LOG_PREFIX} edit com recurso inválido ou vazio; a operação foi recusada por segurança.`,
+      }
+    }
+    if (item.startsWith("~") && item !== "~" && !item.startsWith("~/")) {
+      return {
+        deny: true,
+        reason: `${LOG_PREFIX} edit com caminho de usuário desconhecido (${item}); a operação foi recusada por segurança.`,
+      }
+    }
+    const expanded = expandTilde(item, home)
+    const full = canonicalPath(isAbsolute(expanded) ? expanded : resolve(resolvedCwd, expanded))
+    validResources.push(full)
     for (const script of EDIT_PROTECTION_SCRIPTS) {
-      const result = runHookPayload(root, script, { tool_name: "Edit", tool_input: { file_path: full }, cwd })
+      const result = runHookPayload(root, script, { tool_name: "Edit", tool_input: { file_path: full }, cwd: resolvedCwd })
       if (result.deny) return result
     }
   }
   if (guard) {
-    const message = claudeGuard("edit", resources, home, cwd)
+    const message = claudeGuard("edit", validResources, home, resolvedCwd)
     if (message) return { deny: true, reason: message }
   }
   return { deny: false }
@@ -330,7 +368,7 @@ export function hooksInstalled(home: string = homedir()): boolean {
   // Mesmo destino do scripts/setup-githooks.sh: ${XDG_CONFIG_HOME:-$HOME/.config}.
   const xdg = process.env.XDG_CONFIG_HOME
   const configDir = xdg && isAbsolute(xdg) ? xdg : join(home, ".config")
-  const expected = join(configDir, "fabrica", "githooks")
+  const expected = canonicalPath(join(configDir, "fabrica", "githooks"))
   const result = spawnSync("git", ["config", "--global", "--get", "core.hooksPath"], {
     encoding: "utf8",
     timeout: 5000,
@@ -348,8 +386,8 @@ export function hooksInstalled(home: string = homedir()): boolean {
   }
   let value = (result.stdout ?? "").trim()
   if (!value) return false
-  if (value === "~" || value.startsWith("~/")) value = join(home, value.slice(1))
-  return resolve(value) === expected
+  value = expandTilde(value, home)
+  return canonicalPath(value) === expected
 }
 
 export default Plugin.define({
@@ -484,11 +522,12 @@ export default Plugin.define({
               console.error(`${LOG_PREFIX} shell negado (${origin}): ${line} | motivo: ${result.reason}`)
             }
           } else if (event?.action === "edit") {
-            const result = evaluateEdit(root, resources, cwd, guard)
+            const result = evaluateEdit(root, event?.resources, cwd, guard)
             if (result.deny) {
               event.effect = "deny"
               event.message = result.reason
-              console.error(`${LOG_PREFIX} edit negado: ${resources.join(", ")} | motivo: ${result.reason}`)
+              const desc = Array.isArray(event?.resources) ? event.resources.map(String).join(", ") : String(event?.resources)
+              console.error(`${LOG_PREFIX} edit negado: ${desc} | motivo: ${result.reason}`)
             }
           }
         } catch (error) {

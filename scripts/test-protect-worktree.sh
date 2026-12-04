@@ -148,6 +148,36 @@ rc=$?
 (( rc == 2 ))
 result $? FAIL "sem jq bloqueia (rc=$rc)"
 
+# NAT-P0.4: expansão de ~/ sem eval e fallback de workspacePaths.
+mkdir -p "$HOME/wt-link-parent"
+ln -s "$WT7" "$HOME/wt7-tilde"
+check allow TILDE "~/wt7-tilde/novo.txt dentro da wt7 via ~/" Write "~/wt7-tilde/novo.txt" "$WT7"
+check deny TILDE "~/fora.txt fora da wt7 via ~/" Write "~/fora.txt" "$WT7"
+check deny TILDE "~outro/fora.txt é negado (usuário desconhecido)" Write "~outro/fora.txt" "$WT7"
+
+# workspacePaths com primeiro item vazio ou inexistente cai para o próximo válido (ou cwd).
+out=$(jq -n --arg f "$R/app.txt" --arg w "$WT7" --arg c "$R" \
+  '{hookEventName:"PreToolUse",cwd:$c,workspacePaths:["",$w],toolCall:{name:"write_file",args:{Path:$f}}}' |
+  bash "$hook" 2>"$tmp/stderr")
+[[ $(jq -r '.decision // ""' <<<"$out" 2>/dev/null) == deny ]]
+result $? TILDE "workspacePaths: pula entrada vazia e usa wt7 válida (nega principal)"
+
+out=$(jq -n --arg f "$R/app.txt" --arg c "$WT7" \
+  '{hookEventName:"PreToolUse",cwd:$c,workspacePaths:["/caminho/inexistente/123"],toolCall:{name:"write_file",args:{Path:$f}}}' |
+  bash "$hook" 2>"$tmp/stderr")
+[[ $(jq -r '.decision // ""' <<<"$out" 2>/dev/null) == deny ]]
+result $? TILDE "workspacePaths inexistente cai para cwd=wt7 e nega escrita no principal"
+
+out=$(jq -n --arg f "$WT7/ok.txt" --arg c "/caminho/inexistente/cwd" \
+  '{hookEventName:"PreToolUse",cwd:$c,workspacePaths:["/caminho/inexistente/ws"],toolCall:{name:"write_file",args:{Path:$f}}}' |
+  cd "$tmp/nojq" && bash "$hook" 2>"$tmp/stderr")
+# Note: $PWD exists ($tmp/nojq, not a git repo), so test fail-closed when cwd & ws are invalid and PWD is also unavailable? Wait: PWD always exists in bash, so test with CLAUDE_PROJECT_DIR=~/wt7-tilde
+out=$(jq -n --arg f "$R/app.txt" --arg c "$R" \
+  '{tool_name:"Write",tool_input:{file_path:$f},cwd:$c}' |
+  CLAUDE_PROJECT_DIR="~/wt7-tilde" bash "$hook" 2>"$tmp/stderr")
+[[ $(jq -r '.hookSpecificOutput.permissionDecision // ""' <<<"$out" 2>/dev/null) == deny ]]
+result $? TILDE "CLAUDE_PROJECT_DIR com ~/ é expandido e nega escrita no principal"
+
 # Latência < 50ms (mediana de 5 execuções)
 p=$(jq -n --arg f "$WT7/src/app.ts" --arg c "$WT7" '{tool_name:"Write",tool_input:{file_path:$f},cwd:$c}')
 printf '%s' "$p" | bash "$hook" >/dev/null
