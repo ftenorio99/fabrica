@@ -8,9 +8,8 @@ Problemas que já apareceram no uso real e como resolver cada um.
 - **O que fazer:** abra o Claude Code no clone do repositório da issue, por exemplo `~/projetos/kairo`, e rode de novo. O `/fabrica:status` mostra o diretório de cada passo. Veja [Onde rodar cada comando](primeiros-passos.md#onde-rodar-cada-comando).
 
 ## "Esta skill só pode ser chamada por você"
-- **Sintoma:** você pede em texto livre "faça a spec da 12", e o Claude responde que não pode chamar a skill.
-- **Causa:** as skills que mudam algo têm `disable-model-invocation: true` e só rodam quando você digita o comando. Veja [Skills só por comando](principios.md#skills-só-por-comando).
-- **O que fazer:** digite o comando, por exemplo `/fabrica:spec 12`. O único que o Claude chama sozinho é o `/fabrica:status`.
+- **Sintoma:** o harness informa que uma skill está reservada ao comando explícito.
+- **O que fazer:** para uma das seis skills reservadas, digite o comando, por exemplo `/fabrica:setup`. Se acontecer com Revisar ou Avançar, confira a versão carregada e as permissões da ferramenta de skills da sessão. [Invocação de skills](principios.md#invocação-de-skills).
 
 ## A fábrica se comporta como na versão antiga
 - **Sintoma:** um PR da fábrica já foi mergeado, mas as skills ainda seguem as regras de antes.

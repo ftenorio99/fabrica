@@ -6,7 +6,7 @@ O plugin do Claude Code não muda: esta pasta é inerte para ele e nada em `~/.c
 
 | Recurso | No OpenCode |
 |---|---|
-| Skills | as 14, com ID `fabrica-<pasta>`; `autoinvoke: false` nas 11 com `disable-model-invocation: true` |
+| Skills | as 14, com ID `fabrica-<pasta>` e `autoinvoke: false` nas seis reservadas ao comando explícito |
 | Comandos | os 14 `/fabrica:<etapa>`, com o argumento no lugar de `$ARGUMENTS` |
 | Revisor | `fabrica/revisor`, subagente com o prompt do `agents/revisor.md`; não edita arquivos |
 | Proteções | `hooks/protect-main.sh`, `hooks/protect-production.sh` e o guarda-corpo do `~/.claude` e da statusline, com as mesmas mensagens |

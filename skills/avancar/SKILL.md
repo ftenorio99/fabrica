@@ -2,7 +2,6 @@
 name: avancar
 description: Avança uma issue no repositório atual até o próximo portão humano, rodando triagem, spec, implementação ou revisão na sessão do harness. Use quando quiser continuar o fluxo sem chamar cada etapa.
 argument-hint: "[número da issue]"
-disable-model-invocation: true
 disallowed-tools: AskUserQuestion
 ---
 
@@ -10,15 +9,17 @@ disallowed-tools: AskUserQuestion
 
 Issue: $ARGUMENTS
 
+Antes de avançar, leia [Autorização de operações](../etapas/regras.md#autorização-de-operações).
+
 ## 1. Escolher e ler
 - Confira o `gh` com `bash <diretório base desta skill>/../../scripts/check-gh.sh`. Use somente o repositório atual.
 - Com número, leia essa issue. Sem número, escolha uma issue aberta com `agente` cuja próxima etapa seja do agente. Prefira a mais perto do merge e, em empate, o menor número. Trabalhe em uma issue por execução.
 - Use a coleta e as regras de [Status](../status/SKILL.md#1-coletar) e [estados.md](../status/estados.md) para ler labels, comentários, branch, PR, CI e ações externas da issue. Se a leitura falhar, a issue estiver fora do fluxo, houver inconsistência ou `em-andamento` recente de uma execução legada, informe o motivo e pare.
 
 ## 2. Executar até o portão
-Leia o arquivo da etapa e execute suas instruções na sessão atual, com apenas o número da issue como argumento. Use modelo, esforço e ferramentas nativos da sessão. Quando a etapa encadear outra, siga o encadeamento e preserve suas evidências.
+Invoque a etapa pela ferramenta nativa de skills, com apenas o número da issue como argumento. No Claude Code, use `Skill` com o nome `fabrica:<etapa>` e o número em `args`. Em um harness sem invocação equivalente, carregue a instrução vinculada na tabela e execute-a na sessão atual. Preserve o modelo, o esforço e as evidências no encadeamento.
 
-| Próxima etapa em Status | Instruções |
+| Próxima etapa em Status | Skill |
 |---|---|
 | Triagem | [triagem](../triagem/SKILL.md) |
 | SPEC ou ajuste da SPEC | [spec](../spec/SKILL.md) |

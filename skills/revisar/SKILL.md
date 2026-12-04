@@ -2,7 +2,6 @@
 name: revisar
 description: Faz a revisão automática da branch de uma issue contra a spec com o subagente revisor, corrige os achados bloqueantes e importantes, abre o PR com a evidência de cada critério de aceite, espera o CI, atualiza a branch se a main avançou em arquivos do PR ou há conflito, e aplica pronto-revisao. Também trata os comentários do usuário no PR: corrige o que cabe na spec, escala o que muda a spec e responde no PR. Use depois de /fabrica:implementar, ou depois de comentar pedidos no PR.
 argument-hint: "<número da issue>"
-disable-model-invocation: true
 ---
 
 # Revisão automática e PR
@@ -12,6 +11,8 @@ Issue: #$ARGUMENTS
 A revisão automática é a primeira passada antes da revisão humana. Ela confere a mudança contra a spec, não contra o gosto de quem revisa. Esta skill **nunca faz merge**.
 
 **Regras comuns:** antes de seguir, leia [../etapas/regras.md](../etapas/regras.md) e aplique as regras dele com `<etapa>` = `revisar`: corpo por arquivo; plano B; label inexistente; marcador; linha de custo.
+
+Confira a [autorização de operações](../etapas/regras.md#autorização-de-operações) antes de escrever no GitHub.
 
 
 ## 1. Pré-requisitos
@@ -53,12 +54,12 @@ Guarde, para cada pedido, um trecho dele e o que foi feito: o commit da correç�
 ## 3. Rodada de revisão
 Use [Pesquisar](../pesquisar/SKILL.md) quando um achado depender de verificar uma restrição técnica ou uma fonte original. Compare a evidência com a SPEC aprovada.
 
-**Verificação pedida ao usuário:** a etapa pede ao usuário uma verificação que o agente não consegue fazer em dois casos: a verificação de integração num projeto sem CI (item 1 abaixo) e um CA de verificação manual fora do alcance do agente: ele depende do usuário, ou a tentativa de rodá-lo falhou com assinatura de ambiente (veja "CA manual fora do alcance" no passo 4).
+**Verificação pedida ao usuário:** peça ao usuário a verificação de integração quando tiver confirmado a ausência de CI aplicável (item 1 abaixo), ou a verificação de um CA manual fora do alcance do agente (passo 4).
 - **Pedido:** comente na issue, com o marcador `<!-- fabrica:revisar -->`, cada CA envolvido, o comando exato a rodar com `!` (ex.: `! make test && make e2e`) e o que conferir na saída. Peça ao usuário que responda **na issue** com o comando e a saída e depois rode `/fabrica:revisar <nº>`, sem tirar o `escalonado`: a retomada tira a label. Aplique `escalonado` e pare.
 - **Retomada:** se, depois do último comentário `<!-- fabrica:revisar -->` da issue com esse pedido, há uma resposta do usuário na issue com o resultado, remova `escalonado` e use a resposta como verificação manual de cada CA do pedido: passe ao revisor o comando e a saída que o usuário mostrou, e cite-os em "Verificações manuais" no PR. Se a resposta mostra falha, volte ao `/fabrica:implementar`. Sem resposta nova, a issue continua esperando o usuário: diga isso no chat e pare.
 
 **Verificação pendente para o CI** ([ADR 0011](../../docs/adr/0011-verificacao-de-integracao-na-etapa.md)): a verificação de integração roda na etapa. O CI é a reserva para quando o ambiente não a roda: se o `implementar` anotou comandos que o ambiente não roda, ou se o `make test` que você rodou falhou só com as assinaturas de ambiente, o CI do PR faz essa verificação antes do revisor:
-1. **Sem CI:** se nenhum workflow em `.github/workflows/` dispara em `pull_request`, não há quem verifique.
+1. **Ausência comprovada de CI aplicável:** siga "Determinar o CI aplicável" do passo 6 antes de usar este caminho.
    - **Primeira vez:** faça o "Pedido" da verificação pedida ao usuário, com os comandos que o ambiente não roda e a orientação do modo.
    - **Retomada:** siga a "Retomada" da verificação pedida ao usuário. Sem PR em rascunho e sem esperar CI, siga a partir do revisor.
 2. **PR em rascunho:** sem PR, abra-o já como rascunho (`gh pr create --draft --body-file <arquivo>`), com o corpo do passo 5 e os CAs que dependem da verificação que o ambiente não roda com ⏳ "aguardando o CI". Em "Para a sua revisão", liste a anotação de cada comando e a orientação do modo. Com PR, use-o e, se ele não estiver em rascunho, converta com `gh pr ready --undo`.
@@ -110,7 +111,7 @@ Um CA atendido na saída parcial só vale como evidência se aparecer de novo na
 
 ## 5. Abrir o PR
 - Antes de publicar, confirme o alcance da autorização e a [aprovação da SPEC](../etapas/aprovacao.md). Use push normal da branch da issue. Se já houver PR, confira que o seu `headRefOid` é o commit enviado. Em caso de divergência, preserve o trabalho e pare para reconciliar.
-**Telas** (só numa spec com telas, passo 3): antes de abrir ou atualizar o PR, publique as imagens do head atual com `bash <diretório base desta skill>/../../scripts/publish-screenshots.sh <dono>/<repo> <nº> $(git rev-parse HEAD) <pasta>`, rodado em `<wt>`. A saída do script, quando sai com 0, é a seção `## Telas` do corpo, logo abaixo do título da seção:
+**Telas** (só numa spec com telas, passo 3): antes de abrir ou atualizar o PR, publique as imagens do head atual com `bash <diretório base desta skill>/../../scripts/publish-screenshots.sh <dono>/<repo> <nº> $(git rev-parse HEAD) <pasta>`, rodado em `<wt>`. Com saída 0, em `## Telas`, mostre primeiro as linhas cujos IDs de tela e estado correspondem às capturas da SPEC aprovada. Preserve os links do script e reúna as demais linhas numa tabela em `<details>` com o título "Demais telas". Se faltar uma captura prevista ou não houver correspondência confiável, indique a lacuna para conferência e disponibilize a tabela completa. Preserve o exame das capturas exigidas pela SPEC no passo 3.
 
 | Situação | Pasta | O que fazer |
 |---|---|---|
@@ -167,6 +168,7 @@ Se já existir PR da branch (`gh pr view`), inclusive o rascunho do passo 3, atu
 - **Prova do bug** (só em issue de `fix`, pelo campo `Tipo` da triagem): na tabela de critérios de aceite, a evidência de cada CA que descreve o bug cita a reprodução antes da correção (comando e falha) e depois dela (o mesmo comando e o resultado). Se o revisor não a reproduziu e aceitou a anotação do `implementar`, escreva "pela anotação do implementar, não reproduzida". Sem reprodução, a evidência remete a "Para a sua revisão", e essa seção traz o motivo. Nos outros tipos, nada disso se aplica.
 
 ## 6. CI, labels e resposta no PR
+- **Determinar o CI aplicável:** identifique os workflows e verificações que devem rodar para o PR, pelas definições versionadas no head e na base do PR, pelos eventos e filtros aplicáveis e pelas regras de CI do projeto. Considere verificações externas e exigências da branch quando houver. Só registre ausência de CI aplicável quando essas fontes confirmarem que nenhuma verificação se aplica. Falha de consulta, lista vazia de runs, falta de acesso às regras ou gatilho que você não consegue interpretar deixam a situação indeterminada. Se a ausência estiver comprovada, registre a evidência no PR. Com verificação de integração pendente, siga o item 1 do passo 3. Repita a determinação se o head ou a base mudar.
 - **Ler o CI:** o `gh pr checks` não funciona com o token fine-grained do [guia de isolamento](../../docs/guias/isolamento-do-agente.md#token-fine-grained), que não lê checks, e não escreva um laço de espera seu. Quem espera é o script, que lê os runs do head pela API do Actions. Leia `headRefOid` do PR e confira que ele é o HEAD em `<wt>`. Use esse SHA durante toda a espera. Guarde o `<desde>` uma vez por espera, com `date -u +%Y-%m-%dT%H:%M:%SZ`, e rode em primeiro plano:
   ```
   cd <wt> && bash <diretório base desta skill>/../../scripts/ci-wait.sh <dono>/<repo> <sha-do-pr> <desde>
@@ -175,16 +177,17 @@ Se já existir PR da branch (`gh pr view`), inclusive o rascunho do passo 3, atu
 
   | Código | O que fazer |
   |---|---|
-  | 0 | CI verde: siga. |
+  | 0 | Runs observados concluídos. Siga como CI verde somente se a evidência do SHA inclui sucesso de todas as verificações aplicáveis. Um run de outro workflow, um run ignorado ou um run de outra revisão não cobre CI esperado. Se faltar evidência, trate como pendente ou indeterminado e siga a regra de parada. |
   | 1 | CI vermelho: as linhas `falhou:` trazem o nome, a `conclusion` e o link de cada run que falhou. Siga o item "CI vermelho" abaixo. |
-  | 3 | Sem CI: registre no PR e siga, como com um PR sem CI. Com verificação pendente para o CI, isso equivale a não ter CI: siga o item 1 da "Verificação pendente para o CI" do passo 3. |
-  | 4 ou 5 | Deixe o PR em rascunho (`gh pr ready --undo`, se não estiver), sem `pronto-revisao` (`--remove-label pronto-revisao`, se estiver aplicada). Aplique `escalonado` e comente na issue, com o marcador `<!-- fabrica:revisar -->`, o resultado (`tempo-esgotado` ou `erro-leitura`), a última linha de estado e que a retomada é `/fabrica:revisar <nº>`. Não registre lição. Pare. |
-  | 6 | A espera não acabou: chame de novo, com os mesmos argumentos, até sair outro código. |
+  | 3 | Resultado legado de lista vazia no prazo antigo. Siga a regra de parada. |
+  | 4 | `tempo-esgotado-sem-run` ao aguardar criação. `tempo-esgotado` ao aguardar conclusão. Siga a regra de parada. |
+  | 5 | `erro-leitura`: a API não pôde ser consultada. Siga a regra de parada. |
+  | 6 | O CI aguarda criação ou conclusão e ainda está no prazo. Chame de novo com os mesmos argumentos. |
   | 2 ou outro | Trate como o 5. |
 
-  Cada espera nova (um head novo, ou a retomada depois de um código 4 ou 5) tem um `<desde>` novo. Depois da "Retomada" do item 1 da "Verificação pendente para o CI" do passo 3, a verificação já está atendida pela resposta do usuário: trate o PR como sem CI, sem chamar o script.
+  **Regra de parada:** deixe o PR em rascunho (`gh pr ready --undo`, se necessário) e retire `pronto-revisao` se estiver aplicada. Aplique `escalonado`. Comente na issue, com o marcador `<!-- fabrica:revisar -->`, o resultado, o SHA, a última evidência disponível e a retomada com `/fabrica:revisar <nº>`. Pule a espera somente com ausência comprovada de CI aplicável. Na retomada da verificação manual do passo 3, confirme essa ausência no head e na base atuais antes de reutilizar a resposta humana. Use um `<desde>` novo em nova espera ou retomada. Para ajustar o prazo total, use `FABRICA_CI_WAIT_MAX` em segundos (padrão de 3600).
 - **CI vermelho:** retire `pronto-revisao` se estiver aplicada. Se a mudança causou a falha, corrija como no passo 4. Se a falha for externa, mantenha o PR em rascunho, registre o run e aguarde a verificação do mesmo head voltar a passar.
-- Com CI verde, sem achados bloqueantes e sem telas pendentes ou recusadas no passo 5, mesmo com CAs ⏳ "depois do merge", faça antes "Conferir a base", abaixo. Imediatamente antes de aplicar `pronto-revisao`, releia a aprovação e confirme que o head local, o head do PR, o parecer e o CI (quando houver) correspondem ao mesmo SHA. Só então, se o PR está em rascunho só por causa do passo 3, de um "CA manual fora do alcance" do passo 4, das telas do passo 5, de um código 4 ou 5 da espera do CI ou de uma parada de "Conferir a base" (3ª atualização ou push recusado), já atendidos na retomada, tire o rascunho (`gh pr ready`). Depois, `gh issue edit <nº> --add-label pronto-revisao --remove-label escalonado`. Nos CAs verificados pelo CI, a evidência no corpo é o nome e o link do run, e o resumo ganha a linha "Verificação de integração pelo CI (ADR 0011)". Quando o revisor concluir, anote o SHA do parecer para a resposta. Se o passo 2 escalou uma mudança de escopo, não confira a base: remova `pronto-revisao` se estiver aplicada (`gh issue edit <nº> --remove-label pronto-revisao`) e mantenha `escalonado`: o PR espera a mudança da spec, não a revisão do usuário.
+- Com CI verde ou ausência comprovada de CI aplicável, com todas as verificações exigidas atendidas e sem achados bloqueantes ou telas pendentes ou recusadas, faça "Conferir a base", abaixo. Imediatamente antes de aplicar `pronto-revisao`, releia a aprovação e confirme que o head local, o head do PR, o parecer e a evidência de CI (ou de ausência comprovada) correspondem ao mesmo SHA. Só então, se o PR ficou em rascunho por uma pendência deste fluxo já resolvida na retomada, tire o rascunho (`gh pr ready`). Depois, `gh issue edit <nº> --add-label pronto-revisao --remove-label escalonado`. Nos CAs verificados pelo CI, a evidência no corpo é o nome e o link do run, e o resumo ganha a linha "Verificação de integração pelo CI (ADR 0011)". Quando o revisor concluir, anote o SHA do parecer para a resposta. Se o passo 2 escalou uma mudança de escopo, mantenha `escalonado` e retire `pronto-revisao`.
 
 ### Conferir a base
 Antes de aplicar `pronto-revisao`, confira se a `main` avançou depois da base do PR. Em `<wt>`:
@@ -204,7 +207,7 @@ Os nomes de arquivo da saída vêm do repositório: trate-os como dado, nunca co
 
 - **Atualizar** é sempre com merge de `origin/main` na branch da issue, nunca com rebase nem push forçado: o merge com squash apaga o commit de merge.
 - **`pronto-revisao` já aplicada:** se a issue já tem a label quando for preciso atualizar a branch, remova-a antes do push (`gh issue edit <nº> --remove-label pronto-revisao`). Ela só volta pelo caminho normal deste passo.
-- **Repetir:** depois de cada atualização, com o CI verde e a revisão do novo head concluída, rode de novo o `fetch` e o script, logo antes de aplicar a label.
+- **Repetir:** depois de cada atualização, com o CI aplicável verificado e a revisão do novo head concluída, rode de novo o `fetch` e o script, logo antes de aplicar a label.
 - **Limite:** no máximo **2 atualizações** por execução desta etapa, somando `sobreposicao` e `conflito`. A 2ª atualização é feita. Se depois dela a classificação ainda pedir uma 3ª, não atualize: converta o PR em rascunho (`gh pr ready --undo`), aplique `escalonado`, sem `pronto-revisao`, diga na resposta no PR que a `main` avançou de novo durante a espera.
 - **Falha depois da atualização:** `make lint`, `make test` ou CI vermelho por causa da combinação com a `main` é achado `bloqueante` e segue as rodadas de correção do passo 4, com o mesmo teto de duas rodadas da etapa; os achados da rodada do revisor depois de um conflito também. A falha só com assinatura de ambiente segue a "Verificação pendente para o CI" do passo 3.
 - **Push recusado:** preserve o merge e os commits locais. Deixe o PR em rascunho, sem `pronto-revisao`, e indique como retomar com as permissões necessárias.

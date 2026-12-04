@@ -2,7 +2,6 @@
 name: implementar
 description: Implementa uma issue com spec aprovada (label spec-aprovada) na branch da issue - código, testes de cada critério de aceite, make lint e make test verdes e verificações manuais registradas - e encadeia a revisão automática. Use quando o usuário aprovar a spec.
 argument-hint: "<número da issue>"
-disable-model-invocation: true
 ---
 
 # Implementação da issue
@@ -12,6 +11,8 @@ Issue: #$ARGUMENTS
 A spec aprovada é o contrato. Implemente o que ela pede, só o que ela pede, e prove cada critério de aceite. Toda comunicação de bloqueio acontece **na issue**, para esta skill funcionar igual no terminal e no GitHub Actions.
 
 **Regras comuns:** antes de seguir, leia [../etapas/regras.md](../etapas/regras.md) e aplique as regras dele com `<etapa>` = `implementar`: corpo por arquivo; plano B; label inexistente; marcador; linha de custo.
+
+Confira a [autorização de operações](../etapas/regras.md#autorização-de-operações) antes de escrever no GitHub.
 
 ## 1. Pré-requisitos
 **`gh`:** rode `bash <diretório base desta skill>/../../scripts/check-gh.sh`. Se a linha não for `ok`, pare antes de ler ou escrever no GitHub, como diz [../setup/gh.md](../setup/gh.md).
@@ -91,7 +92,7 @@ Pare e explique o motivo (no chat e, quando indicado, na issue) se algum destes 
 - `git push -u origin <branch>`, em `<wt>`.
 
 ## 5. Revisar
-Com as verificações concluídas ou as pendências de ambiente registradas, siga [../revisar/SKILL.md](../revisar/SKILL.md) na mesma issue. Leve o caminho da worktree, as verificações manuais, a prova do bug quando aplicável, os desvios e o que ficou para o CI ou para depois do merge.
+Com as verificações concluídas ou as pendências de ambiente registradas, invoque `fabrica:revisar` pela ferramenta nativa de skills, só com o número da issue. No Claude Code, use `Skill` com o número em `args`. Em um harness sem invocação equivalente, siga [../revisar/SKILL.md](../revisar/SKILL.md) na sessão atual. Preserve no contexto o caminho da worktree, as verificações manuais, a prova do bug quando aplicável, os desvios e o que ficou para o CI ou para depois do merge.
 
 ## Regras
 - Exceções ao marcador: o comentário de lição, que segue [../licao/formato.md](../licao/formato.md), e o comentário de ação, que segue [../status/acao-externa.md](../status/acao-externa.md).

@@ -2,7 +2,6 @@
 name: triagem
 description: Faz a triagem de uma issue do GitHub antes da spec - classifica tipo, classe e tamanho, liga ao PRD e pede na própria issue o que faltar (label precisa-info). Numa issue pequena e sem ambiguidade, publica uma spec curta e aplica spec-pronta, pulando o /fabrica:spec (atalho). Use quando uma issue receber a label agente ou depois que as perguntas da triagem forem respondidas.
 argument-hint: "<número da issue>"
-disable-model-invocation: true
 ---
 
 # Triagem da issue
@@ -12,6 +11,8 @@ Issue: #$ARGUMENTS
 A triagem decide se a issue está pronta para virar spec. Ela não escreve código e só escreve spec no atalho, a spec curta do passo 4. Toda comunicação com o usuário acontece **na issue** (comentários e labels), para que esta skill funcione igual rodando no terminal ou no GitHub Actions.
 
 **Regras comuns:** antes de seguir, leia [../etapas/regras.md](../etapas/regras.md) e aplique as regras dele com `<etapa>` = `triagem`: corpo por arquivo; plano B; label inexistente; marcador; linha de custo.
+
+Confira a [autorização de operações](../etapas/regras.md#autorização-de-operações) antes de escrever no GitHub.
 
 ## 1. Ler
 - **`gh`:** rode `bash <diretório base desta skill>/../../scripts/check-gh.sh`. Se a linha não for `ok`, pare antes de ler ou escrever no GitHub, como diz [../setup/gh.md](../setup/gh.md).

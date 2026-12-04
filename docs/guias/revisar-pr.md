@@ -1,6 +1,6 @@
 # Revisar um PR da fábrica
 
-O PR chegou com `pronto-revisao`: a revisão automática passou e o CI está verde. Falta você.
+Quando o PR recebe `pronto-revisao`, o parecer e a evidência do CI aplicável correspondem ao head do PR. Se o projeto não tiver CI aplicável, o PR registra como essa ausência foi confirmada. A aprovação e o merge são seus.
 
 Quando a revisão roda com o núcleo formal, a prontidão aponta as fontes ausentes por CA antes da
 reserva. O pacote pode indicar uma prova já produzida ou uma verificação que o revisor consegue

@@ -38,8 +38,11 @@ Isso é diferente da **execução** em ondas, com várias issues implementadas e
 ## Idioma
 O código é em inglês: nomes de variáveis, funções, arquivos e pastas. Comentários, documentação, issues, PRs e a descrição dos commits são em português. Os commits seguem Conventional Commits, com o prefixo em inglês: `feat: adiciona tela de login`.
 
-## Skills só por comando
-As skills que escrevem usam `disable-model-invocation: true`. Status, Métricas e Pesquisar podem ser chamados pelo harness e são de leitura. A pesquisa usa as fontes autorizadas para a sessão.
+## Invocação de skills
+
+O harness pode encadear Avançar, Triagem, SPEC, Implementar e Revisar durante uma demanda. Status, Métricas e Pesquisar também ficam disponíveis ao agente para consultas. As permissões da sessão e os portões humanos se aplicam a cada operação do fluxo. [Regras das etapas](../skills/etapas/regras.md#autorização-de-operações).
+
+PRD inicia a entrevista do produto. Backlog altera issues e marcos em lote. Setup configura o projeto e ferramentas da máquina. Lançamento começa quando você decide preparar a ida a produção. Retrospectiva fecha um ciclo de trabalho. Lição registra algo que você decidiu anotar. Essas seis skills continuam reservadas ao comando explícito.
 
 ## Tudo no GitHub
 O estado de cada issue está nas labels, nos comentários dos agentes e no PR, sem arquivo de estado à parte. Os agentes usam a mesma conta que você, então cada comentário de agente começa com um marcador (`<!-- fabrica:<etapa> -->`) para ser distinguido dos seus. O mesmo fluxo pode rodar no terminal hoje e no GitHub Actions depois.

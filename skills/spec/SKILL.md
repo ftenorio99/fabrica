@@ -2,7 +2,6 @@
 name: spec
 description: Escreve ou ajusta a spec de uma issue já triada em specs/SPEC-<nº>.md, com critérios de aceite verificáveis e desenho técnico, e aplica a label spec-pronta para aprovação do usuário. Use depois da triagem, ou para incorporar pedidos de ajuste na spec. Não escreve código.
 argument-hint: "<número da issue> [ajustes pedidos]"
-disable-model-invocation: true
 ---
 
 # Spec da issue
@@ -12,6 +11,8 @@ Argumentos: $ARGUMENTS (o primeiro é o número da issue; o resto é opcional, s
 A spec é o contrato entre o usuário e quem implementa: ela é aprovada **antes** de qualquer código, e a implementação e a revisão são conferidas contra ela. Escreva para um implementador que não participou da conversa.
 
 **Regras comuns:** antes de seguir, leia [../etapas/regras.md](../etapas/regras.md) e aplique as regras dele com `<etapa>` = `spec`: corpo por arquivo; plano B; label inexistente; marcador; linha de custo.
+
+Confira a [autorização de operações](../etapas/regras.md#autorização-de-operações) antes de escrever no GitHub.
 
 ## 1. Pré-requisitos
 - **`gh`:** rode `bash <diretório base desta skill>/../../scripts/check-gh.sh`. Se a linha não for `ok`, pare antes de ler ou escrever no GitHub, como diz [../setup/gh.md](../setup/gh.md).

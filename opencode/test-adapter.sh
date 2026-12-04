@@ -556,8 +556,10 @@ run_mode() {
   [[ $got_skills == "$want_skills" ]] || skills_problem="os IDs não batem"
   if [[ -z $skills_problem ]]; then
     for id in $expected_skills; do
-      want=false
-      [[ $id == fabrica-status || $id == fabrica-metricas || $id == fabrica-pesquisar ]] && want=true
+      case "$id" in
+        fabrica-prd|fabrica-backlog|fabrica-setup|fabrica-lancamento|fabrica-retro|fabrica-licao) want=false ;;
+        *) want=true ;;
+      esac
       got="$(jq -r --arg id "$id" '.data[]? | select(.id == $id) | .autoinvoke' <<<"$skills_json" 2>/dev/null)"
       if [[ $got != "$want" ]]; then
         skills_problem+="$id autoinvoke=$got (esperava $want); "

@@ -24,7 +24,7 @@ flowchart TD
     class puxar,info user
 ```
 
-Os retângulos são etapas de agente, que você dispara com o comando. Os hexágonos são ações suas que destravam o fluxo. Os retângulos duplos em amarelo são os **portões humanos**: nenhum agente passa deles sem você.
+Os retângulos são etapas que você ou o harness podem invocar. Os hexágonos são ações suas que destravam o fluxo. Os retângulos duplos em amarelo são os **portões humanos**, que dependem da sua aprovação.
 
 ## Quem age em cada etapa
 | Etapa | Quem age | O que sai |

@@ -62,27 +62,37 @@ for s in triagem spec implementar revisar; do
   done
 done
 
+# --- NEXT-M05: disponibilidade nativa e remissão à autorização ---
+for s in avancar triagem spec implementar revisar status metricas pesquisar; do
+  check NEXT "$s: disponível ao agente" não "$(yesno has_key "$s" disable-model-invocation)"
+done
+for s in prd backlog setup lancamento retro licao; do
+  check NEXT "$s: exige comando explícito" sim "$(yesno has_line "$s" 'disable-model-invocation: true')"
+done
+for s in avancar triagem spec implementar revisar; do
+  check NEXT "$s: consulta a autorização das operações" sim \
+    "$(yesno grep -Fq 'etapas/regras.md#autorização-de-operações' "$skills/$s/SKILL.md")"
+done
+
 # --- CA6: o Claude Code aceita o plugin sem aviso sobre as skills alteradas ---
 if command -v claude >/dev/null 2>&1; then
   out="$(claude plugin validate "$root" 2>&1)"
   code=$?
   check CA6 "claude plugin validate passa" 0 "$code"
-  for s in avancar status metricas setup; do
+  for s in avancar triagem spec implementar revisar status metricas setup; do
     check CA6 "nenhum aviso sobre skills/$s" não "$(yesno grep -q "skills/$s" <<<"$out")"
   done
 else
   skip CA6 "claude plugin validate" "claude ausente"
 fi
 
-# --- CA7: o parseFrontmatter do OpenCode lê os quatro arquivos como antes ---
+# --- CA7: o parseFrontmatter do OpenCode preserva nome e descrição ---
 node_ok() {
   command -v node >/dev/null 2>&1 || return 1
   node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a===22&&b>=6)?0:1)'
 }
 if ! node_ok; then
   skip CA7 "parseFrontmatter do OpenCode" "node ≥ 22.6 ausente"
-elif ! git -C "$root" rev-parse --verify -q origin/main >/dev/null; then
-  skip CA7 "parseFrontmatter do OpenCode" "origin/main ausente"
 else
   # A função sai do server.ts tal como está; o resto do arquivo importa o
   # @opencode/plugin, que não está instalado fora do OpenCode.
@@ -96,10 +106,14 @@ const f = parsed.fields
 console.log(JSON.stringify({ name: f["name"], description: Boolean(f["description"]), autoinvoke: f["disable-model-invocation"] !== "true" }))
 EOF
   parse() { node --experimental-strip-types --no-warnings "$tmp/parse.ts" "$1" 2>&1; }
-  for s in status metricas setup avancar; do
-    git -C "$root" show "origin/main:skills/$s/SKILL.md" > "$tmp/$s-main.md"
-    check CA7 "$s: name e autoinvoke preservados e description presente" \
-      "$(parse "$tmp/$s-main.md")" "$(parse "$skills/$s/SKILL.md")"
+  for file in "$skills"/*/SKILL.md; do
+    s="$(basename "$(dirname "$file")")"
+    case "$s" in
+      prd|backlog|setup|lancamento|retro|licao) autoinvoke=false ;;
+      *) autoinvoke=true ;;
+    esac
+    check CA7 "$s: nome, descrição presente e invocação do OpenCode" \
+      "{\"name\":\"$s\",\"description\":true,\"autoinvoke\":$autoinvoke}" "$(parse "$file")"
   done
 fi
 

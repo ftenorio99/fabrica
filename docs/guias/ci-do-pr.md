@@ -19,6 +19,12 @@ O CI não sobe banco nem app: ele só chama `make e2e`. O alvo precisa ser autos
 
 Se o `make e2e` passa na sua máquina a partir de um clone limpo, com o Docker ligado, ele passa no CI.
 
+## Espera na revisão
+
+A revisão espera o CI do commit que está no PR. O limite total padrão é de 60 minutos. Para ajustá-lo, defina `FABRICA_CI_WAIT_MAX` em segundos no ambiente da sessão que executa a etapa. Uma execução atrasada pode aparecer em qualquer fatia da espera. Com tempo esgotado, falha da API ou cobertura de CI indeterminada, a revisão fica pendente para retomada. Um projeto sem CI aplicável segue pelo procedimento de ausência comprovada. [Etapa de revisão](../../skills/revisar/SKILL.md#6-ci-labels-e-resposta-no-pr).
+
+A interface de três argumentos de `ci-wait.sh` usa o código 4 para os dois tipos de tempo esgotado. Leia `resultado:` para distinguir a espera pela criação do run da espera pela conclusão. A variável `FABRICA_CI_WAIT_NO_CI` e o código 3 saíram dessa interface. A publicação assistida tem seus próprios prazos e usa o modo estruturado do script.
+
 ## Os valores de teste vêm do `.env.example`
 Quando o repositório não tem `.env`, o CI copia o `.env.example` para `.env` antes dos comandos. Por isso, o `.env.example` precisa trazer valores locais que bastem para o `make test` e o `make e2e`: a URL do banco do Compose, a porta do app, um segredo de sessão qualquer. Esses valores não protegem nada real, e a regra de segredos continua: nenhuma chave de verdade entra no `.env.example`.
 

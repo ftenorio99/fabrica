@@ -7,7 +7,7 @@ Numa issue com interface, a spec descreve cada tela e os estados dela, e o PR mo
 2. **Spec:** a seção `## Telas` traz uma subseção por tela, com a rota, o que aparece, as ações e a tabela de estados (`padrao` sempre; `vazio`, `erro` e `carregando` quando a tela os tem), cada estado com `Captura: sim` ou `não — <motivo>`. Um esboço que você anexar à issue entra como referência. Numa issue sem interface, a seção diz `nenhuma (Interface: não)`. As regras de preenchimento estão em [`skills/spec/SKILL.md`](../../skills/spec/SKILL.md).
 3. **Implementar:** cria no projeto o alvo `make screenshots` (pelo modelo abaixo), se ainda não existe, e o roda depois do `make e2e`.
 4. **Revisor:** roda o `make screenshots` e confere que cada tela e estado com `Captura: sim` tem o par `celular` e `computador`. Um arquivo que falta é achado `importante`.
-5. **Revisar:** publica as imagens do head do PR e põe a tabela na seção `## Telas` do corpo do PR, logo depois dos critérios de aceite. A cada head novo, a seção é trocada pela do head novo.
+5. **Revisar:** publica as imagens do head do PR e destaca as capturas previstas na SPEC na seção `## Telas`. As demais continuam acessíveis em uma tabela recolhível. A cada head novo, a seção recebe as imagens desse commit. [Etapa de revisão](../../skills/revisar/SKILL.md#5-abrir-o-pr).
 6. **Você:** confere as telas no PR. Um pedido de mudança visual segue como qualquer pedido no PR: ajuste, se cabe na spec; mudança de escopo, se muda uma tela da spec.
 
 ## O contrato do `make screenshots`
