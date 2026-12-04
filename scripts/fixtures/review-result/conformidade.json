@@ -1154,7 +1154,7 @@
         },
         {
           "arquivo": "scripts/test-revisar-coordenacao.sh",
-          "verificacao": "estados.md descreve as linhas do núcleo sem estado novo nem label nova"
+          "verificacao": "nenhuma label nova no setup-labels.sh nem na tabela de labels"
         }
       ],
       "marca": null,
