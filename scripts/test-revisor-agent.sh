@@ -145,8 +145,8 @@ check CA19 "o anterior é só leitura, e o bloco não é gravado em arquivo" sim
 check CA19 "rodada sempre completa" sim "$(yesno grep -q '"modo": "completa"' <<<"$sec")"
 check CA19 "sem review_input recebido, sem bloco (modo desligado: legado igual)" sim "$(yesno grep -q 'Sem `review_input` recebido, não escreva o bloco' <<<"$sec")"
 check CA19 "o julgador continua sem Write nem Edit" não "$(yesno grep -qE '^tools:.*(Write|Edit)' <(frontmatter "$agent"))"
-# o bloco que a seção pede (o exemplo do ADR com os campos da coordenação nulos) passa no validate do julgador
-jq '.validade=null|.gate=null|.conta_como_correcao=null|.medicao=null' "$fx/adr-0024-r1.json" >"$tmp/julgador.json"
+# O exemplo distribuído é o mesmo que o julgador deve produzir.
+cp "$root/skills/revisar/review-result-v1-exemplo.json" "$tmp/julgador.json"
 python3 "$root/scripts/review-result.py" validate --fase julgador "$tmp/julgador.json" >/dev/null 2>&1; rc=$?
 check CA19 "o Review Result com os campos da coordenação null é válido na fase julgador" 0 "$rc"
 jq '.gate={pronto_revisao:true,avaliado_em_head:.head,spec_aprovada_confere:true,evidencias_ci:[],bloqueios:[]}' "$tmp/julgador.json" >"$tmp/julgador-gate.json"

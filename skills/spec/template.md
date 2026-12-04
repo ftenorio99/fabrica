@@ -37,6 +37,9 @@
 | CA1 | <comportamento observável> | unitário / e2e / manual / depois do merge — <motivo> |
 | CA2 | <...> | <...> |
 
+<!-- Identifique na coluna Verificação o tipo de evidência e o teste, procedimento ou fonte.
+Se for verificação manual por leitura, diga o que deve ser conferido no arquivo. -->
+
 <!-- Opcional: só numa spec com CA de ponta a ponta, e só se algum caso adversarial da lista não se aplica ao fluxo. Sem uso, apague esta linha e a de baixo. -->
 **Casos adversariais não aplicáveis:** <caso> — <motivo>
 
