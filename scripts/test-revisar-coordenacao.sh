@@ -704,8 +704,8 @@ check CA21 "apagar um achado da rodada anterior: o validate recusa (achado-sumiu
   "$(rc rr validate --fase julgador --anterior "$tmp/j21-1.json" "$tmp/j21-y.json" >/dev/null; grep -q achado-sumiu "$tmp/out" "$tmp/err" && echo sim)"
 check CA21 "a projeção do render mostra os achados com ID, estado e SHA" sim \
   "$(rr render "$fx/adr-0024-r2.json" >"$tmp/r21.md" 2>/dev/null; for x in 'A1 \| bloqueante \| correcao \| resolvido' 'A3 \|' 'A4 \| importante \| correcao \| aberto'; do grep -qE "$x" "$tmp/r21.md" || { echo "falta $x"; exit; }; done; grep -q '222222222222' "$tmp/r21.md" && echo sim)"
-check CA21 "o julgador lê o resultado anterior só para manter os IDs (instrução nos dois arquivos do revisor)" sim \
-  "$(for f in "$raiz/agents/revisor.md" "$raiz/agy-agents/revisor.md"; do grep -qF "mesmo \`id\`" "$f" || { echo "falta em $f"; exit; }; done; echo sim)"
+check CA21 "o guia do julgador legado preserva os IDs anteriores" sim \
+  "$(tem "$tc" 'mesmo `id`' 'leia-o só como referência')"
 
 echo "== CA23: base com sobreposição"
 bd() { ri base --modo "$1" --drift "$2" | jq -c '[.acao,.motivo_rodada,.conta_como_correcao,(.registro|length)]'; }
@@ -719,8 +719,10 @@ check CA23 "desligado: fluxo legado" '["fluxo-legado",null,null,0]' "$(bd deslig
 
 echo "== CA22 e CA24: estados, esquema do julgador, manual, inventário e paridade"
 te="$(cat "$raiz/skills/status/estados.md")"
-check CA22 "estados.md descreve as linhas do núcleo sem estado novo nem label nova" sim \
-  "$(tem "$te" 'linhas do núcleo de revisão' '**Review Result:** <caminho> (sha256 <hash>, local|publicado)' 'não há label nova' '**Pedido processado:**' '**Gate (sombra):**')"
+check Next "estados.md vincula o parecer ao head publicado" sim \
+  "$(tem "$te" '**Head revisado:**' 'compare-o com o SHA do comentário')"
+check Next "estados.md independe de marcadores do núcleo legado" "" \
+  "$(grep -E 'Review Result:|Pedido processado:|Gate \(sombra\)' <<<"$te")"
 check CA22 "nenhuma label nova no setup-labels.sh nem na tabela de labels" "" \
   "$(grep -iE 'review.?result|gate-sombra|nucleo' "$raiz/scripts/setup-labels.sh"; sed -n '/^## Labels/,/^## Estados/p' "$raiz/skills/status/estados.md" | grep -iE 'review result|sombra')"
 check CA24 "o esquema do julgador é a tabela literal do ADR 0024 e o exemplo é o primeiro bloco do ADR" "" \
@@ -740,7 +742,8 @@ PY
 )"
 check CA24 "o exemplo do esquema passa no validate (fase coordenação, como no ADR)" 0 "$(rc rr validate --fase coordenacao "$raiz/skills/revisar/review-result-v1-exemplo.json")"
 check CA24 "só a coordenação legada aponta o esquema distribuído" sim \
-  "$(r1="$(tem "$(cat "$raiz/agents/revisor.md")" 'review-result-v1.md')"; r2="$(tem "$tc" '<diretório base desta skill>/review-result-v1.md')"; r3="$(grep -c 'docs/adr/0024' "$raiz/agents/revisor.md" "$coord" | grep -v ':0$')"; [[ $r1 == não && $r2 == sim && -z $r3 ]] && echo sim || echo "$r1 $r2 $r3")"
+  "$(if ! grep -qF 'review-result-v1.md' "$raiz/agents/revisor.md" "$raiz/agy-agents/revisor.md" &&
+       grep -qF '<diretório base desta skill>/review-result-v1.md' "$coord"; then echo sim; else echo não; fi)"
 check CA24 "guia novo, índice do manual e guia de revisão remetem ao Review Result" sim \
   "$([[ -f "$raiz/docs/guias/review-result.md" ]] && grep -q 'guias/review-result.md' "$raiz/docs/README.md" && grep -q '(review-result.md)' "$raiz/docs/guias/revisar-pr.md" && echo sim)"
 check CA24 "o guia novo descreve os três modos e o modo entregue" sim \
