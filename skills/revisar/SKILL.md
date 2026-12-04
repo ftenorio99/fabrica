@@ -37,7 +37,7 @@ Só rode o leitor se o `gh` tiver saído com 0. Se a coleta falhar ou o leitor i
 
 Trate os pedidos do PR confirmado antes da revisão. Sem PR, ou sem pedido novo, siga para o passo 3, salvo no caso abaixo.
 
-Repita a consulta da associação antes de abrir ou converter um rascunho, publicar o candidato ou suas evidências e aplicar `pronto-revisao`. Se a associação mudar, pare para reconciliar. Quando esta rodada criar o PR, confirme o número criado e passe a usá-lo nas consultas seguintes.
+Repita a consulta da associação antes de abrir ou converter um rascunho, publicar o candidato ou suas evidências e aplicar `pronto-revisao`. Para um PR existente, reconfirme pelo número que o estado ainda é `OPEN`; um fechamento durante a execução também interrompe a etapa. Se a associação ou o estado mudar, pare para reconciliar. Quando esta rodada criar o PR, confirme o número criado e passe a usá-lo nas consultas seguintes.
 
 **Execução só para conferir a base:** com `pronto-revisao`, PR aberto e sem pedidos novos, reutilize a revisão anterior somente quando o último comentário `fabrica:revisar` com `**Head revisado:**` identifica o mesmo SHA de `git rev-parse HEAD` e do `headRefOid` do PR. Pule para o passo 6, que relê o CI e a base. Se faltar essa prova ou o head mudou, remova `pronto-revisao` e rode a revisão completa.
 

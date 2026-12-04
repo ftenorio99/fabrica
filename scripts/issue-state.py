@@ -384,6 +384,8 @@ def evaluate(package):
         if "pronto-revisao" not in labels:
             return result("12", "revisar")
         head = pr.get("headRefOid")
+        if "headRefOid" in pr and (not isinstance(head, str) or re.fullmatch(OID, head) is None):
+            return result("-", inc="pr-consulta-inconclusiva")
         anchor = last(classify(pr.get("comments")), "revisar")
         reviewed = REVIEWED_HEAD.search(anchor["body"]) if anchor else None
         if head and (not reviewed or reviewed.group(1) != head):

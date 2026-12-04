@@ -564,10 +564,10 @@ for f in "$R/src/config" "$R/config/app.yml" "$R/.github/config" "$R/.gitignore"
 done
 
 plugin_hooks="$script_dir/../hooks/hooks.json"
-[[ $(jq -c '[.hooks.PreToolUse[] | select(.matcher == "Edit|Write|MultiEdit") | .hooks[].command]' "$plugin_hooks") == '["${CLAUDE_PLUGIN_ROOT}/hooks/protect-main.sh"]' ]]
+[[ $(jq -c '[.hooks.PreToolUse[] | select(.matcher == "Edit|Write|MultiEdit") | .hooks[].command]' "$plugin_hooks") == '["\"${CLAUDE_PLUGIN_ROOT}/hooks/protect-main.sh\""]' ]]
 result $? CA13 "hooks.json: Edit|Write|MultiEdit chama só o protect-main"
-[[ $(jq -c '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command]' "$plugin_hooks") == '["${CLAUDE_PLUGIN_ROOT}/hooks/protect-main.sh","${CLAUDE_PLUGIN_ROOT}/hooks/protect-production.sh"]' ]]
-result $? CA13 "hooks.json: a entrada do Bash não muda"
+[[ $(jq -c '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command]' "$plugin_hooks") == '["\"${CLAUDE_PLUGIN_ROOT}/hooks/protect-main.sh\"","\"${CLAUDE_PLUGIN_ROOT}/hooks/protect-production.sh\""]' ]]
+result $? CA13 "hooks.json: Bash chama as duas proteções com caminhos entre aspas"
 [[ -z $(jq -n --arg f "$R/.git/config" '{hookEventName: "PreToolUse", toolCall: {name: "write_to_file", args: {TargetFile: $f}}}' | bash "$hook" 2>&1) ]]
 result $? CA13 "agy: ferramenta de arquivo sem CommandLine passa sem saída"
 

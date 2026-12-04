@@ -109,15 +109,9 @@ run_stage FABRICA_HARNESS=OPenCode
 check CA3 "FABRICA_HARNESS inválida sai com 1" "1" "$?"
 check CA3 "FABRICA_HARNESS inválida não chama o claude" "não" "$(called)"
 
-# CA4: o adaptador registra o hook e preserva o valor já definido.
-check CA4 "server.ts registra shell.create.before" "sim" \
-  "$(grep -q 'ctx.shell.hook("create.before"' "$server" && echo sim || echo não)"
-check CA4 "server.ts define FABRICA_HARNESS=opencode" "sim" \
-  "$(grep -q 'event.env.FABRICA_HARNESS = "opencode"' "$server" && echo sim || echo não)"
-check CA4 "server.ts só define quando a variável está vazia" "sim" \
-  "$(grep -q 'if (event?.env && !event.env.FABRICA_HARNESS)' "$server" && echo sim || echo não)"
-check CA4 "erro do hook de harness é logado" "sim" \
-  "$(grep -q 'hook shell.create.before não registrado' "$server" && echo sim || echo não)"
+# A detecção permanece disponível no legado. O adaptador Next usa a sessão.
+check Next "o adaptador Next não injeta um seletor de harness" "não" \
+  "$(grep -q 'FABRICA_HARNESS' "$server" && echo sim || echo não)"
 
 # CA8: a suíte do stage-model continua passando, inclusive chamada de dentro do
 # OpenCode, porque as chamadas que simulam o runner limpam os sinais de sessão.

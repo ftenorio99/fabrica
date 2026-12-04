@@ -590,10 +590,14 @@ def load_package(source_fd, *, layout="codex"):
             raise BuildError("manifestos Claude e Codex divergem")
         native_package = files | native_files
         if layout == "antigravity":
-            # O conversor também copia agents/, mesmo com agents.json explícito.
-            native_package[PurePosixPath("agents/revisor.md")] = native_files[PurePosixPath("agy-agents/revisor.md")]
-            # A conversão descarta o manifesto Claude usado pelo setup dos hooks Git.
-            native_package[PurePosixPath("codex/githooks-version")] = ((plugin["version"] + "\n").encode(), 0o644)
+            # O conversor lê agents/ e agents.json. Aponte ambos ao mesmo agente.
+            native_package[PurePosixPath("agents/revisor.md")] = native_package.pop(PurePosixPath("agy-agents/revisor.md"))
+            native_package[PurePosixPath("agents.json")] = (json_bytes({"entries": [{"path": "agents/revisor.md"}]}), 0o644)
+            hook_path = PurePosixPath("hooks/hooks.json")
+            hooks = json.loads(native_package[hook_path][0])
+            for group in hooks["hooks"]["SessionStart"]:
+                group["hooks"] = [hook for hook in group["hooks"] if "/scripts/setup-statusline.sh" not in hook["command"]]
+            native_package[hook_path] = (json_bytes(hooks), 0o644)
         return native_package
 
     packaged = {PurePosixPath("plugins/fabrica") / path: value for path, value in files.items()}

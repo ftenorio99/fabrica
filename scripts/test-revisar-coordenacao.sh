@@ -814,6 +814,8 @@ check CA24 "o guia novo descreve os três modos e o modo entregue" sim \
   "$(tem "$(cat "$raiz/docs/guias/review-result.md")" '`desligado`' '`sombra` (o modo entregue)' '`concordancia`' 'janela da label')"
 check CA24 "AGENTS.md cita os scripts e os testes novos" sim \
   "$(tem "$(cat "$raiz/AGENTS.md")" 'review-input.py' 'test-review-input.sh' 'review-execution.py' 'test-review-execution.sh' 'test-revisar-coordenacao.sh' 'modo-gate.txt' 'test-review-gate-properties.py')"
+check CA24 "o CI mantém a suíte formal no passo de compatibilidade offline" sim \
+  "$(grep -q 'Confere a compatibilidade histórica offline' "$raiz/.github/workflows/ci.yml" && grep -q 'review-result revisar-coordenacao' "$raiz/.github/workflows/ci.yml" && echo sim)"
 check CA24 "o pacote exclui a coordenação formal e conserva as fontes" "" \
   "$(for f in skills/revisar/coordenacao.md skills/revisar/modo-gate.txt skills/revisar/review-result-v1.md skills/revisar/review-result-v1-exemplo.json scripts/review-input.py scripts/review-result.py scripts/review-execution.py docs/guias/review-result.md; do
        [[ -f "$raiz/$f" ]] || echo "fonte ausente $f"

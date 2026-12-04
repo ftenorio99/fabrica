@@ -146,9 +146,12 @@ class CodexTest(unittest.TestCase):
         agy = self.root / "agy"
         result = self.command("build-plugin.py", "--antigravity", "--source", self.source, "--output", agy)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((agy / "agents/revisor.md").read_bytes(), (agy / "agy-agents/revisor.md").read_bytes())
-        self.assertEqual((agy / "codex/githooks-version").read_text().strip(),
-                         json.loads((agy / ".claude-plugin/plugin.json").read_text())["version"])
+        self.assertEqual((agy / "agents/revisor.md").read_bytes(),
+                         (SOURCE / "agy-agents/revisor.md").read_bytes())
+        self.assertEqual(json.loads((agy / "agents.json").read_bytes())["entries"], [{"path": "agents/revisor.md"}])
+        self.assertFalse((agy / "agy-agents/revisor.md").exists())
+        self.assertNotIn("setup-statusline.sh", (agy / "hooks/hooks.json").read_text())
+        self.assertIn("hooks/session-start.sh", (agy / "hooks/hooks.json").read_text())
         self.assertLess(len((agy / "skills/revisar/SKILL.md").read_bytes()), 24000)
 
     def test_transitive_resource_missing_from_inventory(self):

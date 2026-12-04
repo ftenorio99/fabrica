@@ -290,6 +290,11 @@ pkg agente,spec-aprovada,pronto-revisao - "$(reviews_with_head "$head_old" "$OK"
 check Next "mesmo head com parecer" 13 "$(field linha)"
 pkg agente,spec-aprovada,pronto-revisao - "$(reviews_with_head "$head_new" "$OK")" "0|$TRI" "60|$SPEC"
 check Next "push novo exige nova revisão mesmo com CI verde" 12 "$(field linha)"
+for oid in 'null' '""' '"inválido"'; do
+  pkg agente,spec-aprovada,pronto-revisao - "$(reviews_with_head "$head_old" "$OK" | jq --argjson oid "$oid" '.[0].headRefOid=$oid')" "0|$TRI" "60|$SPEC"
+  check Next "head desconhecido ou inválido não indica PR pronto" \
+    "linha=- etapa=- quem=usuario inconsistencia=pr-consulta-inconclusiva" "$(state)"
+done
 pkg agente,spec-aprovada,pronto-revisao - "$(reviews_with_head "$head_old" '[{"conclusion":"FAILURE"}]')" "0|$TRI" "60|$SPEC"
 check Next "CI vermelho tem precedência sobre parecer existente" 10 "$(field linha)"
 

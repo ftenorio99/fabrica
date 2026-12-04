@@ -21,7 +21,7 @@ A árvore `nativo` serve ao Claude Code e ao OpenCode. O marketplace Claude nela
 | Harness | Instalação no perfil de teste | Recursos a conferir |
 |---|---|---|
 | Claude Code | `claude plugin marketplace add <pacotes>/nativo` e `claude plugin install fabrica@fabrica` | As 14 skills, o revisor, o manifesto de hooks e as proteções de shell, edição e sessão. |
-| Codex | `codex plugin marketplace add <pacotes>/codex` e `codex plugin install fabrica@fabrica-local` | As 14 skills, a referência do revisor, as permissões nativas da sessão e os hooks Git. O pacote não registra hooks nativos Codex. |
+| Codex | `codex plugin marketplace add <pacotes>/codex` e `codex plugin add fabrica@fabrica-local` | As 14 skills, a referência do revisor, as permissões nativas da sessão e os hooks Git. O pacote não registra hooks nativos Codex. |
 | OpenCode | No projeto de teste, inclua `<pacotes>/nativo/opencode` em `plugins` no `opencode.jsonc` e recarregue o serviço. | As 14 skills e comandos, o revisor e os hooks do adaptador. Confira os limites de primeira carga e de ferramentas de arquivo. |
 | Antigravity | `agy plugin install <pacotes>/antigravity` converte o manifesto Claude e usa o agente do Antigravity. Rode `agy plugin validate` na pasta instalada indicada por `agy plugin list --json`. | As 14 skills, o revisor, os hooks convertidos e o acesso aos recursos do pacote. Confira as permissões de shell e de escrita separadamente. |
 
