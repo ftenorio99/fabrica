@@ -12,7 +12,7 @@ O plugin do Claude Code não muda: esta pasta é inerte para ele e nada em `~/.c
 | Proteções | `hooks/protect-main.sh`, `hooks/protect-production.sh` e o guarda-corpo do `~/.claude` e da statusline, com as mesmas mensagens |
 | Statusline | não existe no OpenCode; não foi portada |
 | Custo | Consulte a medição disponível na sessão. |
-| Harness | O adaptador mantém `FABRICA_HARNESS=opencode` para caminhos legados. Avançar usa o modelo e as permissões da sessão. |
+| Sessão | Avançar usa o modelo e as permissões da sessão. |
 
 ## Requisitos
 
@@ -21,6 +21,8 @@ O plugin do Claude Code não muda: esta pasta é inerte para ele e nada em `~/.c
 - Bash e os comandos básicos do sistema (`mktemp`, `realpath`, `od`, `sha256sum`) para o teste.
 
 ## Instalação
+
+No aceite da Next, use `<pacotes>/nativo/opencode` da [árvore filtrada](../docs/guias/distribuicao-next.md). Confirme a versão carregada a partir da origem fixada. O piloto Ankyra em OpenCode 2.4.4 relatou escrita inicial fora da worktree. Inclua o diretório efetivo da primeira escrita na futura certificação.
 
 Não há instalador nem `package.json`. A instalação é uma entrada no `opencode.jsonc`, apontando para esta pasta. Ela pode ficar no projeto ou na configuração global do OpenCode.
 
@@ -100,12 +102,12 @@ Nada em `~/.claude/` é tocado em nenhum dos dois sentidos.
 
 ## Limites conhecidos
 
-- **O shell digitado pelo usuário não passa pelo hook de permissão.** O hook protege o agente, não você: o comando digitado no TUI (ou em `opencode run`) só passa pelo `shell.create.before`, como no Claude Code.
+- **O shell digitado pelo usuário não passa pelo hook de permissão.** O hook protege o agente, não você: o comando digitado no TUI (ou em `opencode run`) fica a cargo do usuário.
 - **Uma regra `deny` sua é final:** ela é aplicada antes e o hook do plugin não é chamado.
 - **`opencode run "/fabrica:<etapa>"` não executa o comando.** O `run` trata o texto como mensagem comum. Para uma etapa, use o TUI ou `POST /api/session/<id>/command`.
 - **A statusline não existe** no OpenCode; ela não foi portada.
 - **Edit e Write na configuração do git passam:** o adaptador leva ao `protect-main.sh` só os comandos de shell. A recusa de Edit e Write no `.git/config`, no `~/.gitconfig` e na pasta dos hooks (SPEC-204) vale só no Claude Code.
-- **O custo sai como `tokens=nao-medido`:** o `stage-usage.py` lê o log do Claude Code, não o do OpenCode.
+- **O custo sai como `tokens=nao-medido`:** a etapa usa a medição que a sessão já fornece, quando disponível.
 - **Janela de inicialização:** o plugin carrega por localização e de forma preguiçosa, no primeiro acesso que precisa dele (não no boot do servidor nem na criação da sessão), e leva cerca de 0,7 a 1,0 s. Nesse intervalo, as primeiras avaliações de permissão da localização passam sem os hooks do plugin. Medido com `curl https://prod.exemplo.com` repetido em sequência: a 1ª avaliação sai `deny` do próprio OpenCode, 1 a 3 seguintes saem `allow`, e o 1º `deny` do plugin chega entre 0,68 e 1,03 s (10 execuções por projeto, 3 só global, 2 com as duas entradas). Vale nas **duas instalações**, e o plugin não consegue fechá-la: os `allow` acontecem antes de o `setup` rodar, então não há código do plugin para negar antes disso. A mesma janela aparece quando o servidor passa a atender outra localização: a primeira avaliação pode cair na instância anterior do plugin (medido: sessão do projeto B, sem `.fabrica/producao.txt`, negada com o arquivo do projeto A, e `allow` na avaliação seguinte). O teste espera a sonda de negação e repete a conferência de B até o efeito esperado. O que a #176 mediu sobre como fechá-la, no OpenCode 2.3.0:
 
   | Caminho | Resultado | Fecha a janela? |

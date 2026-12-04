@@ -1,5 +1,7 @@
 # ADR 0018: Lista de domínios por projeto no job do dispatcher
 
+**Transição NEXT-005.** A Next delega a execução e o julgamento à sessão do harness. As decisões abaixo documentam o contexto histórico e os contratos preservados. Consulte a [distribuição da Next](../guias/distribuicao-next.md).
+
 **Status:** aceito · **Data:** 2026-11-22 · **Origem:** issue #108
 
 ## Contexto

@@ -45,5 +45,8 @@ for stage in prd triagem spec implementar revisar; do
   grep -Fq '../pesquisar/SKILL.md' "$root/skills/$stage/SKILL.md"
 done
 grep -Fxq 'name: pesquisar' "$root/skills/pesquisar/SKILL.md"
+grep -Fq 'Antes de sondar o caminho, confirme que o usuário autorizou' "$root/skills/pesquisar/SKILL.md"
+grep -Fq 'Se faltar configuração, autorização, isolamento exigido pela sessão ou acesso' "$root/skills/pesquisar/SKILL.md"
+grep -Fq 'use código e docs do projeto e fontes públicas ou já autorizadas' "$root/skills/pesquisar/SKILL.md"
 if grep -Eq 'radar_search|catalog\.json|taxonomy\.json|review-(input|execution|result)\.py' "$root/skills/pesquisar/SKILL.md"; then exit 1; fi
 echo "ok: cobertura, ocorrência tardia, wikilink, nota integral, referência e integração"

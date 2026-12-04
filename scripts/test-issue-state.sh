@@ -222,6 +222,29 @@ two_prs='[{"number":20,"state":"CLOSED","isDraft":false,"mergedAt":null,"statusC
 pkg agente,spec-aprovada - "$two_prs" "0|$TRI" "60|$SPEC"
 check CA8 "entre um PR fechado e um aberto vale o aberto" "linha=12 etapa=revisar quem=agente inconsistencia=-" "$(state)"
 
+ambiguous='[{"number":21,"state":"OPEN","isDraft":true},{"number":22,"state":"OPEN","isDraft":false}]'
+for prs in "$ambiguous" "$(jq -c reverse <<<"$ambiguous")"; do
+  pkg agente,spec-aprovada - "$prs" "0|$TRI" "60|$SPEC"
+  check Next "dois PRs abertos exigem resolução humana em qualquer ordem" \
+    "linha=- etapa=- quem=usuario inconsistencia=pr-associacao-ambigua" "$(state)"
+  printf '%s\n' "$prs" >"$tmp/prs.json"
+  result="$(python3 "$script" pr "$tmp/prs.json" 2>&1)"; code=$?
+  check Next "a seleção direta da revisão recusa a mesma ambiguidade" \
+    "2 issue-state: não consegui ler $tmp/prs.json: pr-associacao-ambigua" "$code $result"
+done
+pkg agente,spec-aprovada - null "0|$TRI" "60|$SPEC"
+check Next "falha de consulta não é ausência de PR" \
+  "linha=- etapa=- quem=usuario inconsistencia=pr-consulta-inconclusiva" "$(state)"
+pkg agente,spec-aprovada - '[{"number":21,"state":"CLOSED"},{"number":22,"state":"MERGED"}]' "0|$TRI" "60|$SPEC"
+check Next "mais de um PR encerrado exige resolução humana" "pr-associacao-ambigua" "$(field inconsistencia)"
+printf '%s\n' '[{"number":21,"state":"OPEN","isCrossRepository":true},{"number":22,"state":"OPEN","isCrossRepository":false}]' >"$tmp/prs.json"
+check Next "a revisão direta usa o único PR da branch do repositório" "22" "$(python3 "$script" pr "$tmp/prs.json")"
+printf '%s\n' '[]' >"$tmp/prs.json"
+result="$(python3 "$script" pr "$tmp/prs.json")"; code=$?
+check Next "lista vazia é ausência confirmada" "0 " "$code $result"
+pkg agente,spec-aprovada - "$(jq -nc '[range(100)|{number:(.+1),state:"CLOSED"}]')" "0|$TRI" "60|$SPEC"
+check Next "lista potencialmente truncada é inconclusiva" "pr-consulta-inconclusiva" "$(field inconsistencia)"
+
 # --- CA9: inconsistências e branch ---
 pkg agente,spec-aprovada - '[]' "0|$TRI"
 check CA9 "spec-aprovada-sem-spec" "spec-aprovada-sem-spec" "$(field inconsistencia)"

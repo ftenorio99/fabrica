@@ -1,5 +1,7 @@
 # ADR 0016: Isolamento do job do dispatcher por proxy com marcadores e usuário sem rede direta
 
+**Transição NEXT-005.** A Next delega a execução e o julgamento à sessão do harness. As decisões abaixo documentam o contexto histórico e os contratos preservados. Consulte a [distribuição da Next](../guias/distribuicao-next.md).
+
 **Status:** aceito · **Data:** 2026-11-19 · **Origem:** issue #106
 
 ## Contexto

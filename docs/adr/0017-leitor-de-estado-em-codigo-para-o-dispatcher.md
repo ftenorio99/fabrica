@@ -1,11 +1,13 @@
 # ADR 0017: Leitor de estado em código para o dispatcher
 
+**Transição NEXT-005.** A Next delega a execução e o julgamento à sessão do harness. As decisões abaixo documentam o contexto histórico e os contratos preservados. Consulte a [distribuição da Next](../guias/distribuicao-next.md).
+
 **Status:** aceito · **Data:** 2026-11-19 · **Origem:** issue #107
 
 ## Contexto
 A retomada por evento do dispatcher (#107) faz o workflow acordar a cada gesto do usuário na issue ou no PR e precisa decidir qual etapa rodar. A fonte da verdade do estado é a tabela de [estados.md](../../skills/status/estados.md), hoje interpretada pelos agentes e pelo `/fabrica:status` a partir das labels, dos marcadores de comentário e do PR da branch.
 
-A decisão tem de ser determinística e barata, porque acontece a cada evento, e tem de cobrir a tabela inteira: o estado 4 distingue triagem de spec pelo último comentário do agente, os estados 8 a 13 dependem do PR, e as linhas 1a e 1b dependem da checklist de ação externa. A tabela muda com o fluxo; a [#105](../../specs/SPEC-105.md) e a [#106](../../specs/SPEC-106.md) já entregaram o workflow e o isolamento do job, e esta é a primeira etapa que precisa decidir entre todas as etapas.
+A decisão tem de ser determinística e barata, porque acontece a cada evento, e tem de cobrir a tabela inteira: o estado 4 distingue triagem de spec pelo último comentário do agente, os estados 8 a 13 dependem do PR, e as linhas 1a e 1b dependem da checklist de ação externa. A tabela muda com o fluxo; a [#105](https://github.com/ftenorio99/fabrica/blob/2072908262daafdaa8a609c4d7b4b3b66dd09e58/specs/SPEC-105.md) e a [#106](https://github.com/ftenorio99/fabrica/blob/2072908262daafdaa8a609c4d7b4b3b66dd09e58/specs/SPEC-106.md) já entregaram o workflow e o isolamento do job, e esta é a primeira etapa que precisa decidir entre todas as etapas.
 
 ## Decisão
 O dispatcher lê o estado com um programa puro, `scripts/issue-state.py`, que recebe o JSON já coletado pelo `scripts/dispatch.sh` e imprime `linha`, `etapa`, `quem` e `inconsistencia`. O programa reproduz as regras da tabela de estados.md, inclusive a precedência de cima para baixo, e tem testes unitários com pacotes JSON fixos (`scripts/test-issue-state.sh`). O `dispatch.sh` faz a coleta com `gh issue view`, `gh api .../comments` e `gh pr list`, porque é ele que tem o token e o repositório; o programa não faz rede.

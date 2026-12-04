@@ -35,6 +35,8 @@ Um comentário por issue (ou PR) e por gatilho. A primeira linha é o marcador, 
 - **Um evento, uma lição:** quando um evento cai em dois gatilhos, use o mais específico. Escalonamento por rodadas de correção registra `rodadas`; escalonamento por achados pendentes registra `achado-pendente`. Os demais escalonamentos registram `escalonado`.
 - **Onde:** as lições automáticas vão sempre na issue, mesmo quando o evento aconteceu no PR. Cite o PR na evidência.
 
+O gatilho `modelo` é histórico. A Next registra lições do fluxo e usa modelo e esforço selecionados na sessão.
+
 ## Publicar
 1. Escreva o bloco com a ferramenta Write na pasta temporária da sessão.
 2. Procure um comentário da issue que comece com `<!-- fabrica:licao gatilho=<gatilho> -->`, com o mesmo gatilho: `gh api repos/<dono>/<repo>/issues/<nº>/comments --paginate -q '.[] | select(.body | startswith("<!-- fabrica:licao gatilho=<gatilho> -->")) | .id'`.

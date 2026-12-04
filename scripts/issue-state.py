@@ -12,7 +12,7 @@ Uso:
         nada.
     issue-state.py state <pacote.json>
         O pacote é {"issue": <gh issue view>, "acao": <linha do acao-status.py
-        ou null>, "prs": <gh pr list --json ... ou []>}. Imprime uma linha:
+        ou null>, "prs": <gh pr list --json ... ou null se desconhecido>}. Imprime uma linha:
 
         linha=<1|1a|1b|2…13|-> etapa=<triagem|spec|implementar|revisar|-> quem=<agente|usuario> inconsistencia=<código|->
 
@@ -24,6 +24,9 @@ Uso:
         Imprime a identidade em Markdown da SPEC publicada na branch atual.
     issue-state.py spec-approved <nº> <issue.json> <timeline.json>
         Confere a aprovação e a identidade da SPEC na worktree da issue.
+    issue-state.py pr <lista.json>
+        Imprime o número do PR inequívoco ou nada se a lista estiver vazia.
+        Sai com 2 quando a associação é ambígua ou a consulta é inconclusiva.
 
 Arquivo ausente ou JSON inválido sai com código 2, como o acao-status.py.
 """
@@ -250,14 +253,28 @@ def check_spec_approval(number, issue, pages):
 
 
 def pick_pr(prs):
-    """O PR aberto da branch; sem aberto, o mais recente por updatedAt."""
-    prs = [p for p in prs or [] if isinstance(p, dict)]
-    if not prs:
-        return None
-    opened = [p for p in prs if str(p.get("state", "")).upper() == "OPEN"]
-    if opened:
-        return opened[0]
-    return max(prs, key=lambda p: when(p.get("updatedAt")) or OLDEST)
+    """Prefere um único PR aberto da branch a PRs encerrados."""
+    # As consultas nativas pedem até 100 itens. Uma lista no limite pode estar truncada.
+    if not isinstance(prs, list) or len(prs) >= 100:
+        raise ValueError("pr-consulta-inconclusiva")
+    numbers = set()
+    candidates = []
+    for pr in prs:
+        if not isinstance(pr, dict):
+            raise ValueError("pr-consulta-inconclusiva")
+        number = pr.get("number")
+        if (type(number) is not int or number < 1 or number in numbers
+                or pr.get("state") not in ("OPEN", "CLOSED", "MERGED")
+                or type(pr.get("isCrossRepository", False)) is not bool):
+            raise ValueError("pr-consulta-inconclusiva")
+        numbers.add(number)
+        if not pr.get("isCrossRepository", False):
+            candidates.append(pr)
+    opened = [pr for pr in candidates if pr["state"] == "OPEN"]
+    eligible = opened or candidates
+    if len(eligible) > 1:
+        raise ValueError("pr-associacao-ambigua")
+    return next(iter(eligible), None)
 
 
 def ci_failing(pr):
@@ -304,7 +321,10 @@ def evaluate(package):
     issue = package.get("issue") or {}
     labels = {l.get("name", "") for l in issue.get("labels") or [] if isinstance(l, dict)}
     items = classify(issue.get("comments"))
-    pr = pick_pr(package.get("prs"))
+    try:
+        pr = pick_pr(package.get("prs"))
+    except ValueError as problem:
+        return "-", "-", "usuario", str(problem)
     pr_open = pr is not None and str(pr.get("state", "")).upper() == "OPEN"
 
     # Inconsistências que não dependem da linha.
@@ -396,10 +416,16 @@ def main(argv):
             print(f"issue-state: {error}", file=sys.stderr)
             return 2
         return 0
-    if len(argv) != 3 or argv[1] not in ("branch", "state"):
-        print("uso: issue-state.py branch <issue.json> | state <pacote.json>", file=sys.stderr)
+    if len(argv) != 3 or argv[1] not in ("branch", "state", "pr"):
+        print("uso: issue-state.py branch <issue.json> | state <pacote.json> | pr <lista.json>", file=sys.stderr)
         return 2
     try:
+        if argv[1] == "pr":
+            with open(argv[2], encoding="utf-8") as handle:
+                pr = pick_pr(json.load(handle))
+            if pr is not None:
+                print(pr["number"])
+            return 0
         data = load(argv[2])
     except (OSError, ValueError) as error:
         print(f"issue-state: não consegui ler {argv[2]}: {error}", file=sys.stderr)

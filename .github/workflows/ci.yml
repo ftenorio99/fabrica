@@ -23,7 +23,7 @@ jobs:
       - name: Instala dependências dos testes
         run: sudo apt-get update && sudo apt-get install -y python3-yaml jq ripgrep
 
-      - name: Roda suítes unitárias
+      - name: Roda a regressão da Next
         shell: bash
         run: |
           falhas=0
@@ -31,6 +31,15 @@ jobs:
             case "$f" in
               scripts/test-job-acceptance.sh|scripts/test-sandbox-acceptance.sh|scripts/test-revisor-quality.sh)
                 echo "==> Pulando $f (teste de aceite / eval sob demanda)"
+                continue
+                ;;
+              scripts/test-claude-result.sh|scripts/test-dispatch.sh|scripts/test-harness.sh|scripts/test-job-isolation.sh|scripts/test-review-execution.sh|scripts/test-review-input.sh|scripts/test-review-result.sh|scripts/test-revisar-coordenacao.sh|scripts/test-setup-dispatcher.sh|scripts/test-stage-model.sh)
+                continue
+                ;;
+              scripts/test-codex.sh)
+                if ! bash "$f" --pacote; then
+                  falhas=$((falhas + 1))
+                fi
                 continue
                 ;;
             esac
@@ -44,3 +53,18 @@ jobs:
             echo "Total de suítes com falha: $falhas"
             exit 1
           fi
+
+      - name: Confere a compatibilidade histórica offline
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          falhas=0
+          for suite in claude-result dispatch harness job-isolation review-execution review-input review-result revisar-coordenacao setup-dispatcher stage-model; do
+            if ! bash "scripts/test-$suite.sh"; then
+              falhas=$((falhas + 1))
+            fi
+          done
+          if ! bash scripts/test-codex.sh --legado; then
+            falhas=$((falhas + 1))
+          fi
+          test "$falhas" -eq 0

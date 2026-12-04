@@ -1,5 +1,7 @@
 # Dispatcher legado no GitHub Actions
 
+Este material descreve a arquitetura anterior. O laboratório `fabrica-teste` foi descontinuado. Seus workflows ainda constam como ativos e a recomendação é desativá-los com autorização separada antes de trocar a origem flutuante. Veja a [decisão de transição](transicao-next.md).
+
 O dispatcher é um workflow do GitHub Actions que roda as etapas de agente sem sessão na sua máquina: a cada gesto seu na issue ou no PR, o runner instala o Claude Code e o plugin, relê o estado da issue e roda as etapas até o próximo portão em que você age ([ADR 0015](../adr/0015-dispatcher-no-github-actions.md), [ADR 0017](../adr/0017-leitor-de-estado-em-codigo-para-o-dispatcher.md)). O primeiro piloto foi planejado para o Kairo.
 
 A Fábrica Next opera em sessão nativa. Para manter um consumidor existente, use o workflow e o plugin da mesma revisão legada. O workflow antigo baixa o marketplace durante cada job. Fixe a origem numa revisão compatível antes de migrar o fluxo.

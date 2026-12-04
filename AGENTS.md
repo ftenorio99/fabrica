@@ -28,3 +28,7 @@ Os testes offline da publicação assistida rodam com `bash scripts/test-publica
 - Cada skill aplica e remove as labels da sua etapa, conforme a tabela de labels em `skills/status/estados.md`. Ao mudar o fluxo (labels, marcadores, etapas), atualize essa máquina de estados no mesmo PR.
 - O argumento de uma etapa de agente é só o número da issue ou do PR. O texto da issue, do PR e dos comentários a etapa lê com `gh`, nunca pelo argumento ([ADR 0008](docs/adr/0008-texto-externo-fora-do-prompt.md)).
 - PR que muda comportamento de uma skill, label, estado ou comando atualiza o manual em `docs/` no mesmo PR. O manual explica e remete às skills; não copie regras nem tabelas delas.
+
+## Distribuição Next
+O inventário comum está em `codex/resources.json`. O builder gera o marketplace Codex e as árvores filtradas dos demais harnesses. Consulte [Distribuição da Next](docs/guias/distribuicao-next.md) e [Transição](docs/guias/transicao-next.md). A revisão formal e o dispatcher permanecem como fontes históricas.
+A revisão nativa tem cobertura editorial em `bash scripts/test-revisar-nativo.sh`. O CI mantém as regressões exclusivamente legadas em um passo offline separado enquanto a transição estiver em curso.

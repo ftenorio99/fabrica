@@ -1,5 +1,7 @@
 # ADR 0027: Review Results sob custódia local e publicação autorizada numa branch órfã
 
+**Transição NEXT-005.** A Next delega a execução e o julgamento à sessão do harness. As decisões abaixo documentam o contexto histórico e os contratos preservados. Consulte a [distribuição da Next](../guias/distribuicao-next.md).
+
 **Status:** proposto · **Data:** 2026-11-29 · **Origem:** issue #134
 
 ## Contexto

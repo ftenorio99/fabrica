@@ -1,6 +1,6 @@
 # fabrica
 
-Fábrica de software pessoal: eu entro com requisitos e revisão; agentes de IA fazem triagem, especificação, implementação e verificação. Empacotada como plugin do Claude Code.
+Fábrica de software pessoal: eu entro com requisitos e revisão; agentes de IA fazem triagem, especificação, implementação e verificação. As skills são compartilhadas por Claude Code, Codex, OpenCode e Antigravity.
 
 ```
 prd → backlog → [aplico agente] → triagem → spec → [aprovo a spec] → implementação → revisão → PR → [aprovo o PR] → merge
@@ -12,7 +12,7 @@ No Claude Code:
 /plugin marketplace add ftenorio99/fabrica
 /plugin install fabrica@fabrica
 ```
-A fábrica usa o `gh` autenticado, numa versão mínima definida em `scripts/check-gh.sh`. Depois, rode `/fabrica:setup` no clone de um projeto: ele confere o `gh`, cria as labels, instala os hooks do git e oferece a statusline da fábrica. Para desenvolver a própria fábrica sem instalar: `claude --plugin-dir ~/projetos/fabrica`.
+A origem acima é o canal existente. Para testar a Next em perfil isolado, [gere os artefatos filtrados a partir de um SHA](docs/guias/distribuicao-next.md). No projeto, rode `/fabrica:setup` para conferir `gh`, labels, hooks Git, isolamento e CI.
 
 ## Manual
 O manual de uso está em [`docs/`](docs/README.md): primeiros passos, fluxo, comandos, princípios, solução de problemas, glossário e guias.

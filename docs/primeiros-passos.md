@@ -15,7 +15,7 @@
   O motivo de não vir dentro do plugin está no [ADR 0001](adr/0001-context7-instalado-por-usuario.md).
 
 ## Instalar o plugin
-No Claude Code:
+Para testar a Next, use a [distribuição filtrada](guias/distribuicao-next.md) em um perfil separado. O canal atual do Claude Code usa:
 ```
 /plugin marketplace add ftenorio99/fabrica
 /plugin install fabrica@fabrica
@@ -32,7 +32,7 @@ Quando a fábrica ganhar uma versão nova (um PR mergeado neste repositório):
 /plugin marketplace update fabrica
 /reload-plugins
 ```
-Os hooks do git e a statusline instalados na máquina se atualizam sozinhos na próxima sessão, quando a versão muda.
+Ao atualizar a Next, use a origem e o procedimento do seu harness. O Setup confere os hooks Git e protege a instalação compartilhada contra downgrade.
 
 ## Onde rodar cada comando
 | Comando | Onde |

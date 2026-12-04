@@ -47,7 +47,7 @@ Avançar roda a partir da sessão atual, que escolhe modelo e esforço nas confi
 
 Use [Pesquisar](../skills/pesquisar/SKILL.md) quando uma escolha exigir evidência adicional, durante as etapas do fluxo ou de forma independente. A referência entra na própria etapa.
 
-Antes de liberar o PR, a revisão confere se a `main` avançou em arquivos que ele toca ou se há conflito e, nesses casos, atualiza a branch e espera o CI de novo ([`revisar`](../skills/revisar/SKILL.md#conferir-a-base)).
+Se a associação da issue a um PR estiver ambígua, a etapa para para decisão humana. Antes de liberar o PR, a revisão confere se a `main` avançou em arquivos que ele toca ou se há conflito e, nesses casos, atualiza a branch e espera o CI de novo ([`revisar`](../skills/revisar/publicar.md#conferir-a-base)).
 
 O revisor tem um teto de turnos. Uma revisão parcial, que parou no teto, não aprova nada: a revisão roda o revisor de novo uma vez e, se ele parar no teto outra vez, deixa o PR em rascunho e escala ([`revisar`](../skills/revisar/SKILL.md)).
 

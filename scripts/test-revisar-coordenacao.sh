@@ -52,8 +52,7 @@ done
 check CA20 "modo-gate.txt ausente sai com 7" 7 "$(rc ri modo --arquivo "$tmp/nao-existe")"
 
 echo "== CA20: texto da skill e da coordenação"
-ts="$(cat "$skill")"; tc="$(cat "$coord" 2>/dev/null)"
-check Next "a skill de revisão independe da coordenação legada" sim   "$(if grep -qE 'coordenacao[.]md|modo-gate[.]txt|review-(input|result|execution)[.]py' <<<"$ts"; then echo não; else echo sim; fi)"
+tc="$(cat "$coord" 2>/dev/null)"
 check CA20 "desligado: a skill não chama o review-result.py" sim "$(tem "$tc" '**`desligado`:**' 'não chame o `review-result.py`')"
 check CA20 "sombra: o legado decide label, orçamento e escalonamento sem consultar o núcleo" sim \
   "$(tem "$tc" '**`sombra`:**' 'sem consultar o núcleo' '**Núcleo (sombra):** indisponível' '**Gate (sombra):**')"
@@ -66,9 +65,6 @@ check CA20 "cenário obrigatório de revogação: a aprovação da construção 
 check CA20 "a concordância falha fechada e o modo inválido vira desligado" sim "$(tem "$tc" 'falha fechada' 'trate como `desligado`')"
 check CA20 "o comentário fabrica:revisar traz o ponteiro e as linhas Pedido processado (CA22, D36)" sim \
   "$(tem "$tc" '**Review Result:**' 'review-input.py processado')"
-check CA20 "o SKILL.md continua com o passo de conferir a base e o limite de duas rodadas (#91, #137)" sim \
-  "$(tem "$ts" '### Conferir a base' 'No máximo **duas rodadas de correção**')"
-
 # --- projeto, gh falso com escrita registrada e a cadeia real até o gate ----------------------------------------
 gd="$tmp/gh"; mkdir -p "$gd" "$tmp/bin"
 cat >"$tmp/bin/gh" <<'GH'
@@ -813,17 +809,16 @@ check CA24 "só a coordenação legada aponta o esquema distribuído" sim \
   "$(if ! grep -qF 'review-result-v1.md' "$raiz/agents/revisor.md" "$raiz/agy-agents/revisor.md" &&
        grep -qF '<diretório base desta skill>/review-result-v1.md' "$coord"; then echo sim; else echo não; fi)"
 check CA24 "guia novo, índice do manual e guia de revisão remetem ao Review Result" sim \
-  "$([[ -f "$raiz/docs/guias/review-result.md" ]] && grep -q 'guias/review-result.md' "$raiz/docs/README.md" && grep -q '(review-result.md)' "$raiz/docs/guias/revisar-pr.md" && echo sim)"
+  "$([[ -f "$raiz/docs/guias/review-result.md" ]] && grep -q 'guias/review-result.md' "$raiz/docs/README.md" && grep -q '/docs/guias/review-result.md)' "$raiz/docs/guias/revisar-pr.md" && echo sim)"
 check CA24 "o guia novo descreve os três modos e o modo entregue" sim \
   "$(tem "$(cat "$raiz/docs/guias/review-result.md")" '`desligado`' '`sombra` (o modo entregue)' '`concordancia`' 'janela da label')"
 check CA24 "AGENTS.md cita os scripts e os testes novos" sim \
   "$(tem "$(cat "$raiz/AGENTS.md")" 'review-input.py' 'test-review-input.sh' 'review-execution.py' 'test-review-execution.sh' 'test-revisar-coordenacao.sh' 'modo-gate.txt' 'test-review-gate-properties.py')"
-check CA24 "o CI do repositório roda o teste novo (glob scripts/test-*.sh sem exclusão dele)" sim \
-  "$(grep -q 'for f in scripts/test-\*.sh' "$raiz/.github/workflows/ci.yml" && ! grep -q 'test-revisar-coordenacao' "$raiz/.github/workflows/ci.yml" && echo sim)"
-check CA24 "inventário do Codex: os arquivos novos do revisar e os três scripts do núcleo" "" \
-  "$(for f in skills/revisar/coordenacao.md skills/revisar/modo-gate.txt skills/revisar/review-result-v1.md skills/revisar/review-result-v1-exemplo.json scripts/review-input.py scripts/review-result.py scripts/review-execution.py docs/guias/review-result.md; do jq -e --arg f "$f" '.files|index($f)' "$raiz/codex/resources.json" >/dev/null || echo "falta $f"; done)"
-check CA24 "inventário do Codex: o review-input.py depende do núcleo e do modo-gate.txt" '["scripts/review-result.py","skills/revisar/modo-gate.txt"]' \
-  "$(jq -c '.dependencies["scripts/review-input.py"]' "$raiz/codex/resources.json")"
+check CA24 "o pacote exclui a coordenação formal e conserva as fontes" "" \
+  "$(for f in skills/revisar/coordenacao.md skills/revisar/modo-gate.txt skills/revisar/review-result-v1.md skills/revisar/review-result-v1-exemplo.json scripts/review-input.py scripts/review-result.py scripts/review-execution.py docs/guias/review-result.md; do
+       [[ -f "$raiz/$f" ]] || echo "fonte ausente $f"
+       if jq -e --arg f "$f" '(.files | index($f)) or (.dependencies | has($f))' "$raiz/codex/resources.json" >/dev/null; then echo "distribuído $f"; fi
+     done)"
 check CA24 "paridade: os harnesses da coordenação são os do extract, e o Codex é recusado" sim \
   "$(python3 -I -c 'import re,sys;s=open(sys.argv[1]).read();print("sim" if re.search(r"HARNESSES = \(\"claude-code\", \"opencode\", \"antigravity\"\)",s) else "não")' "$raiz/scripts/review-execution.py" | grep -q sim && tem "$tc" '--harness claude-code' 'O preflight formal de OpenCode e Antigravity informa a falta de um leitor nativo atribuível' 'Os leitores sintéticos continuam cobertos por fixtures')"
 check CA24 "paridade: o OpenCode lê o revisor e as skills do próprio repositório (sem cópia a manter)" sim \

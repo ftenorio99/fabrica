@@ -14,7 +14,7 @@ Antes de avançar, leia [Autorização de operações](../etapas/regras.md#autor
 ## 1. Escolher e ler
 - Confira o `gh` com `bash <diretório base desta skill>/../../scripts/check-gh.sh`. Use somente o repositório atual.
 - Com número, leia essa issue. Sem número, escolha uma issue aberta com `agente` cuja próxima etapa seja do agente. Prefira a mais perto do merge e, em empate, o menor número. Trabalhe em uma issue por execução.
-- Use a coleta e as regras de [Status](../status/SKILL.md#1-coletar) e [estados.md](../status/estados.md) para ler labels, comentários, branch, PR, CI e ações externas da issue. Se a leitura falhar, a issue estiver fora do fluxo, houver inconsistência ou `em-andamento` recente de uma execução legada, informe o motivo e pare.
+- Use a coleta e as regras de [Status](../status/SKILL.md#1-coletar) e [estados.md](../status/estados.md) para ler labels, comentários, branch, PR, CI e ações externas da issue. Se a leitura falhar, a issue estiver fora do fluxo, houver inconsistência ou `em-andamento` recente de uma execução legada, informe o motivo e pare. Se a associação ao PR estiver ambígua, mostre os candidatos e espere a resolução humana. Uma consulta inconclusiva não autoriza iniciar implementação ou revisão.
 
 ## 2. Executar até o portão
 Invoque a etapa pela ferramenta nativa de skills, com apenas o número da issue como argumento. No Claude Code, use `Skill` com o nome `fabrica:<etapa>` e o número em `args`. Em um harness sem invocação equivalente, carregue a instrução vinculada na tabela e execute-a na sessão atual. Preserve o modelo, o esforço e as evidências no encadeamento.

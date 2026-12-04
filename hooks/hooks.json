@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh\"",
             "timeout": 15
           },
           {
@@ -23,12 +23,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/protect-main.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/protect-main.sh\"",
             "timeout": 15
           },
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/protect-production.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/protect-production.sh\"",
             "timeout": 15
           }
         ]
@@ -38,7 +38,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/protect-main.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/protect-main.sh\"",
             "timeout": 15
           }
         ]

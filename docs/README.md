@@ -33,7 +33,9 @@ Tudo acontece no GitHub do próprio projeto: as tarefas são issues, o estado de
 | [Isolamento do agente](guias/isolamento-do-agente.md) | Escolher entre a VM do `sbx` e o modo sem sandbox, preparar a VM, ampliar os domínios e listar os padrões de produção. |
 | [Corpus de pesquisa](guias/pesquisa.md) | Cadastrar uma projeção autorizada nas instruções pessoais do harness e reutilizá-la nas pesquisas. |
 | [Migrar para o AGENTS.md](guias/migrar-para-agents-md.md) | O projeto tem as regras só no `CLAUDE.md`, ou tem os dois arquivos sem o import. |
-| [Codex](guias/codex.md) | Gerar e instalar o plugin local, descobrir Skills em worktrees e configurar modelos por etapa. |
+| [Pacotes da Next](guias/distribuicao-next.md) | Gerar e testar os pacotes filtrados em cada harness. |
+| [Transição da Next](guias/transicao-next.md) | Disposição dos consumidores, reversão e resultados dos pilotos. |
+| [Codex](guias/codex.md) | Gerar e instalar o plugin local, descobrir skills em worktrees e usar o revisor da sessão. |
 | [Antigravity](guias/antigravity.md) | Usar a fábrica pelo Antigravity CLI (`agy`): o que funciona, o que não funciona e as issues que acompanham os consertos. |
 | [Telas e screenshots](guias/telas-e-screenshots.md) | Numa issue com interface: a descrição das telas na spec, o alvo `make screenshots` do projeto, os dispositivos, onde as imagens do PR ficam e como acrescentar a reserva a um `ci.yml` já copiado. |
 | [CI do PR](guias/ci-do-pr.md) | Instalar o modelo de CI da fábrica, que roda `make lint`, `make test` e `make e2e` em cada PR, preparar o `.env.example` para ele e adaptar a cópia do projeto. |

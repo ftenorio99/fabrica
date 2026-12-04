@@ -1,5 +1,7 @@
 # Solução de problemas
 
+Se Status, Avançar ou Revisar indicar PR ambíguo, confira os PRs da branch da SPEC e resolva a associação antes de retomar. Se a consulta for inconclusiva, restabeleça o acesso ao GitHub antes de usar o resultado para agir.
+
 Problemas que já apareceram no uso real e como resolver cada um.
 
 ## O comando agiu no repositório errado ou não achou a issue

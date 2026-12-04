@@ -20,7 +20,7 @@ Cada etapa é uma skill que você pode chamar como `/fabrica:<nome>`. O harness 
 - Detalhes: [`skills/backlog/SKILL.md`](../skills/backlog/SKILL.md).
 
 ## `/fabrica:setup [<dono>/<repo>]`
-Prepara labels, hooks Git, isolamento e CI de PR. A instalação dos hooks e a criação do CI onde ainda não existe usam as confirmações descritas na [skill de setup](../skills/setup/SKILL.md). Quem usa o dispatcher existente encontra a manutenção no [guia legado](guias/dispatcher.md).
+Prepara labels, hooks Git, isolamento e CI de PR. A instalação dos hooks e a criação do CI onde ainda não existe usam as confirmações descritas na [skill de setup](../skills/setup/SKILL.md). Quem usa o dispatcher existente encontra a manutenção no [guia legado](https://github.com/ftenorio99/fabrica/blob/2072908262daafdaa8a609c4d7b4b3b66dd09e58/docs/guias/dispatcher.md).
 
 ## `/fabrica:pesquisar <questão técnica> [recorte autorizado]`
 

@@ -1,5 +1,7 @@
 # ADR 0014: Uma worktree por issue
 
+**Transição NEXT-005.** A operação atual usa `ensure` e `list` para criar e retomar worktrees. A regra anterior de limpeza automática fica registrada abaixo como histórico. Consulte a [distribuição da Next](../guias/distribuicao-next.md).
+
 **Status:** aceito · **Data:** 2026-11-18 · **Origem:** issue #182
 
 ## Contexto

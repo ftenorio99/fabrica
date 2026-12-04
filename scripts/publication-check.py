@@ -36,7 +36,7 @@ RESOURCE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-
 APPROVE = "fabrica:aprovo-spec"
 MANIFESTS = (".claude-plugin/plugin.json", "codex/plugin.json")
 BUILDER = "codex/build-plugin.py"
-BUILDER_SHA256 = "be2e22facdec8da0c50c0f8d6c833ee5c1e6d6ab2d4e1d76fac15f00ba886797"
+BUILDER_SHA256 = "3a158b7d6e1e29c17cd22352d7b5532dd7ca5a2f724c2a4c3210d995ee4586be"
 MAX_DATA = 16 * 1024 * 1024
 REGULAR_MODES = {"100644", "100755"}
 

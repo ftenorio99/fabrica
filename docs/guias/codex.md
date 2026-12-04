@@ -1,5 +1,9 @@
 # Plugin Codex local
 
+Use o [pacote filtrado e identificado pelo SHA](distribuicao-next.md) em um perfil descartável. As 14 skills compartilham o fluxo nativo da Next. A referência do revisor acompanha o pacote e a sessão fornece a execução e o isolamento.
+
+As seções sobre resolvedor, executor e normalização documentam as fontes legadas. Para operar ou recuperar registros desse caminho, consulte a [transição](transicao-next.md).
+
 A Fabrica pode ser empacotada como plugin Codex a partir do clone. O marketplace local `fabrica-local` instala o catálogo `fabrica`, incluindo as Skills compartilhadas, suas regras e seus recursos. A versão de referência é Codex CLI 0.172.0. O empacotador e o resolvedor exigem Linux com procfs em `/proc` e Python 3.10 ou superior. A geração exige um sistema de arquivos que aceite publicação atômica por `renameat2(RENAME_NOREPLACE)`.
 
 ## Gerar e instalar
@@ -22,7 +26,7 @@ A geração fixa o temporário, a árvore gerada e o destino em descritores, con
 
 O plugin expõe as Skills como `fabrica:<skill>`, inclusive nas worktrees. Se a fonte canônica marca uma Skill como `disable-model-invocation: true`, o pacote exige invocação explícita no Codex. A alternativa de desenvolvimento é a descoberta de Skills em `.agents/skills`.
 
-## Configurar os modelos das etapas
+## Configurar os modelos das etapas no legado
 
 Crie `.fabrica/codex-models.json` na raiz do projeto com as quatro etapas. Substitua os IDs ilustrativos por IDs nativos disponíveis na sua conta.
 
@@ -76,7 +80,7 @@ Quando `core.hooksPath` aponta para o diretório compartilhado, o setup das duas
 
 Para verificar em um ambiente descartável, rode `bash scripts/test-codex.sh` e `python3 -I codex/test-local.py`. O segundo comando usa Codex CLI e Bubblewrap e exercita apenas o ciclo local do catálogo com rede isolada. [SPEC-245](../../specs/SPEC-245.md) · [ADR 0022](../adr/0022-distribuicao-e-selecao-codex.md)
 
-## Executor programático
+## Executor programático legado
 
 A entrada `codex/exec-stage.py` recebe runtime explícito, etapa, issue, clone, worktree, raiz de artefatos e prazo em segundos. Nesta versão ela recusa execução pública enquanto a contenção real da CLI não estiver comprovada. A suíte determinística exercita a interface, o lançamento e o supervisor com um perfil interno de fixtures. Argumentos ou variáveis de ambiente não liberam esse gate. [SPEC-251](../../specs/SPEC-251.md) · [ADR 0023](../adr/0023-observacao-do-executor-codex.md)
 
