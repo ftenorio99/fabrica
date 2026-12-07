@@ -1,5 +1,7 @@
 # Publicação assistida na Fabrica
 
+A Next preserva o verificador da SPEC-270 no checkout confiável do operador. A prova estrutural Codex faz parte do preflight. O aceite da árvore instalada nos outros harnesses continua como evidência separada. Consulte a [distribuição filtrada](distribuicao-next.md).
+
 O utilitário `scripts/publication-check.py` coleta fatos em leitura. A pessoa que opera a publicação recebe um relatório em português no stdout e um recibo JSON local. O recibo descreve o que foi observado naquele intervalo. A publicação e os portões de aprovação continuam com o mantenedor.
 
 ## Preparar a consulta

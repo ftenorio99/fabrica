@@ -123,12 +123,14 @@ else
     "$(yesno grep -q 'The loader skips this agent' <<<"$out")"
 fi
 
-# --- CA19 (SPEC-262): o bloco Review Result v1, nos dois arquivos ---
+# --- CA19 (SPEC-262): instruções do contrato legado e fixtures ---
 fx="$root/scripts/fixtures/review-result"
 secao() { awk '/^## Review Result \(bloco JSON\)$/ { on = 1 } on' "$1"; }
-sec="$(secao "$agent")"
-check CA19 "agents/revisor.md tem a seção do bloco Review Result" sim "$(yesno test -n "$sec")"
-check CA19 "a seção é igual no agy-agents/revisor.md" sim "$(yesno test "$sec" = "$(secao "$agy_agent")")"
+sec="$(secao "$root/skills/revisar/coordenacao.md")"
+check CA19 "o guia legado preserva a seção do bloco Review Result" sim "$(yesno test -n "$sec")"
+for file in "$agent" "$agy_agent"; do
+  check Next "revisor nativo só devolve o parecer em Markdown (${file#"$root/"})" sim     "$(yesno test -z "$(secao "$file")")"
+done
 todos() { local t="$1" p; shift; for p in "$@"; do grep -qF -- "$p" <<<"$t" || { echo não; return; }; done; echo sim; }
 check CA19 "o bloco é um único \`\`\`json com kind review_result e version 1" sim \
   "$(todos "$sec" 'um único bloco ```` ```json ````' '"kind": "review_result"' '"version": 1')"

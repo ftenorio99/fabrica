@@ -52,8 +52,7 @@ done
 check CA20 "modo-gate.txt ausente sai com 7" 7 "$(rc ri modo --arquivo "$tmp/nao-existe")"
 
 echo "== CA20: texto da skill e da coordenação"
-ts="$(cat "$skill")"; tc="$(cat "$coord" 2>/dev/null)"
-check CA20 "o SKILL.md remete à coordenacao.md e ao modo-gate.txt" sim "$(tem "$ts" 'coordenacao.md' 'modo-gate.txt')"
+tc="$(cat "$coord" 2>/dev/null)"
 check CA20 "desligado: a skill não chama o review-result.py" sim "$(tem "$tc" '**`desligado`:**' 'não chame o `review-result.py`')"
 check CA20 "sombra: o legado decide label, orçamento e escalonamento sem consultar o núcleo" sim \
   "$(tem "$tc" '**`sombra`:**' 'sem consultar o núcleo' '**Núcleo (sombra):** indisponível' '**Gate (sombra):**')"
@@ -66,9 +65,6 @@ check CA20 "cenário obrigatório de revogação: a aprovação da construção 
 check CA20 "a concordância falha fechada e o modo inválido vira desligado" sim "$(tem "$tc" 'falha fechada' 'trate como `desligado`')"
 check CA20 "o comentário fabrica:revisar traz o ponteiro e as linhas Pedido processado (CA22, D36)" sim \
   "$(tem "$tc" '**Review Result:**' 'review-input.py processado')"
-check CA20 "o SKILL.md continua com o passo de conferir a base e o limite de duas rodadas (#91, #137)" sim \
-  "$(tem "$ts" '### Conferir a base' 'No máximo **duas rodadas de correção**')"
-
 # --- projeto, gh falso com escrita registrada e a cadeia real até o gate ----------------------------------------
 gd="$tmp/gh"; mkdir -p "$gd" "$tmp/bin"
 cat >"$tmp/bin/gh" <<'GH'
@@ -765,8 +761,8 @@ check CA21 "apagar um achado da rodada anterior: o validate recusa (achado-sumiu
   "$(rc rr validate --fase julgador --anterior "$tmp/j21-1.json" "$tmp/j21-y.json" >/dev/null; grep -q achado-sumiu "$tmp/out" "$tmp/err" && echo sim)"
 check CA21 "a projeção do render mostra os achados com ID, estado e SHA" sim \
   "$(rr render "$fx/adr-0024-r2.json" >"$tmp/r21.md" 2>/dev/null; for x in 'A1 \| bloqueante \| correcao \| resolvido' 'A3 \|' 'A4 \| importante \| correcao \| aberto'; do grep -qE "$x" "$tmp/r21.md" || { echo "falta $x"; exit; }; done; grep -q '222222222222' "$tmp/r21.md" && echo sim)"
-check CA21 "o julgador lê o resultado anterior só para manter os IDs (instrução nos dois arquivos do revisor)" sim \
-  "$(for f in "$raiz/agents/revisor.md" "$raiz/agy-agents/revisor.md"; do grep -qF "mesmo \`id\`" "$f" || { echo "falta em $f"; exit; }; done; echo sim)"
+check CA21 "o guia do julgador legado preserva os IDs anteriores" sim \
+  "$(tem "$tc" 'mesmo `id`' 'leia-o só como referência')"
 
 echo "== CA23: base com sobreposição"
 bd() { ri base --modo "$1" --drift "$2" | jq -c '[.acao,.motivo_rodada,.conta_como_correcao,(.registro|length)]'; }
@@ -780,8 +776,10 @@ check CA23 "desligado: fluxo legado" '["fluxo-legado",null,null,0]' "$(bd deslig
 
 echo "== CA22 e CA24: estados, esquema do julgador, manual, inventário e paridade"
 te="$(cat "$raiz/skills/status/estados.md")"
-check CA22 "estados.md descreve as linhas do núcleo sem estado novo nem label nova" sim \
-  "$(tem "$te" 'linhas do núcleo de revisão' '**Review Result:** <caminho> (sha256 <hash>, local|publicado)' 'não há label nova' '**Pedido processado:**' '**Gate (sombra):**')"
+check Next "estados.md vincula o parecer ao head publicado" sim \
+  "$(tem "$te" '**Head revisado:**' 'compare-o com o SHA do comentário')"
+check Next "estados.md independe de marcadores do núcleo legado" "" \
+  "$(grep -E 'Review Result:|Pedido processado:|Gate \(sombra\)' <<<"$te")"
 check CA22 "nenhuma label nova no setup-labels.sh nem na tabela de labels" "" \
   "$(grep -iE 'review.?result|gate-sombra|nucleo' "$raiz/scripts/setup-labels.sh"; sed -n '/^## Labels/,/^## Estados/p' "$raiz/skills/status/estados.md" | grep -iE 'review result|sombra')"
 check CA24 "o esquema mantém a tabela do ADR e o exemplo define a saída bruta" "" \
@@ -807,20 +805,22 @@ if any(exemplo[campo] is not None for campo in ("validade", "gate")):
 PY
 )"
 check CA24 "o exemplo do esquema passa na fase julgador" 0 "$(rc rr validate --fase julgador "$raiz/skills/revisar/review-result-v1-exemplo.json")"
-check CA24 "o revisor e a coordenação apontam o esquema distribuído, não o ADR" sim \
-  "$(r1="$(tem "$(cat "$raiz/agents/revisor.md")" 'review-result-v1.md')"; r2="$(tem "$tc" '<diretório base desta skill>/review-result-v1.md')"; r3="$(grep -c 'docs/adr/0024' "$raiz/agents/revisor.md" "$coord" | grep -v ':0$')"; [[ $r1 == sim && $r2 == sim && -z $r3 ]] && echo sim || echo "$r1 $r2 $r3")"
+check CA24 "só a coordenação legada aponta o esquema distribuído" sim \
+  "$(if ! grep -qF 'review-result-v1.md' "$raiz/agents/revisor.md" "$raiz/agy-agents/revisor.md" &&
+       grep -qF '<diretório base desta skill>/review-result-v1.md' "$coord"; then echo sim; else echo não; fi)"
 check CA24 "guia novo, índice do manual e guia de revisão remetem ao Review Result" sim \
-  "$([[ -f "$raiz/docs/guias/review-result.md" ]] && grep -q 'guias/review-result.md' "$raiz/docs/README.md" && grep -q '(review-result.md)' "$raiz/docs/guias/revisar-pr.md" && echo sim)"
+  "$([[ -f "$raiz/docs/guias/review-result.md" ]] && grep -q 'guias/review-result.md' "$raiz/docs/README.md" && grep -q '/docs/guias/review-result.md)' "$raiz/docs/guias/revisar-pr.md" && echo sim)"
 check CA24 "o guia novo descreve os três modos e o modo entregue" sim \
   "$(tem "$(cat "$raiz/docs/guias/review-result.md")" '`desligado`' '`sombra` (o modo entregue)' '`concordancia`' 'janela da label')"
 check CA24 "AGENTS.md cita os scripts e os testes novos" sim \
   "$(tem "$(cat "$raiz/AGENTS.md")" 'review-input.py' 'test-review-input.sh' 'review-execution.py' 'test-review-execution.sh' 'test-revisar-coordenacao.sh' 'modo-gate.txt' 'test-review-gate-properties.py')"
-check CA24 "o CI do repositório roda o teste novo (glob scripts/test-*.sh sem exclusão dele)" sim \
-  "$(grep -q 'for f in scripts/test-\*.sh' "$raiz/.github/workflows/ci.yml" && ! grep -q 'test-revisar-coordenacao' "$raiz/.github/workflows/ci.yml" && echo sim)"
-check CA24 "inventário do Codex: os arquivos novos do revisar e os três scripts do núcleo" "" \
-  "$(for f in skills/revisar/coordenacao.md skills/revisar/modo-gate.txt skills/revisar/review-result-v1.md skills/revisar/review-result-v1-exemplo.json scripts/review-input.py scripts/review-result.py scripts/review-execution.py docs/guias/review-result.md; do jq -e --arg f "$f" '.files|index($f)' "$raiz/codex/resources.json" >/dev/null || echo "falta $f"; done)"
-check CA24 "inventário do Codex: o review-input.py depende do núcleo e do modo-gate.txt" '["scripts/review-result.py","skills/revisar/modo-gate.txt"]' \
-  "$(jq -c '.dependencies["scripts/review-input.py"]' "$raiz/codex/resources.json")"
+check CA24 "o CI mantém a suíte formal no passo de compatibilidade offline" sim \
+  "$(grep -q 'Confere a compatibilidade histórica offline' "$raiz/.github/workflows/ci.yml" && grep -q 'review-result revisar-coordenacao' "$raiz/.github/workflows/ci.yml" && echo sim)"
+check CA24 "o pacote exclui a coordenação formal e conserva as fontes" "" \
+  "$(for f in skills/revisar/coordenacao.md skills/revisar/modo-gate.txt skills/revisar/review-result-v1.md skills/revisar/review-result-v1-exemplo.json scripts/review-input.py scripts/review-result.py scripts/review-execution.py docs/guias/review-result.md; do
+       [[ -f "$raiz/$f" ]] || echo "fonte ausente $f"
+       if jq -e --arg f "$f" '(.files | index($f)) or (.dependencies | has($f))' "$raiz/codex/resources.json" >/dev/null; then echo "distribuído $f"; fi
+     done)"
 check CA24 "paridade: os harnesses da coordenação são os do extract, e o Codex é recusado" sim \
   "$(python3 -I -c 'import re,sys;s=open(sys.argv[1]).read();print("sim" if re.search(r"HARNESSES = \(\"claude-code\", \"opencode\", \"antigravity\"\)",s) else "não")' "$raiz/scripts/review-execution.py" | grep -q sim && tem "$tc" '--harness claude-code' 'O preflight formal de OpenCode e Antigravity informa a falta de um leitor nativo atribuível' 'Os leitores sintéticos continuam cobertos por fixtures')"
 check CA24 "paridade: o OpenCode lê o revisor e as skills do próprio repositório (sem cópia a manter)" sim \

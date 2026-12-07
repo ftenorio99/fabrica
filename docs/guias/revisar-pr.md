@@ -1,11 +1,11 @@
 # Revisar um PR da fábrica
 
-O PR chegou com `pronto-revisao`: a revisão automática passou e o CI está verde. Falta você.
+Quando o PR recebe `pronto-revisao`, o parecer e a evidência do CI aplicável correspondem ao head do PR. Se o projeto não tiver CI aplicável, o PR registra como essa ausência foi confirmada. A aprovação e o merge são seus.
 
 Quando a revisão roda com o núcleo formal, a prontidão aponta as fontes ausentes por CA antes da
 reserva. O pacote pode indicar uma prova já produzida ou uma verificação que o revisor consegue
 executar. A decisão sobre a suficiência continua com o revisor. Confira os diagnósticos e a
-recuperação no [guia do Review Result](review-result.md).
+recuperação no [guia do Review Result](https://github.com/ftenorio99/fabrica/blob/2072908262daafdaa8a609c4d7b4b3b66dd09e58/docs/guias/review-result.md).
 
 ## Por onde começar
 Leia o **Resumo** para entender o problema da issue, como o PR o resolve e onde encontrar a spec. O [passo 5 de `/fabrica:revisar`](../../skills/revisar/SKILL.md#5-abrir-o-pr) orienta o título e o resumo.
@@ -21,7 +21,7 @@ Num PR de `fix`, a evidência dos critérios que descrevem o bug mostra a reprod
 
 O `/fabrica:status` já resume esses pontos para cada PR que espera você.
 
-Com o núcleo de revisão em `sombra` (o modo entregue), o último comentário da revisão também traz as linhas `**Review Result:**`, `**Pedido processado:**` e `**Gate (sombra):**`, e o corpo do PR lista os achados com ID, estado e SHA. São registros: nenhuma delas pede ação sua. O [guia do Review Result](review-result.md) explica cada uma.
+Com o núcleo de revisão em `sombra` (o modo entregue), o último comentário da revisão também traz as linhas `**Review Result:**`, `**Pedido processado:**` e `**Gate (sombra):**`, e o corpo do PR lista os achados com ID, estado e SHA. São registros: nenhuma delas pede ação sua. O [guia do Review Result](https://github.com/ftenorio99/fabrica/blob/2072908262daafdaa8a609c4d7b4b3b66dd09e58/docs/guias/review-result.md) explica cada uma.
 
 ## Antes do merge
 Outro PR pode ter entrado na `main` depois da revisão, e o CI verde vale para a base antiga. Confira no `/fabrica:status` se o PR tem o alerta de `main` avançada ou de conflito:

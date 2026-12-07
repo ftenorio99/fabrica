@@ -164,19 +164,13 @@ def exercise(root, sentinels):
     build(first)
     install(first)
     verify(True)
-    project = worktree / ".fabrica/codex-models.json"
-    config = {stage: {"runtime": "codex", "model": f"fixture-{stage}"}
-              for stage in ("triagem", "spec", "implementar", "revisar")}
-    config["revisar"]["reasoning_effort"] = "fixture-level"
-    write(project, json.dumps({"version": 1, **config}))
     installed_status = next(
         skill for item in catalog(cwds) for skill in item["skills"] if skill["name"] == "fabrica:status"
     )
-    resolver = Path(installed_status["path"]).parents[2] / "codex/resolve-stage.py"
-    result = run(sys.executable, "-I", resolver, "--runtime", "codex",
-                 "--stage", "revisar", "--project", worktree)
-    assert json.loads(result) == {"stage": "revisar", **config["revisar"]}
-    assert run("bash", resolver.parents[1] / "scripts/setup-githooks.sh",
+    installed_root = Path(installed_status["path"]).parents[2]
+    assert not (installed_root / "codex/resolve-stage.py").exists()
+    assert (installed_root / "skills/revisar/publicar.md").is_file()
+    assert run("bash", installed_root / "scripts/setup-githooks.sh",
                "--check", cwd=worktree) == "ausente"
     assert fingerprint() == original
     # O formato nativo valida nomes anunciados pelo modelo como strings não vazias.

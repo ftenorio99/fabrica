@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gera um marketplace Codex local a partir das fontes da Fabrica."""
+"""Gera o marketplace Codex local ou a árvore nativa da Fábrica."""
 
 import argparse
 import ctypes
@@ -37,6 +37,18 @@ HOOKS_VERSION = re.compile(rf"{VERSION_COMPONENT}(?:\.{VERSION_COMPONENT}){{2}}"
 BASE_MARKER = re.compile(r"<diretório base(?: desta skill| da skill| da etapa)?>")
 STAGE_TAIL = "../<etapa>/"
 ROOTS = {"agents", "scripts", "skills", "templates"}
+NATIVE_FILES = (
+    ".claude-plugin/marketplace.json",
+    ".claude-plugin/plugin.json",
+    "agents.json",
+    "agy-agents/revisor.md",
+    "hooks/hooks.json",
+    "hooks/protect-main.sh",
+    "hooks/protect-production.sh",
+    "hooks/protect-worktree.sh",
+    "hooks/session-start.sh",
+    "opencode/server.ts",
+)
 EDITORIAL_PATH = re.compile(
     r"""(?<![\w/])(?:agents|scripts|skills|templates)/[^\s`<>"',;()]+"""
 )
@@ -56,7 +68,7 @@ EXAMPLE_LINKS = {
     "skills/avancar/SKILL.md": ("url",),
     "skills/metricas/SKILL.md": ("url",),
     "skills/retro/SKILL.md": ("url", "<link>"),
-    "skills/revisar/SKILL.md": ("<link>", "<link do run>"),
+    "skills/revisar/publicar.md": ("<link>", "<link do run>"),
     "skills/status/SKILL.md": ("url", "url do comentário"),
 }
 
@@ -537,7 +549,7 @@ def plugin_manifest(data):
     return plugin
 
 
-def load_package(source_fd):
+def load_package(source_fd, *, layout="codex"):
     # O inventário e o manifesto vêm do diretório confiável da ferramenta,
     # mesmo quando --source seleciona outro clone.
     root_fd = os.open("/", DIRECTORY)
@@ -572,6 +584,23 @@ def load_package(source_fd):
             with directory(skills_fd, (name,)) as folder:
                 if "SKILL.md" in os.listdir(folder) and PurePosixPath("skills", name, "SKILL.md") not in skills:
                     raise BuildError("skill canônica ausente no inventário")
+    if layout != "codex":
+        native_files = {PurePosixPath(name): read_file(source_fd, PurePosixPath(name)) for name in NATIVE_FILES}
+        claude = json.loads(native_files[PurePosixPath(".claude-plugin/plugin.json")][0])
+        if claude.get("name") != plugin["name"] or claude.get("version") != plugin["version"]:
+            raise BuildError("manifestos Claude e Codex divergem")
+        native_package = files | native_files
+        if layout == "antigravity":
+            # O conversor lê agents/ e agents.json. Aponte ambos ao mesmo agente.
+            native_package[PurePosixPath("agents/revisor.md")] = native_package.pop(PurePosixPath("agy-agents/revisor.md"))
+            native_package[PurePosixPath("agents.json")] = (json_bytes({"entries": [{"path": "agents/revisor.md"}]}), 0o644)
+            hook_path = PurePosixPath("hooks/hooks.json")
+            hooks = json.loads(native_package[hook_path][0])
+            for group in hooks["hooks"]["SessionStart"]:
+                group["hooks"] = [hook for hook in group["hooks"] if "/scripts/setup-statusline.sh" not in hook["command"]]
+            native_package[hook_path] = (json_bytes(hooks), 0o644)
+        return native_package
+
     packaged = {PurePosixPath("plugins/fabrica") / path: value for path, value in files.items()}
     for skill in skills:
         policy = str(invocation(files[skill][0].decode("utf-8"))).lower()
@@ -730,7 +759,7 @@ def write_tree(stage_fd, files):
             raise BuildError("o layout final diverge do inventário")
 
 
-def build(source, output):
+def build(source, output, *, layout="codex"):
     source, output = absolute(source), absolute(output)
     if output.is_relative_to(source) or not output.name:
         raise BuildError("o destino deve ficar fora da origem")
@@ -740,20 +769,20 @@ def build(source, output):
         with directory(root, source.parts[1:]) as source_fd:
             source_id = identity(os.fstat(source_fd))
             with output_parent(root, parent_parts, source_id) as parent_fd:
-                build_at(root, parent_parts, source_id, source_fd, parent_fd, output.name)
+                build_at(root, parent_parts, source_id, source_fd, parent_fd, output.name, layout=layout)
     finally:
         os.close(root)
     return output
 
 
-def build_at(root, parent_parts, source_id, source_fd, parent_fd, output_name):
+def build_at(root, parent_parts, source_id, source_fd, parent_fd, output_name, *, layout="codex"):
     try:
         os.stat(output_name, dir_fd=parent_fd, follow_symlinks=False)
     except FileNotFoundError:
         pass
     else:
         raise BuildError("o destino já existe e foi preservado")
-    files = load_package(source_fd)
+    files = load_package(source_fd, layout=layout)
     with temporary_tree(parent_fd) as scratch_fd:
         with created_directory(scratch_fd, "marketplace") as stage_fd:
             write_tree(stage_fd, files)
@@ -775,9 +804,15 @@ def main():
     parser = Parser(description=__doc__)
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    layouts = parser.add_mutually_exclusive_group()
+    layouts.add_argument("--native", dest="layout", action="store_const", const="native",
+                         help="gera a árvore para Claude Code e OpenCode")
+    layouts.add_argument("--antigravity", dest="layout", action="store_const", const="antigravity",
+                         help="gera a árvore para conversão pelo agy")
+    parser.set_defaults(layout="codex")
     args = parser.parse_args()
     try:
-        output = build(args.source, args.output)
+        output = build(args.source, args.output, layout=args.layout)
     except BuildError as error:
         parser.exit(1, f"codex: {error}.\n")
     except (OSError, ValueError, TypeError, KeyError, RecursionError):

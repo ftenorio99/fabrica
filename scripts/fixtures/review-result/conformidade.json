@@ -1154,7 +1154,7 @@
         },
         {
           "arquivo": "scripts/test-revisar-coordenacao.sh",
-          "verificacao": "estados.md descreve as linhas do núcleo sem estado novo nem label nova"
+          "verificacao": "nenhuma label nova no setup-labels.sh nem na tabela de labels"
         }
       ],
       "marca": null,
@@ -1178,7 +1178,7 @@
       "testes": [
         {
           "arquivo": "scripts/test-revisar-coordenacao.sh",
-          "verificacao": "inventário do Codex: os arquivos novos do revisar e os três scripts do núcleo"
+          "verificacao": "o pacote exclui a coordenação formal e conserva as fontes"
         },
         {
           "arquivo": "scripts/test-revisar-coordenacao.sh",
@@ -1206,7 +1206,7 @@
       "testes": [
         {
           "arquivo": "scripts/test-revisar-coordenacao.sh",
-          "verificacao": "o CI do repositório roda o teste novo (glob scripts/test-*.sh sem exclusão dele)"
+          "verificacao": "o CI mantém a suíte formal no passo de compatibilidade offline"
         }
       ],
       "marca": "condicionado: eval autenticado do revisor (scripts/test-revisor-quality.sh)",

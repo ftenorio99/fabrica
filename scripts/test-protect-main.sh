@@ -278,14 +278,16 @@ check deny 'export XDG_CONFIG_HOME=/tmp; git commit -m x'
 check deny 'rm -rf ~/.config/fabrica/githooks'
 check deny 'gh pr create --title t --body "não use --no-verify"'
 check allow "$(printf 'git commit -m "$(cat <<%sEOF%s\nfeat: adiciona x\n\nCo-Authored-By: t <t@t>\nEOF\n)"' "'" "'")"
-# B29: prefixos do --no-verify e a leitura do core.hooksPath.
+# B29: prefixos do --no-verify e consultas legítimas de leitura (NAT-P0.1).
 for c in 'git commit --no-veri -m x' 'git commit --no-verif -m x' 'git push --no-veri origin main' \
-  'git config --global --get core.hooksPath'; do
+  'git config --global --get core.hooksPath && git config --global core.hooksPath /tmp/x' \
+  'ls ~/.config/fabrica/githooks && rm -rf ~/.config/fabrica/githooks'; do
   check deny "$c" "" B29
 done
 for c in 'git commit --no-verbose -m x' 'echo $HOME' 'cd ~ && ls' 'printenv HOME' 'env | grep PATH' \
   'env FOO=1 make test' 'git config --global user.name x' 'git config --list' 'unset HOMEBREW_X' \
-  'cp .env.example .env -i' 'git log --remotes' 'git add --renormalize .' 'env -C /tmp ls'; do
+  'cp .env.example .env -i' 'git log --remotes' 'git add --renormalize .' 'env -C /tmp ls' \
+  'git config --global --get core.hooksPath' 'grep -rn GIT_CONFIG docs/' 'ls ~/.config/fabrica/githooks'; do
   check allow "$c" "" B29
 done
 # B31: o hook fica no núcleo do ADR 0002. unset, env e seções do git config,
@@ -564,12 +566,62 @@ for f in "$R/src/config" "$R/config/app.yml" "$R/.github/config" "$R/.gitignore"
 done
 
 plugin_hooks="$script_dir/../hooks/hooks.json"
-[[ $(jq -c '[.hooks.PreToolUse[] | select(.matcher == "Edit|Write|MultiEdit") | .hooks[].command]' "$plugin_hooks") == '["${CLAUDE_PLUGIN_ROOT}/hooks/protect-main.sh"]' ]]
-result $? CA13 "hooks.json: Edit|Write|MultiEdit chama só o protect-main"
-[[ $(jq -c '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command]' "$plugin_hooks") == '["${CLAUDE_PLUGIN_ROOT}/hooks/protect-main.sh","${CLAUDE_PLUGIN_ROOT}/hooks/protect-production.sh"]' ]]
-result $? CA13 "hooks.json: a entrada do Bash não muda"
-[[ -z $(jq -n --arg f "$R/.git/config" '{hookEventName: "PreToolUse", toolCall: {name: "write_to_file", args: {TargetFile: $f}}}' | bash "$hook" 2>&1) ]]
-result $? CA13 "agy: ferramenta de arquivo sem CommandLine passa sem saída"
+[[ $(jq -c '[.hooks.PreToolUse[] | select(.matcher == "Edit|Write|MultiEdit") | .hooks[].command]' "$plugin_hooks") == '["\"${CLAUDE_PLUGIN_ROOT}/hooks/protect-main.sh\"","\"${CLAUDE_PLUGIN_ROOT}/hooks/protect-worktree.sh\""]' ]]
+result $? CA13 "hooks.json: Edit|Write|MultiEdit chama protect-main e protect-worktree"
+[[ $(jq -c '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command]' "$plugin_hooks") == '["\"${CLAUDE_PLUGIN_ROOT}/hooks/protect-main.sh\"","\"${CLAUDE_PLUGIN_ROOT}/hooks/protect-production.sh\""]' ]]
+result $? CA13 "hooks.json: Bash chama as duas proteções com caminhos entre aspas"
+for agy_field in Path TargetFile AbsolutePath; do
+  agy_out=$(jq -n --arg k "$agy_field" --arg f "$R/.git/config" '{hookEventName: "PreToolUse", toolCall: {name: "write_file", args: {($k): $f}}}' | bash "$hook" 2>&1)
+  [[ $(jq -r '.decision + "|" + (has("hookSpecificOutput") | tostring)' <<<"$agy_out" 2>/dev/null) == "deny|false" ]]
+  result $? CA13 "agy: ferramenta de arquivo ($agy_field) em .git/config é negada"
+done
+
+# NAT-P0.1: fail-closed em JSON inválido, entrada vazia, schema incompatível e falta de jq.
+for bad_in in "not-json" "" "[]" '{"tool_name":"Bash","tool_input":{}}' '{"toolCall":{"name":"write_file","args":{"Unknown":"/tmp/x"}}}'; do
+  out=$(printf '%s' "$bad_in" | bash "$hook" 2>/dev/null)
+  rc=$?
+  (( rc == 2 )) || [[ $(jq -r '.decision // .hookSpecificOutput.permissionDecision // ""' <<<"$out" 2>/dev/null) == deny ]]
+  result $? P01 "fail-closed: ${bad_in:-<vazio>} (rc=$rc)"
+done
+mkdir -p "$tmp/nojq"
+for b in bash git cat realpath grep; do ln -sf "$(command -v $b)" "$tmp/nojq/$b"; done
+printf '%s' '{"tool_input":{"command":"git commit --no-verify"}}' | PATH="$tmp/nojq" "$tmp/nojq/bash" "$hook" >/dev/null 2>&1
+[[ $? -eq 2 ]]
+result $? P01 "fail-closed: sem jq no PATH sai com código 2"
+
+# NAT-P0.4: expansão de ~/, normalização de core.hooksPath e endurecimento de consultas de leitura.
+fcheck deny NATP0 "til em ~/.gitconfig é negado sem eval" Write "~/.gitconfig"
+fcheck deny NATP0 "til em ~/.config/fabrica/githooks/pre-commit é negado" Write "~/.config/fabrica/githooks/pre-commit"
+out=$(jq -n --arg f "~outro/.gitconfig" --arg d "$R" '{tool_name:"Write",tool_input:{file_path:$f},cwd:$d}' | bash "$hook" 2>&1)
+[[ $(jq -r '.hookSpecificOutput.permissionDecision // ""' <<<"$out" 2>/dev/null) == deny ]]
+result $? NATP0 "deny: til desconhecido ~outro/.gitconfig é negado"
+fcheck allow NATP0 "til em ~/projeto/app.ts é permitido" Write "~/projeto/app.ts"
+
+norm_home="$tmp/norm-home"
+mkdir -p "$norm_home/.config/fabrica/githooks" "$norm_home/real-hooks"
+ln -s "$norm_home/.config/fabrica/githooks" "$norm_home/link-hooks"
+for hp in "~/.config/fabrica/githooks" "~/.config/fabrica/githooks/" "$norm_home/.config/fabrica/githooks/" "$norm_home/link-hooks"; do
+  GIT_CONFIG_GLOBAL="$norm_home/.gitconfig" git config --file "$norm_home/.gitconfig" core.hooksPath "$hp"
+  [[ $(dec 'git commit -m x' HOME="$norm_home" GIT_CONFIG_GLOBAL="$norm_home/.gitconfig") == allow ]]
+  result $? NATP0 "core.hooksPath normalizado ($hp): commit passa"
+done
+
+for c in \
+  'ls $(git config --global core.hooksPath /tmp/x)' \
+  'grep x $(rm -rf ~/.config/fabrica/githooks)' \
+  'ls `rm -rf ~/.config/fabrica/githooks`' \
+  'grep x <(rm -rf ~/.config/fabrica/githooks)' \
+  'git config --global --get core.hooksPath -c core.hooksPath=/tmp/x' \
+  'git config --global --get core.hooksPath --edit'; do
+  check deny "$c" "" NATP0
+done
+for c in \
+  'cat ~/.config/fabrica/githooks/pre-commit' \
+  'stat ~/.config/fabrica/githooks/pre-commit' \
+  'readlink -f ~/.config/fabrica/githooks' \
+  'git config --global --get-all core.hooksPath'; do
+  check allow "$c" "" NATP0
+done
 
 # Tempo: comando de 40 KB. Uma execução de aquecimento é descartada e vale a
 # mediana de 5, para um pico isolado da máquina não reprovar o caso (#49).

@@ -115,12 +115,44 @@ class CodexTest(unittest.TestCase):
     def test_missing_resource_keeps_previous_package(self):
         self.assertEqual(self.generate().returncode, 0)
         previous = snapshot(self.out)
-        (self.source / "scripts/stage-usage.py").unlink()
+        (self.source / "scripts/issue-state.py").unlink()
         unbuilt = self.root / "next"
         self.fails(self.generate(output=unbuilt))
         self.assertFalse(unbuilt.exists())
         self.assertEqual(snapshot(self.out), previous)
         self.assertFalse(list(self.root.glob(".fabrica-*")))
+
+    def test_native_layout_uses_the_same_catalog_and_excludes_legacy(self):
+        native_files = runpy.run_path(str(CODEX / "build-plugin.py"))["NATIVE_FILES"]
+        copy_fixture(SOURCE, self.source, native_files)
+        for name in ("scripts/review-result.py", "scripts/dispatch.sh", "codex/exec-stage.py"):
+            (self.source / name).parent.mkdir(exist_ok=True)
+            (self.source / name).write_text("somente no clone")
+        native = self.root / "native"
+        result = self.command("build-plugin.py", "--native", "--source", self.source, "--output", native)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        again = self.root / "native-again"
+        result = self.command("build-plugin.py", "--native", "--source", self.source, "--output", again)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(snapshot(native), snapshot(again))
+        self.assertEqual(
+            {p.relative_to(native).as_posix() for p in native.rglob("*") if p.is_file()},
+            set(INVENTORY) | set(native_files),
+        )
+        marketplace = json.loads((native / ".claude-plugin/marketplace.json").read_bytes())
+        self.assertEqual((native / marketplace["plugins"][0]["source"]).resolve(), native)
+        self.assertEqual(len(list(native.glob("skills/*/SKILL.md"))), 14)
+
+        agy = self.root / "agy"
+        result = self.command("build-plugin.py", "--antigravity", "--source", self.source, "--output", agy)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((agy / "agents/revisor.md").read_bytes(),
+                         (SOURCE / "agy-agents/revisor.md").read_bytes())
+        self.assertEqual(json.loads((agy / "agents.json").read_bytes())["entries"], [{"path": "agents/revisor.md"}])
+        self.assertFalse((agy / "agy-agents/revisor.md").exists())
+        self.assertNotIn("setup-statusline.sh", (agy / "hooks/hooks.json").read_text())
+        self.assertIn("hooks/session-start.sh", (agy / "hooks/hooks.json").read_text())
+        self.assertLess(len((agy / "skills/revisar/SKILL.md").read_bytes()), 24000)
 
     def test_transitive_resource_missing_from_inventory(self):
         functions = runpy.run_path(str(CODEX / "build-plugin.py"))

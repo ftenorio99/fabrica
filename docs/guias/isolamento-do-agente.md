@@ -1,6 +1,6 @@
 # Isolamento do agente
 
-Este guia é para quando você quer deixar os agentes rodando sozinhos num projeto, pelo `/fabrica:avancar`, e precisa decidir o que um comando deles pode alcançar. A decisão e as alternativas estão na [ADR 0010](../adr/0010-isolamento-pelo-sbx-com-opcao-sem-sandbox.md), que substituiu a ADR 0005. O job do dispatcher no GitHub Actions tem um isolamento próprio, com proxy e marcadores no lugar da VM do `sbx`: veja [Isolamento do job](dispatcher.md#isolamento-do-job).
+Este guia é para quando você quer deixar os agentes rodando sozinhos num projeto, pelo `/fabrica:avancar`, e precisa decidir o que um comando deles pode alcançar. A decisão e as alternativas estão na [ADR 0010](../adr/0010-isolamento-pelo-sbx-com-opcao-sem-sandbox.md), que substituiu a ADR 0005. O job do dispatcher no GitHub Actions tem um isolamento próprio, com proxy e marcadores no lugar da VM do `sbx`: veja [Isolamento do job](https://github.com/ftenorio99/fabrica/blob/2072908262daafdaa8a609c4d7b4b3b66dd09e58/docs/guias/dispatcher.md#isolamento-do-job).
 
 ## Os dois modos
 Cada projeto escolhe um modo, gravado em `.fabrica/isolamento.txt`:
@@ -25,14 +25,14 @@ O modo não muda o `/fabrica:status` nem o `/fabrica:metricas`. Ele orienta o se
 ## `main` protegida
 Nos dois modos, quem recusa commit e push na `main` são os hooks do git da fábrica ([ADR 0002](../adr/0002-protecao-da-main-por-hooks-do-git.md)). O hook `protect-main` do plugin impede o agente de desligá-los: recusa os comandos Bash que mexeriam neles e, no Claude Code, também as ferramentas Edit, Write e MultiEdit sobre os arquivos de configuração do git (o `.git/config` e o `config.worktree` de um repositório, o `~/.gitconfig`, o `git/config` do XDG, o arquivo do `GIT_CONFIG_GLOBAL`) e sobre a pasta dos hooks. A checagem é pelo caminho resolvido, inclusive por link simbólico, e não pelo conteúdo. Para mudar esses arquivos de propósito, edite você mesmo no terminal.
 
-No job do dispatcher, o push para a `main` também é barrado pelo proxy, que roda como outro usuário (veja [Isolamento do job](dispatcher.md#isolamento-do-job)).
+No job do dispatcher, o push para a `main` também é barrado pelo proxy, que roda como outro usuário (veja [Isolamento do job](https://github.com/ftenorio99/fabrica/blob/2072908262daafdaa8a609c4d7b4b3b66dd09e58/docs/guias/dispatcher.md#isolamento-do-job)).
 
 Ficam de fora, fora do job:
 - comandos Bash que montam a configuração do git por variável, escape ou um script gravado pelo agente, além do modelo de texto da ADR 0002;
 - trocar o arquivo `.git` de uma worktree (a linha `gitdir:`) para apontar a outra pasta;
 - a checagem de Edit e Write no OpenCode e no Antigravity (veja [opencode/README.md](../../opencode/README.md#limites-conhecidos) e [Antigravity](antigravity.md)).
 
-No job, o proxy cobre o push nesses casos; as escritas na `main` pela API do GitHub seguem limitadas pelo escopo do token (veja [Limites do piloto](dispatcher.md#limites-do-piloto)).
+No job, o proxy cobre o push nesses casos; as escritas na `main` pela API do GitHub seguem limitadas pelo escopo do token (veja [Limites do piloto](https://github.com/ftenorio99/fabrica/blob/2072908262daafdaa8a609c4d7b4b3b66dd09e58/docs/guias/dispatcher.md#limites-do-piloto)).
 
 ## Modo `sbx`
 O `sbx` é o comando do Docker Sandboxes. A fábrica não o instala nem roda: a VM, a política de rede e o secret são seus, no host. O checklist abaixo é o que o `/fabrica:setup` mostra no fim, conferido com o `sbx` 0.51.0.
@@ -152,7 +152,7 @@ Um repositório novo na fábrica precisa entrar no acesso do token. O token fine
 ## Projetos com o sandbox nativo
 Até a ADR 0010, o `/fabrica:setup` ligava o sandbox nativo do Claude Code, gravando um bloco `sandbox` no `.claude/settings.json` do projeto. Esse bloco ainda está nos projetos que passaram por aquele setup. Dentro da VM do `sbx`, ele liga um segundo sandbox e esconde o `GH_TOKEN` dos comandos do agente, e o `gh` e o `git push` falham.
 
-O `/fabrica:setup` faz a migração, nos dois modos:
+O setup da versão anterior fazia a migração descrita abaixo. Para um projeto legado, confira com `bash scripts/migrate-native-sandbox.sh --check` no projeto, usando o caminho do script no clone da Fábrica. A remoção depende da decisão do mantenedor.
 - **No projeto, sem perguntar:** remove a chave `sandbox` inteira do `.claude/settings.json`, na cópia de trabalho, e deixa as outras chaves como estão. Não há backup, porque o arquivo é versionado: o `git diff` mostra a mudança, e você a leva por uma branch e um PR.
 - **Na máquina, com a sua confirmação:** mostra o que encontrou e pergunta antes de remover. São os restos do setup antigo:
   - no `~/.claude/settings.json`, o `tlsTerminate` e as duas entradas de `mask` (a do `hosts.yml` do `gh` e a do `git-auth.gitconfig`), só quando estão idênticas às que a fábrica gravava. O que você mudou ou acrescentou no bloco `sandbox` fica;

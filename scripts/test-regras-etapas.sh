@@ -30,11 +30,11 @@ anchors=(
   "use o plano B de"
   "Não crie a label sozinho"
   "Os comentários do agente e do usuário saem da mesma conta"
-  "--stage <etapa>"
+  "A medição é opcional"
 )
 # Trecho da regra da linha de custo que não depende do nome da etapa: pega uma
 # cópia escrita com o nome no lugar de <etapa>.
-copy_only_anchors=("O script nunca falha")
+copy_only_anchors=("A ausência de medição não afeta a etapa")
 
 # Regras que se aplicam a cada skill de etapa.
 all="corpo por arquivo; plano B; label inexistente; marcador; linha de custo"

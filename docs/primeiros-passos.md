@@ -15,18 +15,14 @@
   O motivo de não vir dentro do plugin está no [ADR 0001](adr/0001-context7-instalado-por-usuario.md).
 
 ## Instalar o plugin
-No Claude Code:
+Para testar a Next, use a [distribuição filtrada](guias/distribuicao-next.md) em um perfil separado. O canal atual do Claude Code usa:
 ```
 /plugin marketplace add ftenorio99/fabrica
 /plugin install fabrica@fabrica
 ```
 
 ## Configurar a máquina e o repositório
-Rode `/fabrica:setup` no clone de um projeto. Ele faz quatro coisas:
-- **`gh`:** confere se ele está instalado, autenticado e na versão mínima. Se estiver desatualizado, mostra como atualizar, sem instalar nada.
-- **Labels:** cria ou corrige as labels do fluxo no repositório. É seguro rodar de novo.
-- **Hooks do git:** na primeira vez em cada máquina, pede confirmação e instala os hooks globais que recusam commit e push na `main`. Veja [Princípios](principios.md#main-protegida).
-- **Statusline (opcional):** pergunta se você quer a statusline da fábrica no rodapé do Claude Code, com o repositório, a branch e a issue, o PR, quantas issues esperam você, o backlog, o contexto usado e os limites de 5 h e de 7 dias da assinatura. A contagem de issues é aproximada pelas labels; o quadro exato é o `/fabrica:status`.
+Rode `/fabrica:setup` no clone do projeto para conferir o GitHub CLI, as labels, os hooks Git, o isolamento e o CI. Veja as opções no [comando Setup](comandos.md#fabricasetup-donorepo).
 
 Num projeto novo, o `/fabrica:prd` já cria as labels ao terminar. Se o repositório ainda não existir no GitHub, rode `/fabrica:setup` depois do `gh repo create`.
 
@@ -36,7 +32,7 @@ Quando a fábrica ganhar uma versão nova (um PR mergeado neste repositório):
 /plugin marketplace update fabrica
 /reload-plugins
 ```
-Os hooks do git e a statusline instalados na máquina se atualizam sozinhos na próxima sessão, quando a versão muda.
+Ao atualizar a Next, use a origem e o procedimento do seu harness. O Setup confere os hooks Git e protege a instalação compartilhada contra downgrade.
 
 ## Onde rodar cada comando
 | Comando | Onde |

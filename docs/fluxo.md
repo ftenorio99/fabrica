@@ -24,7 +24,7 @@ flowchart TD
     class puxar,info user
 ```
 
-Os retângulos são etapas de agente, que você dispara com o comando. Os hexágonos são ações suas que destravam o fluxo. Os retângulos duplos em amarelo são os **portões humanos**: nenhum agente passa deles sem você.
+Os retângulos são etapas que você ou o harness podem invocar. Os hexágonos são ações suas que destravam o fluxo. Os retângulos duplos em amarelo são os **portões humanos**, que dependem da sua aprovação.
 
 ## Quem age em cada etapa
 | Etapa | Quem age | O que sai |
@@ -41,23 +41,13 @@ Os retângulos são etapas de agente, que você dispara com o comando. Os hexág
 
 Você pode rodar cada etapa do agente pelo comando dela, ou deixar o [`/fabrica:avancar`](comandos.md#fabricaavancar-número-da-issue) executar as etapas em sequência. Ele para sozinho onde a tabela diz "você".
 
-## Modelo por etapa
-No Claude Code e no dispatcher, o `/fabrica:avancar` roda cada etapa no modelo que a [tabela da fábrica](../skills/avancar/modelos.md) dá para ela:
+## Execução e revisão
 
-| Etapa | Modelo |
-|---|---|
-| Triagem | Sonnet |
-| Spec | Opus, esforço médio |
-| Implementação | o da label `modelo:haiku`, `modelo:sonnet` ou `modelo:opus` da issue (Sonnet sem label) |
-| Revisão | Sonnet; Opus nas issues `modelo:opus` |
+Avançar roda a partir da sessão atual, que escolhe modelo e esforço nas configurações nativas. A revisão técnica usa o revisor do harness e registra parecer e evidência no PR. A aprovação da SPEC liga o gesto na issue à versão publicada, conferida em Git pela implementação e pela revisão.
 
-A triagem sugere a label pela complexidade da issue, e você pode trocá-la até aplicar `spec-aprovada`. A triagem fica fora do Opus porque é a primeira etapa a ler texto de issue, e o Opus segue instrução plantada em texto bem mais que o Sonnet. Se a implementação falha por qualidade, o `avancar` sobe o modelo da issue: Haiku passa para Sonnet na primeira falha e Sonnet passa para Opus na segunda. A decisão e as alternativas estão no [ADR 0013](adr/0013-modelo-por-etapa-e-por-issue.md).
+Use [Pesquisar](../skills/pesquisar/SKILL.md) quando uma escolha exigir evidência adicional, durante as etapas do fluxo ou de forma independente. A referência entra na própria etapa.
 
-No OpenCode e no Antigravity (detectado automaticamente ou via `FABRICA_HARNESS=antigravity`), a etapa roda no modelo da sessão: a tabela não é usada, a triagem não aplica `modelo:*` e não há escalonamento. A escolha é pela harness, não pela presença do binário `claude`, porque as ferramentas podem estar instaladas na mesma máquina.
-
-As etapas que só leem ou rodam scripts (`/fabrica:status`, `/fabrica:metricas` e `/fabrica:setup`) declaram esforço médio no frontmatter da skill; as etapas da tabela acima não declaram esforço nem modelo no frontmatter, para não passar por cima dela.
-
-Antes de liberar o PR, a revisão confere se a `main` avançou em arquivos que ele toca ou se há conflito e, nesses casos, atualiza a branch e espera o CI de novo ([`revisar`](../skills/revisar/SKILL.md#conferir-a-base)).
+Se a associação da issue a um PR estiver ambígua, a etapa para para decisão humana. Antes de liberar o PR, a revisão confere se a `main` avançou em arquivos que ele toca ou se há conflito e, nesses casos, atualiza a branch e espera o CI de novo ([`revisar`](../skills/revisar/publicar.md#conferir-a-base)).
 
 O revisor tem um teto de turnos. Uma revisão parcial, que parou no teto, não aprova nada: a revisão roda o revisor de novo uma vez e, se ele parar no teto outra vez, deixa o PR em rascunho e escala ([`revisar`](../skills/revisar/SKILL.md)).
 
@@ -81,7 +71,7 @@ Para tirar uma issue do atalho, comente na issue antes de aprovar. O próximo pa
 ## Uma worktree por issue
 Cada issue com branch trabalha na própria worktree do git, em `<clone>/.worktrees/<nº>`. Assim, duas sessões, ou duas etapas do `/fabrica:avancar`, em issues diferentes do mesmo repositório nunca trocam a branch uma da outra, e o clone principal fica na branch em que você o deixou.
 - **Quem cria:** a primeira etapa que precisa da branch (o `/fabrica:spec` ou, no atalho, o `/fabrica:implementar`). As seguintes reusam a mesma pasta.
-- **Quem remove:** o merge é sempre seu, fora da fábrica. Por isso, o `/fabrica:spec`, o `/fabrica:implementar` e o `/fabrica:avancar` removem no começo as worktrees e as branches locais de PRs já fechados. Uma worktree com trabalho não enviado nunca é removida sozinha. O `/fabrica:status` aponta as que sobraram.
+- **Quem remove:** depois de verificar a integração e o trabalho local, o mantenedor decide o destino da worktree e da branch. Status pode indicar worktrees de PRs fechados.
 - **Limite:** no máximo 3 worktrees de issue por clone, contando as specs ainda não aprovadas.
 - **Arquivos fora do git:** um `.env` e afins não vão para a worktree. Liste no `.worktreeinclude` do clone, no mesmo formato do Claude Code, os arquivos ignorados que a worktree nova deve receber.
 - **Dependências:** a worktree nova não tem `node_modules` nem outras dependências instaladas; o `make` do projeto decide como instalá-las.

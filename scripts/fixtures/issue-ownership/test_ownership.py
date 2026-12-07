@@ -250,6 +250,7 @@ class OwnershipTests(unittest.TestCase):
         self.assertTrue(marker.exists(), f"marcador ausente: {marker.name}")
 
     def test_ca01_legacy_and_metadata(self):
+        fixture_git(self.clone, "update-ref", "refs/remotes/origin/main", "refs/heads/main")
         before = self.reference_snapshot()
         for operation in ("init", "acquire", "status", "renew", "release", "transfer"):
             self.script([operation], "desativado")

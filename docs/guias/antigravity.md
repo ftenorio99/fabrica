@@ -1,5 +1,7 @@
 # Antigravity
 
+Para a Next, gere a [árvore filtrada para o conversor](distribuicao-next.md), instale-a em perfil isolado e valide a pasta instalada. Ela inclui 14 skills e o frontmatter do revisor para o Antigravity. Os registros históricos abaixo descrevem os testes nas versões indicadas.
+
 Este guia é para quando você quer usar a fábrica pelo Antigravity CLI (`agy`) em vez do Claude Code. A fábrica é um plugin do Claude Code, e o `agy plugin install <clone-da-fábrica>` converte skills, agentes e hooks para o formato dele. O resultado da conversão depende das versões dos dois lados: este guia registra o que foi testado com o **plugin 0.38.0** e o **`agy` 1.5.10**, em 2026-11-18, numa VM do `sbx` com modelo real (fase 0 em [#149](https://github.com/ftenorio99/fabrica/issues/149), pontos restantes em [#162](https://github.com/ftenorio99/fabrica/issues/162)). O registro do subagente `revisor` foi testado com o **plugin 0.42.0** e o `agy` 1.5.10 no host e 1.5.11 na VM do `sbx` ([#177](https://github.com/ftenorio99/fabrica/issues/177)).
 
 ## O que funciona
@@ -13,7 +15,7 @@ Este guia é para quando você quer usar a fábrica pelo Antigravity CLI (`agy`)
 
 ## O que funciona com ressalva
 - **Edit e Write na configuração do git:** no Claude Code, o `protect-main.sh` recusa as ferramentas de arquivo no `.git/config`, no `~/.gitconfig` e na pasta dos hooks (SPEC-204). No `agy`, ele só lê o comando de shell (`CommandLine`): o formato das ferramentas de arquivo no `PreToolUse` dele não foi confirmado, e uma escrita nesses arquivos passa sem saída.
-- **Modelo das etapas:** o `/fabrica:avancar` detecta a harness antes do binário (automaticamente via `ANTIGRAVITY_AGENT`/`ANTIGRAVITY_CONVERSATION_ID`, ou por override `FABRICA_HARNESS=antigravity`) e segue o caminho genérico de sessão (como o OpenCode), rodando no modelo selecionado na sessão atual, sem `stage-model.sh`, sem label `modelo:*` e sem escalonamento automático ([ADR 0013](../adr/0013-modelo-por-etapa-e-por-issue.md)).
+- **Modelo das etapas:** Avançar usa o modelo e o esforço escolhidos na sessão.
 - **Modo `-p` não espera resposta:** o `ask_question` retorna imediatamente com resposta vazia (`A1:`), sem bloquear. Cabe ao modelo parar ou seguir; no teste, com instrução explícita de parar na primeira pergunta, ele parou sem responder por conta própria. Em sessão interativa, a pergunta chega ao usuário normalmente.
 - **Restrição de ferramentas do revisor:** no `agy`, o revisor registrado não tem as ferramentas de editar e criar arquivos (`edit_file`, `write_file`): no teste, ele listou só `read_file`, `run_command`, `manage_task` e `send_message`, e recusou um pedido de editar arquivo, com o repositório intacto. O shell (`run_command`) fica liberado, como o `Bash` no Claude Code — o `agy` não oferece shell somente leitura —, e a regra de não alterar arquivos pelo shell vem das instruções do agente. No fallback do `define_subagent`, nem essa restrição existe: o shell vem atrelado a `EnableWriteTools`, junto com as ferramentas de editar.
 

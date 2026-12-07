@@ -157,6 +157,19 @@ allowed CA4 "$work" "echo host"
 denied CA4 "$work" "curl https://v1.API.exemplo/status" "*.api.exemplo"
 allowed CA4 "$work" "curl https://api.exemplo.com.br"
 
+# NAT-P0.1: fail-closed em JSON inválido, entrada vazia, campo ausente e falta de jq.
+for bad_in in "not-json" "" "[]" '{"tool_name":"Bash","tool_input":{}}' '{"toolCall":{"name":"run_command","args":{"Cmd":"echo oi"}}}'; do
+  out=$(printf '%s' "$bad_in" | bash "$hook" 2>/dev/null)
+  rc=$?
+  (( rc == 2 )) || [[ $(jq -r '.decision // .hookSpecificOutput.permissionDecision // ""' <<<"$out" 2>/dev/null) == deny ]]
+  result $? P01 "fail-closed: ${bad_in:-<vazio>} (rc=$rc)"
+done
+mkdir -p "$tmp/nojq"
+for b in bash git cat; do ln -sf "$(command -v $b)" "$tmp/nojq/$b"; done
+printf '%s' '{"tool_input":{"command":"echo oi"}}' | PATH="$tmp/nojq" "$tmp/nojq/bash" "$hook" >/dev/null 2>&1
+[[ $? -eq 2 ]]
+result $? P01 "fail-closed: sem jq no PATH sai com código 2"
+
 echo
 echo "$((total - failures))/$total casos passaram."
 (( failures == 0 ))

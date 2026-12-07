@@ -10,7 +10,7 @@ sut="$script_dir/ci-wait.sh"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-unset FABRICA_CI_WAIT_INTERVAL FABRICA_CI_WAIT_SLICE FABRICA_CI_WAIT_NO_CI FABRICA_CI_WAIT_MAX
+unset FABRICA_CI_WAIT_INTERVAL FABRICA_CI_WAIT_SLICE FABRICA_CI_WAIT_MAX
 
 failures=0 total=0
 
@@ -49,12 +49,16 @@ if [[ -f "$FAKE_DIR/clock" ]]; then
   cat "$FAKE_DIR/clock" >>"$FAKE_DIR/query-times.log"
 fi
 n=$(wc -l <"$FAKE_DIR/calls.log")
-while ((n > 1)) && [[ ! -e "$FAKE_DIR/saida-$n.tsv" && ! -e "$FAKE_DIR/falha-$n" ]]; do
+while ((n > 1)) && [[ ! -e "$FAKE_DIR/saida-$n.tsv" && ! -e "$FAKE_DIR/saida-$n.json" && ! -e "$FAKE_DIR/falha-$n" ]]; do
   n=$((n - 1))
 done
 if [[ -e "$FAKE_DIR/falha-$n" ]]; then
   printf 'gh: Resource not accessible (HTTP 403)\nsegunda linha\n' >&2
   exit 1
+fi
+# Exercite o filtro do gh quando a fixture representa a resposta bruta.
+if [[ -e "$FAKE_DIR/saida-$n.json" ]]; then
+  exec jq -r "$4" "$FAKE_DIR/saida-$n.json"
 fi
 cat "$FAKE_DIR/saida-$n.tsv"
 EOF
@@ -87,13 +91,6 @@ link() { echo "https://github.com/dono/projeto/actions/runs/$1"; }
 
 # ago <segundos>: instante UTC no passado.
 ago() { date -u -d "@$(($(date +%s) - $1))" +%Y-%m-%dT%H:%M:%SZ; }
-
-# tick: espera o segundo virar, para as bordas de 1 s não oscilarem.
-tick() {
-  local s
-  s=$(date +%s)
-  while [[ $(date +%s) == "$s" ]]; do sleep 0.02; done
-}
 
 # run [VAR=valor...] -- <args...>: guarda saída em $out, $err e $rc.
 run() {
@@ -194,8 +191,15 @@ check CA1 "nenhuma linha falhou:" test "$(count 'falhou:')" = 0
 # --- CA9: a consulta ---
 check CA9 "consulta os runs do head com per_page=100" \
   grep -qF "api repos/$repo/actions/runs?head_sha=$sha&per_page=100 --jq " "$FAKE_DIR/calls.log"
-check CA9 "o filtro pede nome, status, conclusion e link" \
-  grep -qF '.workflow_runs[] | [.name, .status, .conclusion, .html_url] | @tsv' "$FAKE_DIR/calls.log"
+check CA9 "o filtro compara o head e lê todas as páginas" \
+  grep -qF "select(.head_sha == \"$sha\") | [.name, .status, .conclusion, .html_url] | @tsv --paginate" "$FAKE_DIR/calls.log"
+
+scenario
+old_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+printf '{"workflow_runs":[{"head_sha":"%s","name":"antigo","status":"completed","conclusion":"success","html_url":"%s"}]}\n' \
+  "$old_sha" "$(link antigo)" >"$FAKE_DIR/saida-1.json"
+run "${once[@]}" -- "$repo" "$sha" "$(ago 3600)"
+check NEXT "CI verde de SHA antigo não aprova o head atual" ends 4 tempo-esgotado-sem-run
 
 # --- CA2: vermelho ---
 scenario
@@ -207,6 +211,11 @@ check CA2 "linha do failure com nome, conclusão e link" \
 check CA2 "linha do cancelled com nome, conclusão e link" \
   test "$(count "falhou: testes"$'\t'"cancelled"$'\t'"$(link testes)")" = 1
 check CA2 "só duas linhas falhou:" test "$(count 'falhou:')" = 2
+
+scenario
+answer 1 "$(line lint completed failure)" "$(line e2e queued '')"
+run "${once[@]}" -- "$repo" "$sha" "$(ago 3600)"
+check NEXT "falha conhecida continua vermelha com outro run pendente" ends 1 vermelho
 
 scenario
 answer 1 "$(line vazio completed '')" "$(line docs completed success)"
@@ -229,19 +238,24 @@ check CA3 "nada além disso" test "$(wc -l <<<"$out")" = 3
 check CA3 "a linha de estado começa com o instante UTC" \
   grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z ci'$'\t' <<<"$out"
 
-# --- CA4: sem CI ---
+# --- CA4: run ainda não criado ---
 scenario
 answer 1
-tick
-run "${once[@]}" -- "$repo" "$sha" "$(ago 600)"
-check CA4 "600 s sem run: sem-ci, código 3" ends 3 sem-ci
+answer 2 "$(line ci completed success)"
+since="$(ago 600)"
+run "${once[@]}" -- "$repo" "$sha" "$since"
+check NEXT "lista vazia aos 600 s: ainda aguardando, código 6" ends 6 continua
 check CA4 "avisa que não há run" test "$(count 'nenhum run do head')" = 1
+run "${once[@]}" -- "$repo" "$sha" "$since"
+check NEXT "run criado depois do antigo limite fica verde na próxima fatia" ends 0 verde
 
 scenario
 answer 1
-tick
-run "${once[@]}" -- "$repo" "$sha" "$(ago 599)"
-check CA4 "599 s e fatia esgotada: continua, código 6" ends 6 continua
+answer 2 "$(line ci completed success)"
+run "${once[@]}" FABRICA_CI_WAIT_MAX=60 -- "$repo" "$sha" "$(ago 60)"
+check NEXT "prazo configurado sem run: tempo-esgotado-sem-run, código 4" ends 4 tempo-esgotado-sem-run
+run "${once[@]}" FABRICA_CI_WAIT_MAX=60 -- "$repo" "$sha" "$(ago 0)"
+check NEXT "retomada após timeout observa o run no mesmo head" ends 0 verde
 
 scenario
 answer 1
@@ -249,22 +263,16 @@ run FABRICA_CI_WAIT_INTERVAL=1 FABRICA_CI_WAIT_SLICE=2 -- "$repo" "$sha" "$(ago 
 check CA4 "sem run antes do prazo: continua ao fim da fatia" ends 6 continua
 check CA4 "a linha sem run sai uma vez por chamada" test "$(count 'nenhum run do head')" = 1
 
-# --- CA5: um run que apareceu desliga o sem-ci ---
+# --- CA5: run aguardando ou em execução ---
 scenario
 answer 1 "$(line ci queued '')"
-run "${once[@]}" FABRICA_CI_WAIT_NO_CI=2 -- "$repo" "$sha" "$(ago 10)"
-check CA5 "queued depois do prazo do sem CI: continua" ends 6 continua
+run "${once[@]}" -- "$repo" "$sha" "$(ago 600)"
+check CA5 "queued depois do antigo limite: continua" ends 6 continua
 
 scenario
 answer 1 "$(line ci queued '')"
-run "${once[@]}" FABRICA_CI_WAIT_NO_CI=2 FABRICA_CI_WAIT_MAX=3 -- "$repo" "$sha" "$(ago 10)"
-check CA5 "queued depois do tempo máximo: tempo-esgotado, não sem-ci" ends 4 tempo-esgotado
-
-scenario
-answer 1 "$(line ci queued '')"
-answer 2
-run "${fast[@]}" FABRICA_CI_WAIT_NO_CI=2 -- "$repo" "$sha" "$(ago 10)"
-check CA5 "run apagado numa consulta posterior: a regra do sem CI volta" ends 3 sem-ci
+run "${once[@]}" FABRICA_CI_WAIT_MAX=3 -- "$repo" "$sha" "$(ago 10)"
+check CA5 "queued no tempo máximo: tempo-esgotado, código 4" ends 4 tempo-esgotado
 
 # --- CA6: tempo máximo ---
 scenario
@@ -329,7 +337,7 @@ invalid "SHA com letra fora do hexadecimal" -- "$repo" 012345g "$now"
 invalid "desde mal formado" -- "$repo" "$sha" "2026-11-27 10:00:00"
 invalid "desde com data impossível" -- "$repo" "$sha" "2026-13-45T10:00:00Z"
 invalid "desde no futuro" -- "$repo" "$sha" "$(ago -120)"
-for var in INTERVAL SLICE NO_CI MAX; do
+for var in INTERVAL SLICE MAX; do
   invalid "FABRICA_CI_WAIT_$var não inteira" "FABRICA_CI_WAIT_$var=1.5" -- "$repo" "$sha" "$now"
 done
 invalid "variável vazia" FABRICA_CI_WAIT_SLICE= -- "$repo" "$sha" "$now"

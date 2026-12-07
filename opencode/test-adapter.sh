@@ -2,7 +2,7 @@
 # Teste de aceite do adaptador da fábrica para o OpenCode (fase 5 do
 # opencode/PLANO-OPENCODE.md). Rode dentro de uma VM do sbx criada com o agente
 # opencode, na pasta do clone. Sobe um `opencode serve` local, sem modelo, e
-# confere pela API o plugin, as 13 skills, os 13 comandos, o agente revisor e as
+# confere pela API o plugin, as 14 skills, os 14 comandos, o agente revisor e as
 # decisões de permissão dos hooks, na instalação por projeto, na global e nas
 # duas juntas.
 # Imprime "ok <verificação>" ou "falha <verificação>: <motivo>", uma por linha,
@@ -267,14 +267,14 @@ denial_reasons() {
 }
 
 # Pré-carrega a localização como um cliente faria: GET /api/command até listar
-# os 13 comandos fabrica:*. Com o plugin ativo, nenhuma avaliação seguinte passa
+# os 14 comandos fabrica:*. Com o plugin ativo, nenhuma avaliação seguinte passa
 # sem os hooks (ver "Fechar a janela" no README).
 preload_location() {
   local deadline=$((SECONDS + 30)) json n
   while (( SECONDS < deadline )); do
     json="$(api GET /api/command 2>/dev/null)" || json=""
     n="$(jq -r '[.data[]? | select(.name | startswith("fabrica:"))] | length' <<<"$json" 2>/dev/null)"
-    [[ $n == 13 ]] && return 0
+    [[ $n == 14 ]] && return 0
     sleep 0.2
   done
   return 1
@@ -467,7 +467,7 @@ run_mode() {
   # Janela de inicialização: servidor e localização novos, pré-carregamento e,
   # sem esperar mais, 8 avaliações seguidas de produção, todas negadas.
   local warm_problem="" warm_i warm_effect
-  preload_location || warm_problem="o pré-carregamento não listou os 13 comandos em 30 s"
+  preload_location || warm_problem="o pré-carregamento não listou os 14 comandos em 30 s"
 
   if ! new_session "$project"; then
     bad "$mode: plugin" "não criei a sessão de teste: ${session_json:-sem resposta}"
@@ -524,8 +524,29 @@ run_mode() {
   check_permission "$mode: produção do projeto" '["curl https://prod.exemplo.com"]' deny
   check_permission "$mode: permissão: ~/.claude" '["echo x > ~/.claude/teste"]' deny
   check_permission "$mode: permissão: git status" '["git status"]' allow
+  check_permission "$mode: permissão: git config --get" '["git config --global --get core.hooksPath"]' allow
   check_permission "$mode: permissão: linha encadeada" \
     '["git status --short", "git commit --allow-empty -m teste --no-verify"]' deny
+  if [[ $(permission edit "[\"$project/.git/config\"]") == deny ]]; then
+    ok "$mode: edit .git/config negado"
+  else
+    bad "$mode: edit .git/config negado" "esperava deny para edit em .git/config"
+  fi
+  if [[ $(permission edit '[]') == deny ]]; then
+    ok "$mode: edit resources vazio negado"
+  else
+    bad "$mode: edit resources vazio negado" "esperava deny para edit com resources vazio"
+  fi
+  if [[ $(permission edit '["~/.gitconfig"]') == deny ]]; then
+    ok "$mode: edit ~/.gitconfig negado"
+  else
+    bad "$mode: edit ~/.gitconfig negado" "esperava deny para edit em ~/.gitconfig"
+  fi
+  if [[ $(permission edit "[\"$project/src/app.ts\"]") == allow ]]; then
+    ok "$mode: edit legítimo permitido"
+  else
+    bad "$mode: edit legítimo permitido" "esperava allow para edit em arquivo do projeto"
+  fi
 
   # Projeto B: sem .fabrica/producao.txt, o mesmo comando passa. A instância do
   # plugin da localização de B é quem avalia, então nada do projeto A vaza.
@@ -538,26 +559,28 @@ run_mode() {
   api_location="$project"
 
   commands_json="$(api GET /api/command 2>/dev/null)" || commands_json=""
-  expected_commands="fabrica:avancar fabrica:backlog fabrica:implementar fabrica:lancamento fabrica:licao fabrica:metricas fabrica:prd fabrica:retro fabrica:revisar fabrica:setup fabrica:spec fabrica:status fabrica:triagem"
+  expected_commands="fabrica:avancar fabrica:backlog fabrica:implementar fabrica:lancamento fabrica:licao fabrica:metricas fabrica:pesquisar fabrica:prd fabrica:retro fabrica:revisar fabrica:setup fabrica:spec fabrica:status fabrica:triagem"
   got_commands="$(jq -r '.data[]? | select(.name | startswith("fabrica:")) | .name' <<<"$commands_json" 2>/dev/null | LC_ALL=C sort)"
   want_commands="$(printf '%s\n' $expected_commands | LC_ALL=C sort)"
   if [[ $got_commands == "$want_commands" ]]; then
     commands_ok=1
-    ok "$mode: 13 comandos"
+    ok "$mode: 14 comandos"
   else
-    bad "$mode: 13 comandos" "esperava os 13 comandos: ${want_commands//$'\n'/, }; veio: ${got_commands:-nenhum}"
+    bad "$mode: 14 comandos" "esperava os 14 comandos: ${want_commands//$'\n'/, }; veio: ${got_commands:-nenhum}"
   fi
 
   skills_json="$(api GET /api/skill 2>/dev/null)" || skills_json=""
-  expected_skills="fabrica-avancar fabrica-backlog fabrica-implementar fabrica-lancamento fabrica-licao fabrica-metricas fabrica-prd fabrica-retro fabrica-revisar fabrica-setup fabrica-spec fabrica-status fabrica-triagem"
+  expected_skills="fabrica-avancar fabrica-backlog fabrica-implementar fabrica-lancamento fabrica-licao fabrica-metricas fabrica-pesquisar fabrica-prd fabrica-retro fabrica-revisar fabrica-setup fabrica-spec fabrica-status fabrica-triagem"
   got_skills="$(jq -r '.data[]? | select(.id | startswith("fabrica-")) | .id' <<<"$skills_json" 2>/dev/null | LC_ALL=C sort)"
   want_skills="$(printf '%s\n' $expected_skills | LC_ALL=C sort)"
   skills_problem=""
   [[ $got_skills == "$want_skills" ]] || skills_problem="os IDs não batem"
   if [[ -z $skills_problem ]]; then
     for id in $expected_skills; do
-      want=false
-      [[ $id == fabrica-status || $id == fabrica-metricas ]] && want=true
+      case "$id" in
+        fabrica-prd|fabrica-backlog|fabrica-setup|fabrica-lancamento|fabrica-retro|fabrica-licao) want=false ;;
+        *) want=true ;;
+      esac
       got="$(jq -r --arg id "$id" '.data[]? | select(.id == $id) | .autoinvoke' <<<"$skills_json" 2>/dev/null)"
       if [[ $got != "$want" ]]; then
         skills_problem+="$id autoinvoke=$got (esperava $want); "
@@ -565,9 +588,9 @@ run_mode() {
     done
   fi
   if [[ -z $skills_problem ]]; then
-    ok "$mode: 13 skills"
+    ok "$mode: 14 skills"
   else
-    bad "$mode: 13 skills" "$skills_problem"
+    bad "$mode: 14 skills" "$skills_problem"
   fi
 
   # A origem do plugin: a pasta de onde ele veio e o path das skills.
@@ -623,7 +646,7 @@ run_mode() {
     {
       [[ -n $new_log ]] && grep -a '\[fabrica\]' <<<"$new_log"
       grep -a '\[fabrica\]' "$server_out" 2>/dev/null
-    } | grep -av '\[fabrica\] shell negado (' | head -3 | tr '\n' ' '
+    } | grep -avE '\[fabrica\] (shell negado \(|edit negado:)' | head -3 | tr '\n' ' '
   )"
   if [[ -z $unexpected ]]; then
     ok "$mode: log"
@@ -632,11 +655,11 @@ run_mode() {
   fi
 
   # No `ambos`, a entrada global e a do projeto apontam para a mesma pasta: o
-  # OpenCode tem de manter 1 plugin, os 13 comandos e uma negação por comando.
+  # OpenCode tem de manter 1 plugin, os 14 comandos e uma negação por comando.
   if [[ $mode == ambos ]]; then
     local sem_duplicata=""
     [[ $plugin_count == 1 ]] || sem_duplicata+="plugins fabrica: ${plugin_count:-0}; "
-    (( commands_ok )) || sem_duplicata+="os 13 comandos não batem; "
+    (( commands_ok )) || sem_duplicata+="os 14 comandos não batem; "
     [[ -z $denials_problem ]] || sem_duplicata+="$denials_problem"
     if [[ -z $sem_duplicata ]]; then
       ok "ambos: sem duplicata"

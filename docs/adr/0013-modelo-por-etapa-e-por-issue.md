@@ -1,5 +1,7 @@
 # ADR 0013: Modelo por etapa e por issue
 
+**Transição NEXT-005.** A Next delega a execução e o julgamento à sessão do harness. As decisões abaixo documentam o contexto histórico e os contratos preservados. Consulte a [distribuição da Next](../guias/distribuicao-next.md).
+
 **Status:** aceito · **Data:** 2026-11-18 · **Origem:** issue #179
 **Emenda:** 2026-11-19, issue #200 (detecção da harness e caminho de sessão).
 **Emenda:** 2026-11-25, issue #220 (detecção automática do `antigravity` via `ANTIGRAVITY_AGENT`/`ANTIGRAVITY_CONVERSATION_ID`, orquestração via `run_workflow` da #216, subagentes estáticos em `agy-agents/` da #217 e mapeamento de tiers via `stage-model.sh agy-tier` da #218).

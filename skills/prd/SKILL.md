@@ -22,6 +22,8 @@ Ideia inicial do usuário: $ARGUMENTS
 - Se `docs/prd.md` já existir, o PRD é a baseline do produto: siga a seção [Mudanças de requisitos](#mudanças-de-requisitos) em vez dos passos 2 a 5. O setup de labels do passo 5 não roda no modo atualização.
 - Se o projeto tiver critérios definidos para o produto (nas regras do projeto ou num documento citado pelo usuário), use-os para avaliar as respostas e avise quando uma escolha os contrariar.
 
+- Quando uma integração, tecnologia ou restrição técnica precisar de verificação antes da entrevista, use [Pesquisar](../pesquisar/SKILL.md).
+
 ## 2. Entrevista
 Faça as rodadas em ordem e pule o que já estiver respondido.
 

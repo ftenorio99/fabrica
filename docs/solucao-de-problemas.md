@@ -1,5 +1,7 @@
 # Solução de problemas
 
+Se Status, Avançar ou Revisar indicar PR ambíguo, confira os PRs da branch da SPEC e resolva a associação antes de retomar. Se a consulta for inconclusiva, restabeleça o acesso ao GitHub antes de usar o resultado para agir.
+
 Problemas que já apareceram no uso real e como resolver cada um.
 
 ## O comando agiu no repositório errado ou não achou a issue
@@ -8,9 +10,8 @@ Problemas que já apareceram no uso real e como resolver cada um.
 - **O que fazer:** abra o Claude Code no clone do repositório da issue, por exemplo `~/projetos/kairo`, e rode de novo. O `/fabrica:status` mostra o diretório de cada passo. Veja [Onde rodar cada comando](primeiros-passos.md#onde-rodar-cada-comando).
 
 ## "Esta skill só pode ser chamada por você"
-- **Sintoma:** você pede em texto livre "faça a spec da 12", e o Claude responde que não pode chamar a skill.
-- **Causa:** as skills que mudam algo têm `disable-model-invocation: true` e só rodam quando você digita o comando. Veja [Skills só por comando](principios.md#skills-só-por-comando).
-- **O que fazer:** digite o comando, por exemplo `/fabrica:spec 12`. O único que o Claude chama sozinho é o `/fabrica:status`.
+- **Sintoma:** o harness informa que uma skill está reservada ao comando explícito.
+- **O que fazer:** para uma das seis skills reservadas, digite o comando, por exemplo `/fabrica:setup`. Se acontecer com Revisar ou Avançar, confira a versão carregada e as permissões da ferramenta de skills da sessão. [Invocação de skills](principios.md#invocação-de-skills).
 
 ## A fábrica se comporta como na versão antiga
 - **Sintoma:** um PR da fábrica já foi mergeado, mas as skills ainda seguem as regras de antes.
@@ -114,6 +115,7 @@ A pasta dos hooks é uma só por máquina e é compartilhada pelo Claude Code, p
 - **O que fazer**, conforme a mensagem:
   - **A worktree está noutra branch (saída 3):** a pasta `<clone>/.worktrees/<nº>` existe com uma branch diferente da issue, ou não é uma worktree. Confira se a branch da issue mudou; se a pasta não serve mais, remova-a com `git worktree remove <pasta>` e repita a etapa.
   - **A branch está em uso noutra pasta (saída 4):** em geral, o clone principal está na branch da issue, como numa issue que começou antes das worktrees. Troque essa pasta de branch uma vez (`git -C <pasta> switch main`) e repita a etapa.
-  - **Limite de worktrees (saída 5):** o clone já tem 3 worktrees de issue. Termine uma (merge ou fechamento do PR) e rode o `/fabrica:avancar`, ou a próxima etapa, que remove as de PR fechado.
-- **`gh pr merge --delete-branch` avisa que não apagou a branch local:** rodado no clone, o `gh` não consegue apagar a branch que está presa numa worktree. O merge acontece mesmo assim, e a próxima etapa ou o `/fabrica:avancar` remove a worktree e a branch local.
-- **Uma worktree de PR fechado não some:** ela tem mudança não commitada ou commit que não chegou ao PR, e aparece como `mantida … trabalho-local` no relatório do `/fabrica:avancar`. Decida você: envie o trabalho ou remova a worktree com `git worktree remove --force <pasta>`.
+  - **Base desconhecida ou erro do Git (saída 1):** confira o acesso a `origin`, a referência `origin/main` e a base da branch da issue. Preserve a worktree para a retomada.
+  - **Limite de worktrees (saída 5):** confira as worktrees que ocupam o limite e decida quais já podem ser encerradas, preservando os arquivos e commits locais.
+- **`gh pr merge --delete-branch` avisa que não apagou a branch local:** a branch continua associada à worktree. Depois de verificar o merge e o trabalho local, decida o que guardar.
+- **Worktree de PR fechado:** a worktree e a branch continuam disponíveis, inclusive se o PR foi fechado sem merge.
