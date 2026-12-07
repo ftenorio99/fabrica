@@ -11,6 +11,11 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 
+# Variáveis herdadas não podem alterar o resultado: XDG_CONFIG_HOME absoluto
+# desvia o destino esperado pelo hooksInstalled(), e o protect-worktree.sh libera
+# escrita sob um TMPDIR ou FABRICA_TMP_DIR próprio, onde a fixture não pode nascer.
+unset XDG_CONFIG_HOME TMPDIR FABRICA_TMP_DIR
+
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -39,6 +44,7 @@ mkdir -p "$tmp/repo/.worktrees/7/sub"
 
 cat >"$tmp/run.mjs" <<'EOF'
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -76,6 +82,17 @@ symlinkSync(join(home, ".claude"), join(wt7, "lnk-claude"));
 assert.equal(mod.evaluateEdit(root, [join(wt7, "lnk-claude", "x")], wt7, true).deny, true);
 
 // 6. hooksInstalled normaliza ~/ e barra final em core.hooksPath.
+assert.equal(mod.hooksInstalled(home), true);
+
+// 7. XDG_CONFIG_HOME absoluto muda o destino esperado; relativo é ignorado.
+const setHooksPath = (value) => execFileSync("git", ["config", "--global", "core.hooksPath", value]);
+process.env.XDG_CONFIG_HOME = join(home, "xdg");
+assert.equal(mod.hooksInstalled(home), false);
+setHooksPath(join(home, "xdg", "fabrica", "githooks"));
+assert.equal(mod.hooksInstalled(home), true);
+process.env.XDG_CONFIG_HOME = "relativo";
+assert.equal(mod.hooksInstalled(home), false);
+setHooksPath("~/.config/fabrica/githooks/");
 assert.equal(mod.hooksInstalled(home), true);
 
 console.log("Todos os testes do opencode/server.ts passaram.");
