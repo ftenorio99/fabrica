@@ -17,7 +17,7 @@ Esta tabela é lida por `scripts/setup-labels.sh`, que cria ou corrige as labels
 | `spec-aprovada` | usuário | `1d76db` | Implementação liberada. Conta para o limite de 3 em andamento. |
 | `escalonado` | implementar, revisar | `d93f0b` | O agente parou por falha e precisa do usuário. Sai quando a etapa é retomada. |
 | `acao-externa` | implementar, revisar, lancamento | `e99695` | O agente espera uma ação do usuário fora do GitHub, numa checklist na issue. Sai na retomada. |
-| `pronto-revisao` | revisar | `c2e0c6` | PR com revisão automática feita e CI aplicável verde ou ausência comprovada de CI, aguardando o usuário. |
+| `pronto-revisao` | revisar | `c2e0c6` | PR revisado, com CI aplicável verde ou comprovadamente sem CI, aguardando o usuário. |
 | `licao` | triagem, implementar, revisar, licao | `f9d0c4` | Lição aprendida registrada num comentário fabrica:licao. |
 | `em-andamento` | dispatcher legado | `bfdadc` | Uma execução automática está rodando uma etapa nesta issue. Vale por 2 h. |
 | `modelo:haiku` | usuário, automação legada | `c5def5` | Modelo da implementação: Haiku 5.5, para issue mecânica (docs, chore, teste simples). |
