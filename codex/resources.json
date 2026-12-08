@@ -39,7 +39,9 @@
       "scripts/statusline.sh"
     ],
     "skills/avancar/SKILL.md": [
-      "scripts/check-gh.sh"
+      "scripts/acao-status.py",
+      "scripts/check-gh.sh",
+      "scripts/issue-state.py"
     ],
     "skills/backlog/SKILL.md": [
       "scripts/check-gh.sh"
@@ -227,11 +229,16 @@
     "skills/setup/gh.md",
     "skills/spec/SKILL.md",
     "skills/spec/adr-template.md",
+    "skills/spec/ajuste-e-atalho.md",
+    "skills/spec/bibliotecas-e-gh.md",
+    "skills/spec/casos-adversariais.md",
+    "skills/spec/interface-e-telas.md",
     "skills/spec/template.md",
     "skills/status/SKILL.md",
     "skills/status/acao-externa.md",
     "skills/status/estados.md",
     "skills/triagem/SKILL.md",
+    "skills/triagem/atalho.md",
     "specs/SPEC-246.md",
     "templates/AGENTS.md",
     "templates/CLAUDE.md",
